@@ -529,7 +529,10 @@ static void robot_main_task(void *pvParameters)
                 vTaskDelay(pdMS_TO_TICKS(2000));
                 display_draw_balloon(lcd_spi, NULL);
             } else if (g_state == ROBOT_STATE_IDLE && !g_speaking) {
-                if (wifi_is_connected()) {
+                // 顔エリア (x:40-280, y:45-165) のタッチのみ録音を開始
+                // バルーン領域 (y>165) や上端スワイプ帯 (y<45) は無視
+                bool in_face = (tx >= 40 && tx <= 280 && ty >= 45 && ty <= 165);
+                if (in_face && wifi_is_connected()) {
                     ESP_LOGI(TAG, "Touch! Start recording. tx=%d ty=%d", tx, ty);
                     rec_silence_start_ms = 0;
                     rec_has_speech = false;
@@ -539,7 +542,7 @@ static void robot_main_task(void *pvParameters)
                     audio_record_start();
                     display_draw_rec_indicator(lcd_spi, true);
                     display_draw_mouth(lcd_spi, false);
-                } else {
+                } else if (in_face && !wifi_is_connected()) {
                     strncpy(g_error_msg, "おふらいんなのだ", sizeof(g_error_msg) - 1);
                     g_lip_sync_active = false;
                     g_state = ROBOT_STATE_ERROR;
