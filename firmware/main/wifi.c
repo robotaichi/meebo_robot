@@ -1,5 +1,6 @@
 #include "wifi.h"
 #include "esp_wifi.h"
+#include <string.h>
 #include "esp_event.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
@@ -204,6 +205,27 @@ esp_err_t wifi_init_sta(spi_device_handle_t spi)
     // オフラインでも再接続タスクは起動しておく
     xTaskCreatePinnedToCore(wifi_reconnect_task, "wifi_reconn", 6144, NULL, 3, NULL, 0);
     return ESP_FAIL;
+}
+
+void wifi_reconnect_force(int ssid_num)
+{
+    wifi_config_t cfg = {0};
+    cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    if (ssid_num == 2) {
+        memcpy(cfg.sta.ssid, WIFI_SSID_2, strlen(WIFI_SSID_2));
+        memcpy(cfg.sta.password, WIFI_PASS_2, strlen(WIFI_PASS_2));
+        s_current_ssid = WIFI_SSID_2;
+    } else {
+        memcpy(cfg.sta.ssid, WIFI_SSID_1, strlen(WIFI_SSID_1));
+        memcpy(cfg.sta.password, WIFI_PASS_1, strlen(WIFI_PASS_1));
+        s_current_ssid = WIFI_SSID_1;
+    }
+    s_retry_num = 0;
+    xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
+    esp_wifi_disconnect();
+    esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    esp_wifi_connect();
+    ESP_LOGI(TAG, "wifi_reconnect_force ssid_num=%d", ssid_num);
 }
 
 // ── 自動再接続タスク ──

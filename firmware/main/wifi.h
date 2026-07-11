@@ -28,4 +28,10 @@ bool wifi_is_connected(void);
  */
 const char* wifi_get_ssid(void);
 
+/**
+ * @brief 指定SSIDへ強制再接続します (非ブロッキング)。
+ * @param ssid_num 1: WIFI_SSID_1, 2: WIFI_SSID_2
+ */
+void wifi_reconnect_force(int ssid_num);
+
 #endif // WIFI_H

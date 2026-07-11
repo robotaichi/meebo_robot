@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "board.c" "display.c" "audio.c" "wifi.c" "gemini.c"
+    SRCS "main.c" "board.c" "display.c" "audio.c" "wifi.c" "gemini.c" "settings.c"
     INCLUDE_DIRS "."
 )
 

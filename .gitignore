@@ -2,6 +2,7 @@
 firmware/build/
 firmware/.cache/
 firmware/managed_components/
+firmware/sdkconfig        # 自動生成・デバイス固有 (sdkconfig.defaults を使うこと)
 firmware/sdkconfig.old
 
 # サーバー

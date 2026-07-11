@@ -106,6 +106,21 @@ static void lcd_data(spi_device_handle_t spi, const uint8_t *data, int len)
     spi_device_polling_transmit(spi, &t);
 }
 
+void display_set_brightness(spi_device_handle_t spi, int pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    uint8_t val = (uint8_t)(pct * 255 / 100);
+    // WRCTRLD (0x53): BL=1, BCTRL=1, DD=0 → 0x0C でバックライト制御を有効化
+    uint8_t ctrl = 0x0C;
+    lcd_lock();
+    lcd_cmd(spi, 0x53);
+    lcd_data(spi, &ctrl, 1);
+    lcd_cmd(spi, 0x51);  // WRDISBV: 輝度値 (0=最暗, 255=最明)
+    lcd_data(spi, &val, 1);
+    lcd_unlock();
+}
+
 // CASET (Column Address Set) + RASET (Row Address Set)
 static void lcd_set_window(spi_device_handle_t spi, int x0, int y0, int x1, int y1)
 {

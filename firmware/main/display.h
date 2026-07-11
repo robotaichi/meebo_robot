@@ -78,5 +78,8 @@ void display_draw_scroll_text(spi_device_handle_t spi, const char *text, int scr
 // 音声認識テキスト (青) を画面上部に表示。text=NULL または "" でクリア。(非推奨: 吹き出しスクロールを使用)
 void display_show_recognized_text(spi_device_handle_t spi, const char *text);
 
+// 画面輝度設定 (ILI9342C WRDISBV 0x51, pct: 0-100)
+void display_set_brightness(spi_device_handle_t spi, int pct);
+
 extern volatile bool g_balloon_active;
 extern bool g_lips_open;  // 口パク中フラグ (display_draw_mouth_open で管理)

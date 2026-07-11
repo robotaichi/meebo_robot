@@ -341,6 +341,18 @@ void audio_send_recording_serial(void)
 
 // ── スピーカー再生 ──
 
+// ソフトウェア音量 (0-100%)
+static int s_volume_pct = 70;
+
+void audio_set_volume(int pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    s_volume_pct = pct;
+}
+
+int audio_get_volume(void) { return s_volume_pct; }
+
 // アンプ有効化直後のポップを防ぐフェードインカウンタ (240サンプル = 5ms @48kHz)
 static int s_fade_in_remaining = 0;
 
@@ -353,10 +365,10 @@ void audio_spk_play(const int16_t *samples, size_t count)
     if (chunk > 1024) chunk = 1024;
 
     for (size_t i = 0; i < chunk; i++) {
-        int32_t vol = 70;
+        int32_t vol = s_volume_pct;
         if (s_fade_in_remaining > 0) {
-            // 線形フェードイン: 0% → 70% を 240 サンプルかけて適用
-            vol = 70 * (240 - s_fade_in_remaining) / 240;
+            // 線形フェードイン: 0% → s_volume_pct% を 240 サンプルかけて適用
+            vol = s_volume_pct * (240 - s_fade_in_remaining) / 240;
             s_fade_in_remaining--;
         }
         int16_t scaled = (int16_t)((int32_t)samples[i] * vol / 100);

@@ -58,3 +58,7 @@ void audio_auto_gain(void);
 
 // シリアルから音声再生データを受信して再生するタスク
 void audio_play_receive_loop(void);
+
+// ソフトウェア音量 (0-100%, デフォルト70)
+void audio_set_volume(int pct);
+int  audio_get_volume(void);

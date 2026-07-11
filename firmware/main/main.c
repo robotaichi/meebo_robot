@@ -3,6 +3,7 @@
 #include "audio.h"
 #include "wifi.h"
 #include "gemini.h"
+#include "settings.h"
 #include "meebo_config.h"
 #include "nvs_flash.h"
 #include "esp_log.h"
@@ -159,6 +160,9 @@ static void robot_main_task(void *pvParameters)
     // ── 先にかわいい顔を表示 ──
     display_draw_face_full(lcd_spi, 100);
     display_draw_db_gauge(lcd_spi, 0);
+
+    // ── 設定パネル初期化 (NVS から明るさ・音量を復元) ──
+    settings_init(lcd_spi);
 
     // ── オーディオ初期化 (WiFi より先に確保してヒープ断片化を防ぐ) ──
     ESP_ERROR_CHECK(audio_init());
@@ -483,6 +487,32 @@ static void robot_main_task(void *pvParameters)
         // ── タッチ: トグル動作 (1回タッチで開始、もう 1回で終了) ──
         int tx, ty;
         bool touched = board_touch_read(&tx, &ty);
+
+        // ── 設定パネルが開いているときはすべてのタッチをパネルに委譲 ──
+        if (settings_is_open()) {
+            settings_handle_touch(lcd_spi, tx, ty, touched, was_touched);
+            was_touched = touched;
+            vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
+            continue;
+        }
+
+        // ── スワイプダウン検出 (上端 y≤30 から下方向に 55px 以上ドラッグ) ──
+        static int swipe_start_y = 0;
+        static bool swipe_tracking = false;
+        if (touched && !was_touched) {
+            swipe_start_y = ty;
+            swipe_tracking = (ty <= 30);
+        }
+        if (!touched) swipe_tracking = false;
+        if (swipe_tracking && touched && (ty - swipe_start_y) >= 55
+                && g_state == ROBOT_STATE_IDLE) {
+            swipe_tracking = false;
+            was_touched = true;  // 次の通常タッチ判定をスキップ
+            settings_open(lcd_spi);
+            was_touched = true;
+            vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
+            continue;
+        }
 
         if (touched && !was_touched) {
             // WiFiアイコン領域のタッチ判定 (右上 x>=280, y<=30)
