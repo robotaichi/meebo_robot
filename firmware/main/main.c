@@ -484,7 +484,7 @@ static void robot_main_task(void *pvParameters)
             }
         }
 
-        // ── タッチ: トグル動作 (1回タッチで開始、もう 1回で終了) ──
+        // ── タッチ処理 ──
         int tx, ty;
         bool touched = board_touch_read(&tx, &ty);
 
@@ -496,44 +496,75 @@ static void robot_main_task(void *pvParameters)
             continue;
         }
 
-        // ── スワイプダウン検出 (上端 y≤30 から下方向に 55px 以上ドラッグ) ──
-        static int swipe_start_y = 0;
-        static bool swipe_tracking = false;
-        if (touched && !was_touched) {
-            swipe_start_y = ty;
-            swipe_tracking = (ty <= 30);
-        }
-        if (!touched) swipe_tracking = false;
-        if (swipe_tracking && touched && (ty - swipe_start_y) >= 55
-                && g_state == ROBOT_STATE_IDLE) {
-            swipe_tracking = false;
-            was_touched = true;  // 次の通常タッチ判定をスキップ
-            settings_open(lcd_spi);
-            was_touched = true;
-            vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
-            continue;
-        }
+        // ── タップ vs スワイプ判別 (tap-on-release) ──
+        // タッチ開始座標を保持し、移動量が 25px 超 = スワイプとみなして録音を無効化。
+        // 高速スワイプで最初のサンプルが顔エリア内に入っても誤発動しない。
+        static int  s_tap_sx = 0, s_tap_sy = 0;
+        static bool s_tap_moved = false;
+        static bool s_tap_settings_fired = false;
 
         if (touched && !was_touched) {
-            // WiFiアイコン領域のタッチ判定 (右上 x>=280, y<=30)
-            if (tx >= 280 && ty <= 30) {
-                // WiFiアイコンがタップされた → SSIDを吹き出しで表示
-                char ssid_msg[48];
+            s_tap_sx = tx;
+            s_tap_sy = ty;
+            s_tap_moved = false;
+            s_tap_settings_fired = false;
+        }
+        if (touched) {
+            int dx = tx - s_tap_sx;
+            int dy = ty - s_tap_sy;
+            if (!s_tap_moved && (dx * dx + dy * dy) > 25 * 25)
+                s_tap_moved = true;
+            // スワイプダウン: 開始が上端(y<=30)かつ下方向 55px 以上、IDLE 時のみ
+            if (!s_tap_settings_fired && s_tap_sy <= 30 && dy >= 55
+                    && g_state == ROBOT_STATE_IDLE) {
+                s_tap_settings_fired = true;
+                s_tap_moved = true;
+                settings_open(lcd_spi);
+                was_touched = touched;
+                vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
+                continue;
+            }
+        }
+
+        // ── 指を離した瞬間 (タップ確定) ──
+        if (!touched && was_touched && !s_tap_moved && !s_tap_settings_fired) {
+            int sx = s_tap_sx;
+            int sy = s_tap_sy;
+
+            // WiFiアイコン (右上: x>=280, y<=30) → SSID スクロール表示
+            if (sx >= 280 && sy <= 30) {
+                char ssid_msg[64];
                 if (wifi_is_connected()) {
                     snprintf(ssid_msg, sizeof(ssid_msg), "SSID: %s", wifi_get_ssid());
                 } else {
                     snprintf(ssid_msg, sizeof(ssid_msg), "WiFi: Offline");
                 }
-                g_lip_sync_active = false; // SSID表示中は口パクしない
-                display_draw_balloon(lcd_spi, ssid_msg);
-                vTaskDelay(pdMS_TO_TICKS(2000));
+                g_lip_sync_active = false;
+                display_draw_balloon(lcd_spi, "");
+                {
+                    int text_w = (int)strlen(ssid_msg) * (8 * FONT_SCALE);
+                    int loop_w  = 320 + text_w;
+                    int64_t t0  = esp_timer_get_time() / 1000;
+                    int last_px = -1;
+                    while (1) {
+                        int64_t elapsed = esp_timer_get_time() / 1000 - t0;
+                        int scroll_px = (int)(elapsed * 150 / 1000);
+                        if (scroll_px > loop_w) scroll_px = loop_w;
+                        if (scroll_px != last_px) {
+                            last_px = scroll_px;
+                            display_draw_scroll_text(lcd_spi, ssid_msg, scroll_px, COLOR_BLACK);
+                        }
+                        vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
+                        if (scroll_px >= loop_w) break;
+                    }
+                }
                 display_draw_balloon(lcd_spi, NULL);
+
+            // 顔エリア (x:40-280, y:45-165) -> 録音開始/停止
             } else if (g_state == ROBOT_STATE_IDLE && !g_speaking) {
-                // 顔エリア (x:40-280, y:45-165) のタッチのみ録音を開始
-                // バルーン領域 (y>165) や上端スワイプ帯 (y<45) は無視
-                bool in_face = (tx >= 40 && tx <= 280 && ty >= 45 && ty <= 165);
+                bool in_face = (sx >= 40 && sx <= 280 && sy >= 45 && sy <= 165);
                 if (in_face && wifi_is_connected()) {
-                    ESP_LOGI(TAG, "Touch! Start recording. tx=%d ty=%d", tx, ty);
+                    ESP_LOGI(TAG, "Tap! Start recording. sx=%d sy=%d", sx, sy);
                     rec_silence_start_ms = 0;
                     rec_has_speech = false;
                     g_state = ROBOT_STATE_RECORDING;
@@ -542,82 +573,67 @@ static void robot_main_task(void *pvParameters)
                     audio_record_start();
                     display_draw_rec_indicator(lcd_spi, true);
                     display_draw_mouth(lcd_spi, false);
-                } else if (in_face && !wifi_is_connected()) {
-                    strncpy(g_error_msg, "おふらいんなのだ", sizeof(g_error_msg) - 1);
+                } else if (in_face) {
+                    strncpy(g_error_msg, "\xe3\x81\x8a\xe3\x81\xb5\xe3\x82\x89\xe3\x81\x84\xe3\x82\x93\xe3\x81\xaa\xe3\x81\xae\xe3\x81\xa0", sizeof(g_error_msg) - 1);
                     g_lip_sync_active = false;
                     g_state = ROBOT_STATE_ERROR;
                 }
             } else if (g_state == ROBOT_STATE_RECORDING) {
                 audio_record_stop();
                 display_draw_rec_indicator(lcd_spi, false);
- 
-                // 即座に首をまっすぐにし、目をつぶり、口を閉じる（考え中の顔の初期化）
                 display_set_tilt(false);
                 robot_update_eyes(lcd_spi, 0);
                 display_draw_mouth_open(lcd_spi, 0);
-
                 g_lip_sync_active = false;
 
                 size_t samples_count = 0;
                 const int16_t *samples = audio_get_recording(&samples_count);
                 float sec = (float)samples_count / MIC_SAMPLE_RATE;
-                ESP_LOGI(TAG, "Touch! Stop recording. Recorded %.1f sec (%d samples)", sec, (int)samples_count);
- 
-                // バックグラウンド対話タスクを起動
-                if (wifi_is_connected()) {
-                    if (samples_count > 0) {
-                        g_samples_ptr = samples;
-                        g_samples_count = samples_count;
-                        g_lcd_spi_global = lcd_spi;
-                        g_error_msg[0] = '\0';
-                        g_status_msg[0] = '\0';
-                        // 前回の音声状態をリセット (2回目以降の会話で古いテキストが表示されるのを防ぐ)
-                        g_speaking_start_ms = 0;
-                        g_response_text[0] = '\0';
+                ESP_LOGI(TAG, "Tap! Stop recording. Recorded %.1f sec (%d samples)",
+                         sec, (int)samples_count);
 
-                        // すでに顔は「考え中」状態（目をつぶっている）になっている
-                        g_state = ROBOT_STATE_THINKING_GEMINI;
-                        strncpy(g_status_msg, "生成中...", sizeof(g_status_msg) - 1);
+                if (wifi_is_connected() && samples_count > 0) {
+                    g_samples_ptr    = samples;
+                    g_samples_count  = samples_count;
+                    g_lcd_spi_global = lcd_spi;
+                    g_error_msg[0]   = '\0';
+                    g_status_msg[0]  = '\0';
+                    g_speaking_start_ms = 0;
+                    g_response_text[0]  = '\0';
+                    g_state = ROBOT_STATE_THINKING_GEMINI;
+                    strncpy(g_status_msg, "\xe7\x94\x9f\xe6\x88\x90\xe4\xb8\xad...", sizeof(g_status_msg) - 1);
+                    g_lip_sync_active = false;
+                    display_draw_balloon(lcd_spi, g_status_msg);
+                    audio_auto_gain();
+                    g_gemini_args.spi     = lcd_spi;
+                    g_gemini_args.samples = g_samples_ptr;
+                    g_gemini_args.count   = g_samples_count;
+                    TaskHandle_t th = xTaskCreateStatic(
+                        miibo_async_task, "miibo_async_task",
+                        12288, &g_gemini_args, 4,
+                        s_miibo_stack_ptr, &s_miibo_tcb);
+                    if (th == NULL) {
+                        ESP_LOGE(TAG, "Failed to create miibo_async_task!");
+                        strncpy(g_error_msg, "\xe3\x82\xbf\xe3\x82\xb9\xe3\x82\xaf\xe8\xb5\xb7\xe5\x8b\x95\xe5\xa4\xb1\xe6\x95\x97", sizeof(g_error_msg) - 1);
                         g_lip_sync_active = false;
-                        display_draw_balloon(lcd_spi, g_status_msg);
-                        // 考え中アニメーションはメインループが自動継続するため即タスク起動
-                        audio_auto_gain();
-                        g_gemini_args.spi = lcd_spi;
-                        g_gemini_args.samples = g_samples_ptr;
-                        g_gemini_args.count = g_samples_count;
-
-                        TaskHandle_t th = xTaskCreateStatic(
-                            miibo_async_task, "miibo_async_task",
-                            12288, &g_gemini_args, 4,
-                            s_miibo_stack_ptr, &s_miibo_tcb);
-                        if (th == NULL) {
-                            ESP_LOGE(TAG, "Failed to create miibo_async_task!");
-                            strncpy(g_error_msg, "タスク起動失敗", sizeof(g_error_msg) - 1);
-                            g_lip_sync_active = false;
-                            g_state = ROBOT_STATE_ERROR;
-                        }
-                    } else {
-                        g_lip_sync_active = false;
-                        g_state = ROBOT_STATE_IDLE;
+                        g_state = ROBOT_STATE_ERROR;
                     }
-                } else {
-                    strncpy(g_error_msg, "おふらいんなのだ", sizeof(g_error_msg) - 1);
+                } else if (!wifi_is_connected()) {
+                    strncpy(g_error_msg, "\xe3\x81\x8a\xe3\x81\xb5\xe3\x82\x89\xe3\x81\x84\xe3\x82\x93\xe3\x81\xaa\xe3\x81\xae\xe3\x81\xa0", sizeof(g_error_msg) - 1);
                     g_lip_sync_active = false;
                     g_state = ROBOT_STATE_ERROR;
+                } else {
+                    g_lip_sync_active = false;
+                    g_state = ROBOT_STATE_IDLE;
                 }
             }
-            // チャタリング防止
-            vTaskDelay(pdMS_TO_TICKS(150));
         }
 
         was_touched = touched;
         vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
     }
 }
-
 void app_main(void)
 {
-    // メインタスクのスタックサイズ不足によるオーバーフローを防ぐため、
-    // スタックサイズ 16KB の専用タスクを立ち上げて本体を動かします。
     xTaskCreate(robot_main_task, "robot_main_task", 16384, NULL, 5, NULL);
 }
