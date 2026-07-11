@@ -1,4 +1,5 @@
 # ファームウェア
+firmware/main/meebo_config.h  # WiFiパスワード・サーバーIP等の機密情報
 firmware/build/
 firmware/.cache/
 firmware/managed_components/
