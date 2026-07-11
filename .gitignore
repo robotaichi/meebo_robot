@@ -1,0 +1,17 @@
+# ファームウェア
+firmware/build/
+firmware/.cache/
+firmware/managed_components/
+firmware/sdkconfig.old
+
+# サーバー
+server/venv/
+server/__pycache__/
+server/**/__pycache__/
+server/*.pyc
+server/miibo.db
+server/chroma/
+
+# 共通
+.DS_Store
+*.log

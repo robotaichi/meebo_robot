@@ -1,0 +1,256 @@
+// board.c — M5Stack CoreS3 ハードウェア初期化
+// 移植元: phase2-team-sushi-main/examples/stackchan-demo/firmware/src/board.rs
+#include "board.h"
+#include "driver/gpio.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <string.h>
+
+static const char *TAG = "board";
+
+// ── I2C ヘルパー ──
+
+static void i2c_write_reg(uint8_t addr, uint8_t reg, uint8_t val)
+{
+    uint8_t buf[2] = {reg, val};
+    i2c_master_write_to_device(I2C_PORT, addr, buf, 2, pdMS_TO_TICKS(100));
+}
+
+static bool i2c_read_reg(uint8_t addr, uint8_t reg, uint8_t *val)
+{
+    // 分離 write→read (board.rs rd_reg と同一方式)
+    if (i2c_master_write_to_device(I2C_PORT, addr, &reg, 1, pdMS_TO_TICKS(100)) != ESP_OK)
+        return false;
+    if (i2c_master_read_from_device(I2C_PORT, addr, val, 1, pdMS_TO_TICKS(100)) != ESP_OK)
+        return false;
+    return true;
+}
+
+// ── I2C バス初期化 ──
+
+esp_err_t board_i2c_init(void)
+{
+    i2c_config_t conf = {
+        .mode = I2C_MODE_MASTER,
+        .sda_io_num = I2C_SDA_PIN,
+        .scl_io_num = I2C_SCL_PIN,
+        .sda_pullup_en = GPIO_PULLUP_ENABLE,
+        .scl_pullup_en = GPIO_PULLUP_ENABLE,
+        .master.clk_speed = I2C_FREQ_HZ,
+    };
+    esp_err_t err = i2c_param_config(I2C_PORT, &conf);
+    if (err != ESP_OK) return err;
+    return i2c_driver_install(I2C_PORT, I2C_MODE_MASTER, 0, 0, 0);
+}
+
+// ── 電源 ON (board.rs power_on() と同一シーケンス) ──
+
+void board_power_on(void)
+{
+    ESP_LOGI(TAG, "Power ON: AXP2101 + AW9523");
+
+    // AXP2101: LDO enable + 3.3V / 1.8V 設定
+    i2c_write_reg(AXP2101_ADDR, 0x90, 0xBF);  // LDO enable control 0
+    i2c_write_reg(AXP2101_ADDR, 0x92, 0x0D);  // ALDO1 = 1.8V (for AW88298 smart amp)
+    i2c_write_reg(AXP2101_ADDR, 0x93, 0x1C);  // ALDO2 = 3.3V (for ES7210 mic)
+    i2c_write_reg(AXP2101_ADDR, 0x94, 0x1C);  // ALDO3 = 3.3V
+    i2c_write_reg(AXP2101_ADDR, 0x95, 0x1C);  // ALDO4 = 3.3V (TF/LCD)
+    i2c_write_reg(AXP2101_ADDR, 0x27, 0x00);  // PWRON 設定
+    i2c_write_reg(AXP2101_ADDR, 0x69, 0x11);  // CHG LED off
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    // AW9523: GPIO 拡張 — LCD/Touch reset, backlight
+    i2c_write_reg(AW9523_ADDR, 0x02, 0b00000101);  // P0 出力値
+    i2c_write_reg(AW9523_ADDR, 0x03, 0b00000011);  // P1 出力値
+    i2c_write_reg(AW9523_ADDR, 0x04, 0b00011000);  // P0 方向 (0=出力)
+    i2c_write_reg(AW9523_ADDR, 0x05, 0b00001100);  // P1 方向
+    i2c_write_reg(AW9523_ADDR, 0x11, 0b00010000);  // GCR: P0 push-pull
+    i2c_write_reg(AW9523_ADDR, 0x12, 0xFF);        // P0 LED→GPIO
+    i2c_write_reg(AW9523_ADDR, 0x13, 0xFF);        // P1 LED→GPIO
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    // LCD reset: P1 bit1 を Low→High
+    i2c_write_reg(AW9523_ADDR, 0x03, 0b00000001);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    i2c_write_reg(AW9523_ADDR, 0x03, 0b00000011);
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    ESP_LOGI(TAG, "Power ON complete");
+}
+
+// ── LCD SPI 初期化 ──
+
+// ILI9342C 初期化コマンド列
+static void lcd_send_cmd(spi_device_handle_t spi, uint8_t cmd)
+{
+    gpio_set_level(LCD_DC_PIN, 0);  // Command mode
+    spi_transaction_t t = { .length = 8, .tx_buffer = &cmd };
+    spi_device_transmit(spi, &t);
+}
+
+static void lcd_send_data(spi_device_handle_t spi, const uint8_t *data, int len)
+{
+    if (len == 0) return;
+    gpio_set_level(LCD_DC_PIN, 1);  // Data mode
+    spi_transaction_t t = { .length = len * 8, .tx_buffer = data };
+    spi_device_transmit(spi, &t);
+}
+
+static void lcd_send_data_byte(spi_device_handle_t spi, uint8_t val)
+{
+    lcd_send_data(spi, &val, 1);
+}
+
+esp_err_t board_lcd_init(spi_device_handle_t *out_spi)
+{
+    ESP_LOGI(TAG, "LCD init: ILI9342C (SPI, 320x240)");
+
+    // DC ピンを GPIO 出力に設定
+    gpio_set_direction(LCD_DC_PIN, GPIO_MODE_OUTPUT);
+
+    // SPI バス初期化
+    spi_bus_config_t buscfg = {
+        .mosi_io_num = LCD_MOSI_PIN,
+        .miso_io_num = -1,
+        .sclk_io_num = LCD_SCLK_PIN,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = LCD_WIDTH * LCD_HEIGHT * 2,
+    };
+    esp_err_t err = spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO);
+    if (err != ESP_OK) return err;
+
+    // SPI デバイス追加
+    spi_device_interface_config_t devcfg = {
+        .clock_speed_hz = 40 * 1000 * 1000,  // 40MHz (main.rs と同一)
+        .mode = 0,
+        .spics_io_num = LCD_CS_PIN,
+        .queue_size = 7,
+    };
+    err = spi_bus_add_device(SPI2_HOST, &devcfg, out_spi);
+    if (err != ESP_OK) return err;
+
+    spi_device_handle_t spi = *out_spi;
+
+    // ILI9342C 初期化シーケンス (mipidsi Builder と同等)
+    lcd_send_cmd(spi, 0x01);  // Software Reset
+    vTaskDelay(pdMS_TO_TICKS(150));
+
+    lcd_send_cmd(spi, 0x11);  // Sleep Out
+    vTaskDelay(pdMS_TO_TICKS(150));
+
+    // MADCTL: BGR color order (main.rs ColorOrder::Bgr)
+    lcd_send_cmd(spi, 0x36);
+    lcd_send_data_byte(spi, 0x08);  // BGR
+
+    // Pixel Format: 16bit (RGB565)
+    lcd_send_cmd(spi, 0x3A);
+    lcd_send_data_byte(spi, 0x55);
+
+    // Display Inversion ON (main.rs ColorInversion::Inverted)
+    lcd_send_cmd(spi, 0x21);
+
+    // Display ON
+    lcd_send_cmd(spi, 0x29);
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    ESP_LOGI(TAG, "LCD init complete");
+    return ESP_OK;
+}
+
+// ── ES7210 マイク初期化 (board.rs es7210_init_at() と同一) ──
+
+static esp_err_t i2c_write_reg_err(uint8_t addr, uint8_t reg, uint8_t val)
+{
+    uint8_t buf[2] = {reg, val};
+    return i2c_master_write_to_device(I2C_PORT, addr, buf, 2, pdMS_TO_TICKS(100));
+}
+
+void board_es7210_init(void)
+{
+    ESP_LOGI(TAG, "ES7210 mic init");
+    
+    // アドレス 0x40 と 0x41 の両方でチップID (0xFD, 0xFE) の読み取りを試す
+    uint8_t target_addr = ES7210_ADDR;
+    uint8_t id_h = 0, id_l = 0;
+    bool read_ok = false;
+
+    // 0x40 を試す
+    read_ok = i2c_read_reg(0x40, 0xFD, &id_h);
+    read_ok &= i2c_read_reg(0x40, 0xFE, &id_l);
+    if (read_ok && id_h == 0x72 && id_l == 0x10) {
+        target_addr = 0x40;
+        ESP_LOGI(TAG, "ES7210 detected at 0x40 (ID: 0x7210)");
+    } else {
+        if (read_ok) {
+            ESP_LOGW(TAG, "Device at 0x40 returned ID: 0x%02X%02X (Not ES7210)", id_h, id_l);
+        }
+        // 0x41 を試す
+        read_ok = i2c_read_reg(0x41, 0xFD, &id_h);
+        read_ok &= i2c_read_reg(0x41, 0xFE, &id_l);
+        if (read_ok && id_h == 0x72 && id_l == 0x10) {
+            target_addr = 0x41;
+            ESP_LOGI(TAG, "ES7210 detected at 0x41 (ID: 0x7210)");
+        } else {
+            if (read_ok) {
+                ESP_LOGW(TAG, "Device at 0x41 returned ID: 0x%02X%02X (Not ES7210)", id_h, id_l);
+            }
+            ESP_LOGE(TAG, "ES7210 not detected at 0x40 or 0x41. Proceeding with default 0x40...");
+        }
+    }
+
+    // リセット
+    if (i2c_write_reg_err(target_addr, 0x00, 0xFF) != ESP_OK) {
+        ESP_LOGE(TAG, "ES7210 Reset write failed!");
+    }
+
+    static const uint8_t seq[][2] = {
+        {0x00, 0x41}, {0x01, 0x1f}, {0x06, 0x00},
+        {0x07, 0x20}, {0x08, 0x10}, {0x09, 0x30},
+        {0x0A, 0x30}, {0x20, 0x0a}, {0x21, 0x2a},
+        {0x22, 0x0a}, {0x23, 0x2a}, {0x02, 0xC1},
+        {0x04, 0x01}, {0x05, 0x00}, {0x11, 0x60},
+        {0x40, 0x42}, {0x41, 0x70}, {0x42, 0x70},
+        {0x43, 0x1B}, {0x44, 0x1B},  // MIC1/2 gain
+        {0x45, 0x00}, {0x46, 0x00},
+        {0x47, 0x00}, {0x48, 0x00}, {0x49, 0x00}, {0x4A, 0x00},
+        {0x4B, 0x00},  // MIC1/2 power ON
+        {0x4C, 0xFF}, {0x01, 0x14},
+    };
+    
+    int failed_writes = 0;
+    for (int i = 0; i < sizeof(seq) / sizeof(seq[0]); i++) {
+        if (i2c_write_reg_err(target_addr, seq[i][0], seq[i][1]) != ESP_OK) {
+            failed_writes++;
+        }
+    }
+    
+    if (failed_writes > 0) {
+        ESP_LOGE(TAG, "ES7210 init: %d register writes failed on 0x%02X!", failed_writes, target_addr);
+    } else {
+        ESP_LOGI(TAG, "ES7210 register writes complete on 0x%02X", target_addr);
+    }
+    
+    vTaskDelay(pdMS_TO_TICKS(10));
+}
+
+// ── FT6336 タッチ読み取り (board.rs touch_point() と同一) ──
+
+bool board_touch_read(int *x, int *y)
+{
+    uint8_t buf[5];
+    uint8_t reg = 0x02;  // REG_TD_STATUS
+    if (i2c_master_write_to_device(I2C_PORT, FT6336_ADDR, &reg, 1, pdMS_TO_TICKS(100)) != ESP_OK)
+        return false;
+    if (i2c_master_read_from_device(I2C_PORT, FT6336_ADDR, buf, 5, pdMS_TO_TICKS(100)) != ESP_OK)
+        return false;
+
+    uint8_t touches = buf[0] & 0x0F;
+    if (touches == 0)
+        return false;
+
+    *x = (((buf[1] & 0x0F) << 8) | buf[2]);
+    *y = (((buf[3] & 0x0F) << 8) | buf[4]);
+    return true;
+}

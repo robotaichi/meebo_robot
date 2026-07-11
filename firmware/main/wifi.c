@@ -1,0 +1,271 @@
+#include "wifi.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "nvs_flash.h"
+#include "display.h"
+#include "esp_sntp.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "freertos/task.h"
+
+static const char *TAG = "wifi";
+
+/* FreeRTOS イベントグループで接続状態を監視 */
+static EventGroupHandle_t s_wifi_event_group;
+
+#define WIFI_CONNECTED_BIT BIT0
+#define WIFI_FAIL_BIT      BIT1
+
+static int s_retry_num = 0;
+#define WIFI_MAXIMUM_RETRY  3
+
+// ── WiFi 状態管理 ──
+static volatile bool s_wifi_connected = false;
+static const char *s_current_ssid = "Offline";
+static spi_device_handle_t s_lcd_spi = NULL;
+
+// ── 自動再接続タスク用 ──
+static void wifi_reconnect_task(void *pvParams);
+
+static void event_handler(void* arg, esp_event_base_t event_base,
+                                int32_t event_id, void* event_data)
+{
+    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        s_wifi_connected = false;
+        if (s_retry_num < WIFI_MAXIMUM_RETRY) {
+            esp_wifi_connect();
+            s_retry_num++;
+            ESP_LOGI(TAG, "再接続を試みています (%d/%d)", s_retry_num, WIFI_MAXIMUM_RETRY);
+        } else {
+            xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
+        }
+    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
+        ESP_LOGI(TAG, "IPアドレスを取得しました: " IPSTR, IP2STR(&event->ip_info.ip));
+        s_retry_num = 0;
+        s_wifi_connected = true;
+
+        // WiFi 省電力モードを無効化: listen interval=307ms のスリープが HTTP ストリーミングを
+        // 最大 307ms ブロックし、DMA バッファ(64ms)が枯渇して音声が途切れるため
+        esp_wifi_set_ps(WIFI_PS_NONE);
+        ESP_LOGI(TAG, "WiFi Power Save disabled (WIFI_PS_NONE)");
+
+        if (!esp_sntp_enabled()) {
+            ESP_LOGI(TAG, "SNTP を起動して時刻同期を開始します...");
+            esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
+            esp_sntp_setservername(0, "ntp.nict.jp");
+            esp_sntp_setservername(1, "time.google.com");
+            esp_sntp_init();
+        }
+
+        xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+    }
+}
+
+bool wifi_is_connected(void)
+{
+    return s_wifi_connected;
+}
+
+const char* wifi_get_ssid(void)
+{
+    return s_current_ssid;
+}
+
+static bool wifi_wait_with_animation(spi_device_handle_t spi, int *anim_step)
+{
+    if (spi) {
+        display_draw_wifi_icon(spi, 1, 3); // 3: 黄色全部点灯で固定
+    }
+    
+    EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group,
+            WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
+            pdTRUE,
+            pdFALSE,
+            portMAX_DELAY);
+
+    if (bits & WIFI_CONNECTED_BIT) return true;
+    return false;
+}
+
+esp_err_t wifi_init_sta(spi_device_handle_t spi)
+{
+    s_lcd_spi = spi;
+    s_wifi_event_group = xEventGroupCreate();
+
+    // ネットワークインターフェース初期化
+    esp_err_t err = esp_netif_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Netif init failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    // デフォルトイベントループの初期化 (二重初期化エラーを無視)
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "Event loop create failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    esp_netif_create_default_wifi_sta();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+
+    esp_event_handler_instance_t instance_any_id;
+    esp_event_handler_instance_t instance_got_ip;
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT,
+                                                        ESP_EVENT_ANY_ID,
+                                                        &event_handler,
+                                                        NULL,
+                                                        &instance_any_id));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT,
+                                                        IP_EVENT_STA_GOT_IP,
+                                                        &event_handler,
+                                                        NULL,
+                                                        &instance_got_ip));
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+
+    // ── 1. 自宅 WiFi (AP1) への接続試行 ──
+    wifi_config_t wifi_config_1 = {
+        .sta = {
+            .ssid = WIFI_SSID_1,
+            .password = WIFI_PASS_1,
+            .threshold.authmode = WIFI_AUTH_WPA2_PSK,
+        },
+    };
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config_1));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    ESP_LOGI(TAG, "【接続試行 1/2】自宅 WiFi に接続します: SSID:%s", WIFI_SSID_1);
+
+    // 画面に「WiFi 接続中」を表示（m5stack-chan LLM スタイル吹き出し）
+    display_draw_balloon(spi, "WiFi 接続中...");
+    display_draw_wifi_icon(spi, 1, 0);
+
+    s_retry_num = 0;
+    int anim_step = 0;
+
+    if (wifi_wait_with_animation(spi, &anim_step)) {
+        ESP_LOGI(TAG, "自宅 WiFi に接続成功しました！");
+        s_current_ssid = WIFI_SSID_1;
+        display_draw_wifi_icon(spi, 2, 0);
+        display_draw_balloon(spi, "WiFi 接続完了！");
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        display_draw_balloon(spi, NULL);
+        // 自動再接続タスクを起動
+        xTaskCreatePinnedToCore(wifi_reconnect_task, "wifi_reconn", 6144, NULL, 3, NULL, 0);
+        return ESP_OK;
+    }
+
+    // ── 2. 自宅が失敗した場合、テザリング (AP2) へ切り替えて接続試行 ──
+    ESP_LOGW(TAG, "自宅 WiFi への接続が失敗したため、テザリング WiFi に切り替えます...");
+    display_draw_balloon(spi, "WiFi 切り替え中...");
+    vTaskDelay(pdMS_TO_TICKS(1000));
+
+    wifi_config_t wifi_config_2 = {
+        .sta = {
+            .ssid = WIFI_SSID_2,
+            .password = WIFI_PASS_2,
+            .threshold.authmode = WIFI_AUTH_WPA2_PSK,
+        },
+    };
+
+    s_retry_num = 0;
+    xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config_2));
+    esp_wifi_connect();
+
+    ESP_LOGI(TAG, "【接続試行 2/2】テザリング WiFi に接続します: SSID:%s", WIFI_SSID_2);
+    display_draw_balloon(spi, "WiFi 接続中...");
+
+    if (wifi_wait_with_animation(spi, &anim_step)) {
+        ESP_LOGI(TAG, "テザリング WiFi に接続成功しました！");
+        s_current_ssid = WIFI_SSID_2;
+        display_draw_wifi_icon(spi, 2, 0);
+        display_draw_balloon(spi, "WiFi 接続完了！");
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        display_draw_balloon(spi, NULL);
+        // 自動再接続タスクを起動
+        xTaskCreatePinnedToCore(wifi_reconnect_task, "wifi_reconn", 6144, NULL, 3, NULL, 0);
+        return ESP_OK;
+    }
+
+    ESP_LOGE(TAG, "すべての WiFi 設定への接続に失敗しました。");
+    s_current_ssid = "Offline";
+    display_draw_wifi_icon(spi, 0, 0);
+    display_draw_balloon(spi, "オフライン");
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    display_draw_balloon(spi, NULL);
+    // オフラインでも再接続タスクは起動しておく
+    xTaskCreatePinnedToCore(wifi_reconnect_task, "wifi_reconn", 6144, NULL, 3, NULL, 0);
+    return ESP_FAIL;
+}
+
+// ── 自動再接続タスク ──
+// WiFi切断を検知して自動再接続を試み、吹き出しで状況を表示する
+static void wifi_reconnect_task(void *pvParams)
+{
+    bool was_connected = s_wifi_connected;
+
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(2000));  // 2秒ごとにチェック
+
+        bool now_connected = s_wifi_connected;
+
+        if (was_connected && !now_connected) {
+            // 切断を検知！ → 吹き出しで通知＆再接続
+            ESP_LOGW(TAG, "WiFi切断を検知！再接続を開始します...");
+
+            if (s_lcd_spi) {
+                display_draw_wifi_icon(s_lcd_spi, 1, 0);
+                display_draw_balloon(s_lcd_spi, "WiFi 再接続中...");
+            }
+
+            // リトライカウンタをリセットして再接続
+            s_retry_num = 0;
+            xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
+            esp_wifi_connect();
+
+            // 再接続待機 (最大15秒)
+            bool reconnected = false;
+            if (s_lcd_spi) {
+                display_draw_wifi_icon(s_lcd_spi, 1, 3); // 3: 黄色全部点灯で固定
+            }
+            
+            EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group,
+                    WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
+                    pdTRUE, pdFALSE,
+                    pdMS_TO_TICKS(15000));
+
+            if (bits & WIFI_CONNECTED_BIT) {
+                reconnected = true;
+            }
+
+            if (reconnected) {
+                ESP_LOGI(TAG, "WiFi再接続成功！");
+                if (s_lcd_spi) {
+                    display_draw_wifi_icon(s_lcd_spi, 2, 0);
+                    display_draw_balloon(s_lcd_spi, "\xe6\x8e\xa5\xe7\xb6\x9a\xe5\xae\x8c\xe4\xba\x86!");
+                    vTaskDelay(pdMS_TO_TICKS(1500));
+                    display_draw_balloon(s_lcd_spi, NULL);
+                }
+            } else {
+                ESP_LOGE(TAG, "WiFi再接続失敗");
+                s_current_ssid = "Offline";
+                if (s_lcd_spi) {
+                    display_draw_wifi_icon(s_lcd_spi, 0, 0);
+                    display_draw_balloon(s_lcd_spi, "\xe3\x82\xaa\xe3\x83\x95\xe3\x83\xa9\xe3\x82\xa4\xe3\x83\xb3");
+                    vTaskDelay(pdMS_TO_TICKS(2000));
+                    display_draw_balloon(s_lcd_spi, NULL);
+                }
+            }
+        }
+
+        was_connected = now_connected;
+    }
+}
