@@ -1,4 +1,5 @@
 #include "wifi.h"
+#include "settings.h"
 #include "esp_wifi.h"
 #include <string.h>
 #include "esp_event.h"
@@ -243,9 +244,10 @@ static void wifi_reconnect_task(void *pvParams)
             // 切断を検知！ → 吹き出しで通知＆再接続
             ESP_LOGW(TAG, "WiFi切断を検知！再接続を開始します...");
 
-            if (s_lcd_spi) {
+            // 設定パネルが開いているときは LCD 描画をスキップ
+            if (s_lcd_spi && !settings_is_open()) {
                 display_draw_wifi_icon(s_lcd_spi, 1, 0);
-                display_draw_balloon(s_lcd_spi, "WiFi 再接続中...");
+                display_draw_balloon(s_lcd_spi, "WiFi \xe5\x86\x8d\xe6\x8e\xa5\xe7\xb6\x9a\xe4\xb8\xad...");
             }
 
             // リトライカウンタをリセットして再接続
@@ -255,10 +257,10 @@ static void wifi_reconnect_task(void *pvParams)
 
             // 再接続待機 (最大15秒)
             bool reconnected = false;
-            if (s_lcd_spi) {
-                display_draw_wifi_icon(s_lcd_spi, 1, 3); // 3: 黄色全部点灯で固定
+            if (s_lcd_spi && !settings_is_open()) {
+                display_draw_wifi_icon(s_lcd_spi, 1, 3);
             }
-            
+
             EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group,
                     WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
                     pdTRUE, pdFALSE,
@@ -270,7 +272,7 @@ static void wifi_reconnect_task(void *pvParams)
 
             if (reconnected) {
                 ESP_LOGI(TAG, "WiFi再接続成功！");
-                if (s_lcd_spi) {
+                if (s_lcd_spi && !settings_is_open()) {
                     display_draw_wifi_icon(s_lcd_spi, 2, 0);
                     display_draw_balloon(s_lcd_spi, "\xe6\x8e\xa5\xe7\xb6\x9a\xe5\xae\x8c\xe4\xba\x86!");
                     vTaskDelay(pdMS_TO_TICKS(1500));
@@ -279,7 +281,7 @@ static void wifi_reconnect_task(void *pvParams)
             } else {
                 ESP_LOGE(TAG, "WiFi再接続失敗");
                 s_current_ssid = "Offline";
-                if (s_lcd_spi) {
+                if (s_lcd_spi && !settings_is_open()) {
                     display_draw_wifi_icon(s_lcd_spi, 0, 0);
                     display_draw_balloon(s_lcd_spi, "\xe3\x82\xaa\xe3\x83\x95\xe3\x83\xa9\xe3\x82\xa4\xe3\x83\xb3");
                     vTaskDelay(pdMS_TO_TICKS(2000));

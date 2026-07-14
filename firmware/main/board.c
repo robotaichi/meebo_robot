@@ -155,6 +155,13 @@ esp_err_t board_lcd_init(spi_device_handle_t *out_spi)
     lcd_send_cmd(spi, 0x29);
     vTaskDelay(pdMS_TO_TICKS(50));
 
+    // WRCTRLD (0x53): バックライト輝度制御を有効化 (BCTRL=1, DD=1, BL=1)
+    // CABC 対応パネルでは後述の WRDISBV (0x51) で輝度を変更できる
+    lcd_send_cmd(spi, 0x53);
+    lcd_send_data_byte(spi, 0x2C);
+    lcd_send_cmd(spi, 0x51);  // WRDISBV: 初期輝度を最大値に
+    lcd_send_data_byte(spi, 0xFF);
+
     ESP_LOGI(TAG, "LCD init complete");
     return ESP_OK;
 }
@@ -233,6 +240,23 @@ void board_es7210_init(void)
     }
     
     vTaskDelay(pdMS_TO_TICKS(10));
+}
+
+// ── バックライト輝度制御 ──
+// AW9523 P0.2 の GPIO ON/OFF のみ。
+// AW9523 LED DIM / AXP2101 LDO 電圧変更はいずれも副作用があるため使わない。
+
+void board_set_brightness(int pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+
+    i2c_write_reg(AW9523_ADDR, 0x12, 0xFF);  // GPIO モード維持
+    if (pct == 0) {
+        i2c_write_reg(AW9523_ADDR, 0x02, 0b00000001);  // P0.2=LOW (消灯)
+    } else {
+        i2c_write_reg(AW9523_ADDR, 0x02, 0b00000101);  // P0.2=HIGH (全灯)
+    }
 }
 
 // ── FT6336 タッチ読み取り (board.rs touch_point() と同一) ──

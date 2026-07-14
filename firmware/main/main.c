@@ -161,8 +161,7 @@ static void robot_main_task(void *pvParameters)
     display_draw_face_full(lcd_spi, 100);
     display_draw_db_gauge(lcd_spi, 0);
 
-    // ── 設定パネル初期化 (NVS から明るさ・音量を復元) ──
-    settings_init(lcd_spi);
+    settings_init();  // NVS から音量を復元 (未保存なら70%、最小10%)
 
     // ── オーディオ初期化 (WiFi より先に確保してヒープ断片化を防ぐ) ──
     ESP_ERROR_CHECK(audio_init());
@@ -227,6 +226,9 @@ static void robot_main_task(void *pvParameters)
             ESP_LOGI(TAG, "mic level=%d, bytes=%d, free=%u",
                      level, (int)total_bytes, (unsigned)esp_get_free_heap_size());
         }
+
+        // ── 顔・ゲージ描画 (設定パネル表示中はスキップ) ──
+        if (!settings_is_open()) {
 
         // ── 音量ゲージ更新 (変化が2以上で描画、ちらつき防止) ──
         if (abs(level - last_gauge_level) >= 2) {
@@ -484,11 +486,13 @@ static void robot_main_task(void *pvParameters)
             }
         }
 
+        } // end !settings_is_open()
+
         // ── タッチ処理 ──
         int tx, ty;
         bool touched = board_touch_read(&tx, &ty);
 
-        // ── 設定パネルが開いているときはすべてのタッチをパネルに委譲 ──
+        // 設定パネルが開いているときはタッチをパネルに委譲
         if (settings_is_open()) {
             settings_handle_touch(lcd_spi, tx, ty, touched, was_touched);
             was_touched = touched;
@@ -497,8 +501,6 @@ static void robot_main_task(void *pvParameters)
         }
 
         // ── タップ vs スワイプ判別 (tap-on-release) ──
-        // タッチ開始座標を保持し、移動量が 25px 超 = スワイプとみなして録音を無効化。
-        // 高速スワイプで最初のサンプルが顔エリア内に入っても誤発動しない。
         static int  s_tap_sx = 0, s_tap_sy = 0;
         static bool s_tap_moved = false;
         static bool s_tap_settings_fired = false;
@@ -514,7 +516,7 @@ static void robot_main_task(void *pvParameters)
             int dy = ty - s_tap_sy;
             if (!s_tap_moved && (dx * dx + dy * dy) > 25 * 25)
                 s_tap_moved = true;
-            // スワイプダウン: 開始が上端(y<=30)かつ下方向 55px 以上、IDLE 時のみ
+            // スワイプダウン: 上端(y<=30)から下方向 55px 以上、IDLE 時のみ
             if (!s_tap_settings_fired && s_tap_sy <= 30 && dy >= 55
                     && g_state == ROBOT_STATE_IDLE) {
                 s_tap_settings_fired = true;

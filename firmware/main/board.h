@@ -42,3 +42,6 @@ void board_es7210_init(void);
 
 // FT6336 タッチ座標読み取り (押下中なら true, x/y にセット)
 bool board_touch_read(int *x, int *y);
+
+// バックライト輝度設定 (AW9523 P0.2 LED DIM モード, pct: 0-100)
+void board_set_brightness(int pct);

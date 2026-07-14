@@ -110,13 +110,12 @@ void display_set_brightness(spi_device_handle_t spi, int pct)
 {
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
+    // AW9523 P0.2: GPIO モードで ON/OFF (0%=消灯, それ以外=全灯)
+    board_set_brightness(pct);
+    // ILI9342C WRDISBV: CABC 対応パネルであれば実際に輝度が変わる
     uint8_t val = (uint8_t)(pct * 255 / 100);
-    // WRCTRLD (0x53): BL=1, BCTRL=1, DD=0 → 0x0C でバックライト制御を有効化
-    uint8_t ctrl = 0x0C;
     lcd_lock();
-    lcd_cmd(spi, 0x53);
-    lcd_data(spi, &ctrl, 1);
-    lcd_cmd(spi, 0x51);  // WRDISBV: 輝度値 (0=最暗, 255=最明)
+    lcd_cmd(spi, 0x51);
     lcd_data(spi, &val, 1);
     lcd_unlock();
 }
