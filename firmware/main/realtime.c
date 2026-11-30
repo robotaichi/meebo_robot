@@ -1,13 +1,17 @@
 // realtime.c — WebSocket 双方向リアルタイム音声会話 & カメラ顔認識クライアント
+// 自宅 LAN (ws://) と お出かけ先 Cloudflare Tunnel (wss://) を自動切替
 #include "realtime.h"
 #include "meebo_config.h"
 #include "audio.h"
 #include "camera.h"
 #include "wifi.h"
 #include "esp_websocket_client.h"
+#include "esp_crt_bundle.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
+#include "nvs_flash.h"
+#include "nvs.h"
 #include "cJSON.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -24,6 +28,13 @@ static const char *TAG = "realtime";
 #define PKT_CAMERA_FRAME  0x02
 #define PKT_CAMERA_REG    0x03
 #define PKT_AUDIO_DOWN    0x10
+
+// NVS 保存キー (自宅 LAN 接続時に最新のお出かけ WSS URL を自動同期)
+#define NVS_NET_NS        "meebo_net"
+#define NVS_KEY_REMOTE    "remote_ws"
+
+// お出かけ時 (WSS 経由) のカメラ送信間隔 (ギガ節約 & 音声帯域優先)
+#define FACE_CHECK_INTERVAL_REMOTE_MS 4500
 
 // ── main.c の表情アニメーション連携用グローバル変数 ──
 extern volatile bool    g_speaking;
@@ -107,7 +118,14 @@ static size_t ring_read(byte_ring_t *r, uint8_t *out, size_t n)
 static esp_websocket_client_handle_t s_ws = NULL;
 static SemaphoreHandle_t s_ws_tx_mux = NULL;
 static volatile bool     s_ws_connected = false;
+static volatile bool     s_using_remote = false;
+static volatile bool     s_force_remote = false;
+static volatile bool     s_reconnect_req = false;
 static volatile bool     s_started = false;
+
+static char              s_lan_ws_url[160] = "";
+static char              s_remote_ws_url[256] = "";
+static char              s_active_url[256] = "";
 
 // 下りスピーカー再生用リング (384KB = 8秒 @ 24kHz PCM16)
 static byte_ring_t       s_spk_ring;
@@ -135,6 +153,41 @@ static uint8_t           s_rx_odd_byte = 0;
 static bool              s_rx_has_odd = false;
 static uint32_t          s_rx_audio_bytes = 0;
 
+// ── NVS ヘルパー (お出かけ WSS URL 永続保存) ──
+static void nvs_load_remote_url(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NET_NS, NVS_READONLY, &h) == ESP_OK) {
+        size_t sz = sizeof(s_remote_ws_url);
+        if (nvs_get_str(h, NVS_KEY_REMOTE, s_remote_ws_url, &sz) == ESP_OK && s_remote_ws_url[0]) {
+            ESP_LOGI(TAG, "Loaded remote WSS URL from NVS (len=%u)", (unsigned)strlen(s_remote_ws_url));
+        }
+        nvs_close(h);
+    }
+#ifdef MEEBO_REMOTE_WS_URL
+    if (s_remote_ws_url[0] == '\0' && MEEBO_REMOTE_WS_URL[0] != '\0') {
+        strncpy(s_remote_ws_url, MEEBO_REMOTE_WS_URL, sizeof(s_remote_ws_url) - 1);
+    }
+#endif
+}
+
+static void nvs_save_remote_url(const char *url)
+{
+    if (!url || strncmp(url, "wss://", 6) != 0) return;
+    if (strcmp(s_remote_ws_url, url) == 0) return;
+
+    strncpy(s_remote_ws_url, url, sizeof(s_remote_ws_url) - 1);
+    s_remote_ws_url[sizeof(s_remote_ws_url) - 1] = '\0';
+
+    nvs_handle_t h;
+    if (nvs_open(NVS_NET_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, NVS_KEY_REMOTE, s_remote_ws_url);
+        nvs_commit(h);
+        nvs_close(h);
+        ESP_LOGI(TAG, "Synced & saved new remote WSS URL to NVS!");
+    }
+}
+
 static void push_event(rt_event_type_t type, const char *text, bool happy)
 {
     if (!s_ev_queue) return;
@@ -146,7 +199,6 @@ static void push_event(rt_event_type_t type, const char *text, bool happy)
         strncpy(ev.text, text, sizeof(ev.text) - 1);
     }
     if (xQueueSend(s_ev_queue, &ev, 0) != pdTRUE) {
-        // キュー満杯時は最古を破棄して最新を入れる
         rt_event_t dummy;
         xQueueReceive(s_ev_queue, &dummy, 0);
         xQueueSend(s_ev_queue, &ev, 0);
@@ -157,9 +209,9 @@ static bool ws_send_text_safe(const char *json_str)
 {
     if (!s_ws || !s_ws_connected || !s_ws_tx_mux) return false;
     bool ok = false;
-    if (xSemaphoreTake(s_ws_tx_mux, pdMS_TO_TICKS(200)) == pdTRUE) {
-        if (esp_websocket_client_is_connected(s_ws)) {
-            int sent = esp_websocket_client_send_text(s_ws, json_str, (int)strlen(json_str), pdMS_TO_TICKS(300));
+    if (xSemaphoreTake(s_ws_tx_mux, pdMS_TO_TICKS(300)) == pdTRUE) {
+        if (s_ws && esp_websocket_client_is_connected(s_ws)) {
+            int sent = esp_websocket_client_send_text(s_ws, json_str, (int)strlen(json_str), pdMS_TO_TICKS(500));
             ok = (sent >= 0);
         }
         xSemaphoreGive(s_ws_tx_mux);
@@ -178,8 +230,8 @@ static bool ws_send_bin_safe(uint8_t pkt_type, const uint8_t *payload, size_t le
 
     bool ok = false;
     if (xSemaphoreTake(s_ws_tx_mux, pdMS_TO_TICKS(500)) == pdTRUE) {
-        if (esp_websocket_client_is_connected(s_ws)) {
-            int sent = esp_websocket_client_send_bin(s_ws, (const char *)frame, (int)(len + 1), pdMS_TO_TICKS(1000));
+        if (s_ws && esp_websocket_client_is_connected(s_ws)) {
+            int sent = esp_websocket_client_send_bin(s_ws, (const char *)frame, (int)(len + 1), pdMS_TO_TICKS(1500));
             ok = (sent >= 0);
         }
         xSemaphoreGive(s_ws_tx_mux);
@@ -202,7 +254,13 @@ static void handle_server_json(const char *json_str)
     const char *t = type_obj->valuestring;
 
     if (strcmp(t, "welcome") == 0) {
-        ESP_LOGI(TAG, "Server welcome: %s", json_str);
+        cJSON *via = cJSON_GetObjectItem(root, "via");
+        ESP_LOGI(TAG, "Server welcome via %s", (via && cJSON_IsString(via)) ? via->valuestring : "?");
+        // 自宅サーバーから最新のお出かけ用 WSS URL が送られてきたら NVS に自動同期
+        cJSON *rurl = cJSON_GetObjectItem(root, "remote_ws_url");
+        if (rurl && cJSON_IsString(rurl) && rurl->valuestring[0]) {
+            nvs_save_remote_url(rurl->valuestring);
+        }
     } else if (strcmp(t, "status") == 0) {
         cJSON *st = cJSON_GetObjectItem(root, "state");
         cJSON *tx = cJSON_GetObjectItem(root, "text");
@@ -223,7 +281,6 @@ static void handle_server_json(const char *json_str)
         s_stream_sample_rate = rate;
         ESP_LOGI(TAG, "speech_start: %s (happy=%d sr=%d)", tx_s, happy, rate);
 
-        // 再生ストリーム準備
         s_stream_abort = false;
         s_stream_eos = false;
         s_rx_has_odd = false;
@@ -255,19 +312,18 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
     esp_websocket_event_data_t *data = (esp_websocket_event_data_t *)event_data;
     switch (event_id) {
         case WEBSOCKET_EVENT_CONNECTED:
-            ESP_LOGI(TAG, "WebSocket connected to ws://%s:%d%s", MEEBO_SERVER_HOST, MEEBO_SERVER_PORT, MEEBO_WS_PATH);
+            ESP_LOGI(TAG, "WebSocket connected! mode=%s", s_using_remote ? "REMOTE(WSS)" : "LAN(WS)");
             s_ws_connected = true;
             break;
 
         case WEBSOCKET_EVENT_DISCONNECTED:
-            ESP_LOGW(TAG, "WebSocket disconnected");
+            ESP_LOGW(TAG, "WebSocket disconnected (mode=%s)", s_using_remote ? "REMOTE" : "LAN");
             s_ws_connected = false;
             s_stream_eos = true;
             break;
 
         case WEBSOCKET_EVENT_DATA:
             if (data->op_code == 0x01) {
-                // テキスト (JSON)
                 size_t off = (size_t)data->payload_offset;
                 size_t len = (size_t)data->data_len;
                 if (off + len < sizeof(s_json_rx_buf)) {
@@ -278,7 +334,6 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
                     }
                 }
             } else if (data->op_code == 0x02 || data->op_code == 0x00) {
-                // バイナリ (0x10 + PCM16) — TCP 分割時の継続パケット (op_code=0x00 / payload_offset>0) も確実に結合
                 const uint8_t *p = (const uint8_t *)data->data_ptr;
                 size_t len = (size_t)data->data_len;
                 if (data->op_code == 0x02 && data->payload_offset == 0 && len >= 1) {
@@ -287,7 +342,6 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
                     len -= 1;
                 }
                 if (s_rx_bin_type == PKT_AUDIO_DOWN && len > 0 && !s_stream_abort) {
-                    // 16bit サンプル境界を絶対に崩さない (奇数バイトキャリー処理)
                     if (s_rx_has_odd) {
                         uint8_t pair[2] = { s_rx_odd_byte, p[0] };
                         ring_write(&s_spk_ring, pair, 2);
@@ -310,11 +364,105 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
             break;
 
         case WEBSOCKET_EVENT_ERROR:
-            ESP_LOGW(TAG, "WebSocket error event");
+            ESP_LOGW(TAG, "WebSocket error event (mode=%s)", s_using_remote ? "REMOTE" : "LAN");
             break;
 
         default:
             break;
+    }
+}
+
+// ── WebSocket クライアント安全再起動 (LAN <-> WSS 切替用) ──
+static void ws_recreate(const char *url, bool is_remote)
+{
+    if (s_ws_tx_mux) xSemaphoreTake(s_ws_tx_mux, portMAX_DELAY);
+    esp_websocket_client_handle_t old = s_ws;
+    s_ws = NULL;
+    s_ws_connected = false;
+    if (s_ws_tx_mux) xSemaphoreGive(s_ws_tx_mux);
+
+    if (old) {
+        esp_websocket_client_stop(old);
+        esp_websocket_client_destroy(old);
+    }
+
+    strncpy(s_active_url, url, sizeof(s_active_url) - 1);
+    s_active_url[sizeof(s_active_url) - 1] = '\0';
+    s_using_remote = is_remote;
+
+    esp_websocket_client_config_t ws_cfg = {
+        .uri = s_active_url,
+        .buffer_size = 4096,
+        .reconnect_timeout_ms = 3000,
+        .network_timeout_ms = is_remote ? 10000 : 5000,
+        .ping_interval_sec = 15,
+        .pingpong_timeout_sec = 30,
+        .task_stack = is_remote ? 8192 : 6144,
+        .task_prio = 5,
+        .crt_bundle_attach = is_remote ? esp_crt_bundle_attach : NULL,
+    };
+
+    ESP_LOGI(TAG, "Starting WebSocket (%s)...", is_remote ? "REMOTE WSS" : "LAN WS");
+    esp_websocket_client_handle_t cli = esp_websocket_client_init(&ws_cfg);
+    if (!cli) {
+        ESP_LOGE(TAG, "esp_websocket_client_init failed");
+        return;
+    }
+    esp_websocket_register_events(cli, WEBSOCKET_EVENT_ANY, ws_event_handler, NULL);
+
+    if (s_ws_tx_mux) xSemaphoreTake(s_ws_tx_mux, portMAX_DELAY);
+    s_ws = cli;
+    if (s_ws_tx_mux) xSemaphoreGive(s_ws_tx_mux);
+
+    esp_websocket_client_start(cli);
+}
+
+// ── 接続先自動切替タスク (Core 0, prio 3) ──
+// 自宅 Wi-Fi → LAN 優先、テザリング → WSS 優先、未接続継続時は自動フォールバック
+static void realtime_conn_task(void *pv)
+{
+    char last_ssid[64] = "";
+    int64_t disconnected_since_ms = 0;
+
+    while (1) {
+        if (!wifi_is_connected()) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
+
+        const char *cur_ssid = wifi_get_ssid();
+        bool ssid_changed = (strcmp(cur_ssid, last_ssid) != 0);
+        bool is_home_wifi = (strcmp(cur_ssid, WIFI_SSID_1) == 0);
+        bool has_remote = (s_remote_ws_url[0] != '\0');
+
+        if (ssid_changed || s_reconnect_req || s_ws == NULL) {
+            strncpy(last_ssid, cur_ssid, sizeof(last_ssid) - 1);
+            last_ssid[sizeof(last_ssid) - 1] = '\0';
+            s_reconnect_req = false;
+
+            bool want_remote = (s_force_remote || !is_home_wifi) && has_remote;
+            ws_recreate(want_remote ? s_remote_ws_url : s_lan_ws_url, want_remote);
+            disconnected_since_ms = esp_timer_get_time() / 1000;
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
+
+        if (s_ws_connected) {
+            disconnected_since_ms = 0;
+        } else {
+            int64_t now_ms = esp_timer_get_time() / 1000;
+            if (disconnected_since_ms == 0) disconnected_since_ms = now_ms;
+            // 9秒以上繋がらず、代替ルート(LAN <-> WSS)がある場合は自動切替フォールバック
+            if ((now_ms - disconnected_since_ms) >= 9000 && has_remote && !s_force_remote) {
+                bool next_remote = !s_using_remote;
+                ESP_LOGW(TAG, "Connection timeout -> fallback switching to %s",
+                         next_remote ? "REMOTE WSS" : "LAN WS");
+                ws_recreate(next_remote ? s_remote_ws_url : s_lan_ws_url, next_remote);
+                disconnected_since_ms = now_ms;
+            }
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(500));
     }
 }
 
@@ -353,7 +501,8 @@ static void realtime_spk_task(void *pv)
 
         int sr = s_stream_sample_rate;
         int upsample = (sr == 24000) ? 2 : (sr == 16000) ? 3 : 1;
-        size_t prebuf_bytes = (sr == 24000) ? 8192 : 4096; // ~170ms @ 24kHz (アンダーラン完全防止)
+        // 外出先 (WSS) は携帯回線の揺らぎに備えて 256ms、LAN は 170ms プリバッファ
+        size_t prebuf_bytes = (sr == 24000) ? (s_using_remote ? 12288 : 8192) : 4096;
 
         size_t avail = ring_len(&s_spk_ring);
         if (!spk_on) {
@@ -388,7 +537,6 @@ static void realtime_spk_task(void *pv)
             size_t n_in = got / 2;
             const int16_t *src = (const int16_t *)in_bytes;
 
-            // 高音質線形補間アップサンプリング (24kHz->48kHz: 2x, 16kHz->48kHz: 3x) + RMS 口パク計算
             size_t out_n = 0;
             int64_t sum_sq = 0;
             if (upsample == 2) {
@@ -434,7 +582,8 @@ static void realtime_spk_task(void *pv)
             s_stream_eos = false;
             s_last_speak_end_ms = esp_timer_get_time() / 1000;
             float bps = (float)(sr * 2);
-            ESP_LOGI(TAG, "Streaming playback finished: played=%uB (%.2fs @ %dHz) in %lldms",
+            ESP_LOGI(TAG, "Streaming playback finished (%s): played=%uB (%.2fs @ %dHz) in %lldms",
+                     s_using_remote ? "WSS" : "LAN",
                      (unsigned)played_in_bytes,
                      bps > 0 ? (float)played_in_bytes / bps : 0.0f,
                      sr,
@@ -480,7 +629,6 @@ static void realtime_cam_task(void *pv)
             continue;
         }
 
-        // 即時顔登録リクエストを最優先処理
         if (s_face_reg_req) {
             s_face_reg_req = false;
             uint8_t *jpg = NULL;
@@ -495,7 +643,8 @@ static void realtime_cam_task(void *pv)
         }
 
         int64_t now_ms = esp_timer_get_time() / 1000;
-        if (s_cam_enabled && !g_speaking && (now_ms - last_sent_ms) >= FACE_CHECK_INTERVAL_MS) {
+        int64_t interval_ms = s_using_remote ? FACE_CHECK_INTERVAL_REMOTE_MS : FACE_CHECK_INTERVAL_MS;
+        if (s_cam_enabled && !g_speaking && (now_ms - last_sent_ms) >= interval_ms) {
             last_sent_ms = now_ms;
             uint8_t *jpg = NULL;
             size_t jpg_len = 0;
@@ -525,51 +674,38 @@ esp_err_t realtime_start(void)
     s_ws_tx_mux = xSemaphoreCreateMutex();
     s_ev_queue = xQueueCreate(16, sizeof(rt_event_t));
 
-    static char ws_uri[160];
-    snprintf(ws_uri, sizeof(ws_uri), "ws://%s:%d%s",
+    snprintf(s_lan_ws_url, sizeof(s_lan_ws_url), "ws://%s:%d%s",
              MEEBO_SERVER_HOST, MEEBO_SERVER_PORT, MEEBO_WS_PATH);
+    nvs_load_remote_url();
 
-    esp_websocket_client_config_t ws_cfg = {
-        .uri = ws_uri,
-        .buffer_size = 4096,
-        .reconnect_timeout_ms = 3000,
-        .network_timeout_ms = 5000,
-        .ping_interval_sec = 15,
-        .pingpong_timeout_sec = 30,
-        .task_stack = 6144,
-        .task_prio = 5,
-    };
-
-    s_ws = esp_websocket_client_init(&ws_cfg);
-    if (!s_ws) {
-        ESP_LOGE(TAG, "esp_websocket_client_init failed");
-        return ESP_FAIL;
-    }
-    esp_websocket_register_events(s_ws, WEBSOCKET_EVENT_ANY, ws_event_handler, NULL);
-    esp_err_t err = esp_websocket_client_start(s_ws);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "esp_websocket_client_start failed: %s", esp_err_to_name(err));
-        return err;
-    }
-
-    xTaskCreatePinnedToCore(realtime_spk_task, "rt_spk_task", 4096, NULL, 6, NULL, 1);
-    xTaskCreatePinnedToCore(realtime_tx_task,  "rt_tx_task",  4096, NULL, 4, NULL, 0);
-    xTaskCreatePinnedToCore(realtime_cam_task, "rt_cam_task", 6144, NULL, 2, NULL, 0);
+    xTaskCreatePinnedToCore(realtime_spk_task,  "rt_spk_task",  4096, NULL, 6, NULL, 1);
+    xTaskCreatePinnedToCore(realtime_tx_task,   "rt_tx_task",   4096, NULL, 4, NULL, 0);
+    xTaskCreatePinnedToCore(realtime_conn_task, "rt_conn_task", 4096, NULL, 3, NULL, 0);
+    xTaskCreatePinnedToCore(realtime_cam_task,  "rt_cam_task",  6144, NULL, 2, NULL, 0);
 
     s_started = true;
-    ESP_LOGI(TAG, "Realtime engine started: %s", ws_uri);
+    ESP_LOGI(TAG, "Realtime engine started (LAN=%s, remote_saved=%d)",
+             s_lan_ws_url, s_remote_ws_url[0] ? 1 : 0);
     return ESP_OK;
 }
 
-bool realtime_is_connected(void)
+bool realtime_is_connected(void)    { return s_ws_connected; }
+bool realtime_is_remote(void)       { return s_using_remote; }
+bool realtime_has_remote_url(void)  { return s_remote_ws_url[0] != '\0'; }
+bool realtime_get_force_remote(void){ return s_force_remote; }
+
+void realtime_set_force_remote(bool force)
 {
-    return s_ws_connected;
+    if (s_force_remote != force) {
+        s_force_remote = force;
+        s_reconnect_req = true;
+        ESP_LOGI(TAG, "Force remote WSS toggled -> %d", force);
+    }
 }
 
 void realtime_speech_start(const char *trigger, const int16_t *preroll, size_t preroll_samples)
 {
     if (!s_ws_connected) return;
-    // 再生中なら即停止 (バージイン)
     if (s_stream_active || g_speaking) {
         s_stream_abort = true;
     }

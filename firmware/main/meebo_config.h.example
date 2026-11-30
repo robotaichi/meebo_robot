@@ -10,10 +10,12 @@
 #define WIFI_SSID_2 "YOUR_TETHER_WIFI_SSID"
 #define WIFI_PASS_2 "YOUR_TETHER_WIFI_PASSWORD"
 
-// ── ミーボ リアルタイムサーバー設定 (LAN 内 WebSocket / HTTP) ──
+// ── ミーボ リアルタイムサーバー設定 (LAN 内 WebSocket / お出かけ WSS) ──
 #define MEEBO_SERVER_HOST "192.168.1.100"
 #define MEEBO_SERVER_PORT 8000
 #define MEEBO_WS_PATH     "/ws/meebo"
+// お出かけ用固定 URL がある場合のみ設定（未設定時は自宅 LAN 接続時に自動同期＆NVS保存）
+// #define MEEBO_REMOTE_WS_URL "wss://meebo.yourdomain.com/ws/meebo?token=YOUR_TOKEN"
 
 // ── 表示・レイアウト設定 ──
 // 吹き出し内の文字のフォントサイズ (1: 8x8px, 2: 16x16px, 3: 24x24px)

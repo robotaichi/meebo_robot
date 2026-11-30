@@ -17,6 +17,8 @@ server/miibo.db
 server/chroma/
 server/face_data/
 server/models/
+server/.auth_token
+server/.tunnel_url
 
 # 共通
 .DS_Store

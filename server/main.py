@@ -9,7 +9,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect, Request
 from fastapi.responses import Response, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -18,6 +18,7 @@ import memory
 import stt
 import llm
 import tts
+import tunnel
 from face_rec import FaceRecognizer
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
@@ -291,6 +292,24 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan)
 
 
+@app.middleware("http")
+async def remote_auth_middleware(request: Request, call_next):
+    """自宅 LAN からの直接アクセスはそのまま許可し、Cloudflare 経由の外部アクセスはトークン必須にする。"""
+    client_host = request.client.host if request.client else None
+    if tunnel.is_local_request(request.headers, client_host):
+        return await call_next(request)
+
+    q_tok = request.query_params.get("token")
+    c_tok = request.cookies.get("meebo_token")
+    h_tok = request.headers.get("x-meebo-token")
+    if tunnel.verify_token(q_tok) or tunnel.verify_token(c_tok) or tunnel.verify_token(h_tok):
+        resp = await call_next(request)
+        if q_tok and tunnel.verify_token(q_tok):
+            resp.set_cookie("meebo_token", q_tok, httponly=True, samesite="lax", max_age=86400 * 7)
+        return resp
+    return JSONResponse({"detail": "Unauthorized (remote token required)"}, status_code=403)
+
+
 @app.get("/health")
 def health():
     return {
@@ -299,26 +318,42 @@ def health():
         "core_s3_connected": hub.ws is not None,
         "voicevox_url": tts.get_active_voicevox_url(),
         "llm_model": config.LLM_MODEL,
+        "remote_base_url": tunnel.get_remote_base_url(),
         "registered_faces": hub.face_rec.list_registered(),
     }
 
 
 @app.websocket("/ws/meebo")
 async def ws_meebo(websocket: WebSocket):
+    client_host = websocket.client.host if websocket.client else None
+    is_local = tunnel.is_local_request(websocket.headers, client_host)
+    if not is_local:
+        tok = websocket.query_params.get("token") or websocket.headers.get("x-meebo-token")
+        if not tunnel.verify_token(tok):
+            log.warning(f"Rejected unauthorized remote WebSocket from {client_host}")
+            await websocket.close(code=4403)
+            return
+
     await websocket.accept()
-    log.info(f"CoreS3 WebSocket connected from {websocket.client}")
+    via = "LAN" if is_local else "REMOTE(WSS)"
+    log.info(f"CoreS3 WebSocket connected via {via} from {websocket.client}")
     hub.ws = websocket
     hub.connected_at = time.time()
     audio_buf = bytearray()
     receiving_audio = False
 
     try:
-        await hub.send_json({
+        welcome_msg = {
             "type": "welcome",
             "robot_name": config.ROBOT_NAME,
             "user_name": config.USER_NAME,
+            "via": via,
             "registered_faces": sum(hub.face_rec.list_registered().values()),
-        })
+        }
+        remote_ws = tunnel.get_remote_ws_url()
+        if remote_ws:
+            welcome_msg["remote_ws_url"] = remote_ws
+        await hub.send_json(welcome_msg)
 
         while True:
             msg = await websocket.receive()
@@ -421,6 +456,8 @@ def api_status():
         "llm_model": config.LLM_MODEL,
         "user_name": config.USER_NAME,
         "robot_name": config.ROBOT_NAME,
+        "remote_base_url": tunnel.get_remote_base_url(),
+        "remote_dashboard_url": tunnel.get_remote_dashboard_url(),
         "registered_faces": hub.face_rec.list_registered(),
         "face_result": hub.face_rec.latest_result,
         "face_config": {
@@ -558,6 +595,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <h1>🤖 ミーボ (Meebo) リアルタイム管理画面 <span id="conn" class="badge ng">未接続</span></h1>
   <div id="sysinfo" style="font-size:12px;color:#94a3b8;"></div>
 </div>
+<div id="remoteBar" style="max-width:980px;margin:0 auto 12px;font-size:12px;background:#1e293b;border:1px solid #334155;border-radius:8px;padding:8px 12px;display:none;">
+  🌐 <b>お出かけトンネル有効:</b> <a id="remoteLink" href="#" target="_blank" style="color:#38bdf8;word-break:break-all;"></a>
+  <span style="color:#94a3b8;margin-left:8px;">(自宅Wi-Fi接続時にCoreS3へ自動同期済み)</span>
+</div>
 <div class="wrap">
   <div class="card">
     <h2>📷 CoreS3 内蔵カメラ & 顔認識</h2>
@@ -621,6 +662,12 @@ async function poll() {
     c.textContent = s.connected ? 'CoreS3 接続中' : '未接続';
     c.className = 'badge ' + (s.connected ? 'ok' : 'ng');
     document.getElementById('sysinfo').textContent = `LLM: ${s.llm_model} | TTS: ${s.voicevox_url}`;
+    if (s.remote_dashboard_url) {
+      document.getElementById('remoteBar').style.display = 'block';
+      const rl = document.getElementById('remoteLink');
+      rl.href = s.remote_dashboard_url;
+      rl.textContent = s.remote_dashboard_url;
+    }
     if (!cfgInit) {
       document.getElementById('absence').value = s.face_config.absence_sec;
       document.getElementById('thresh').value = s.face_config.threshold;

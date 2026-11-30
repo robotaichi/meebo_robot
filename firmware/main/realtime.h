@@ -25,8 +25,14 @@ typedef struct {
 // WiFi 接続完了後に呼ぶこと
 esp_err_t realtime_start(void);
 
-// サーバーと WebSocket 接続中か
+// サーバーと WebSocket 接続中か / 現在お出かけ WSS 経由か
 bool realtime_is_connected(void);
+bool realtime_is_remote(void);
+bool realtime_has_remote_url(void);
+
+// 接続モード切替 (false=自動: 自宅LAN / 外出WSS, true=強制お出かけWSSテスト)
+void realtime_set_force_remote(bool force);
+bool realtime_get_force_remote(void);
 
 // 上り発話制御
 void realtime_speech_start(const char *trigger, const int16_t *preroll, size_t preroll_samples);

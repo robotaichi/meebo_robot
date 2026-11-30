@@ -556,12 +556,14 @@ static void robot_main_task(void *pvParameters)
             int sx = s_tap_sx;
             int sy = s_tap_sy;
 
-            // WiFiアイコン (右上: x>=280, y<=30) → 接続状態スクロール表示
+            // WiFiアイコン (右上: x>=280, y<=30) → 接続状態スクロール表示 (LAN / WSS)
             if (sx >= 280 && sy <= 30) {
-                char ssid_msg[80];
+                char ssid_msg[96];
                 if (wifi_is_connected()) {
-                    snprintf(ssid_msg, sizeof(ssid_msg), "WiFi:%s WS:%s",
-                             wifi_get_ssid(), realtime_is_connected() ? "OK" : "NG");
+                    snprintf(ssid_msg, sizeof(ssid_msg), "WiFi:%s %s:%s",
+                             wifi_get_ssid(),
+                             realtime_is_remote() ? "WSS" : "LAN",
+                             realtime_is_connected() ? "OK" : "NG");
                 } else {
                     snprintf(ssid_msg, sizeof(ssid_msg), "WiFi: Offline");
                 }

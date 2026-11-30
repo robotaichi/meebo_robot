@@ -103,6 +103,28 @@ git checkout <タグ名>
   - v2.0 へ戻す: `git checkout release/v2.0-realtime-face`
   - v2 実装前へ戻す: `git reset --hard backup/pre-realtime-v2`
 
+### [Release v2.2] 2026-11-30 23:41 — お出かけ用リモート WSS 接続基盤・トークン認証・LAN/外出自動切替を実装
+- **Git タグ**: `release/v2.2-remote-wss`
+- **変更ファイル**:
+  - `server/tunnel.py`: 外部アクセス用トークン自動生成 (`server/.auth_token`)・リモート URL 管理 (`MEEBO_REMOTE_URL` / `server/.tunnel_url`)・ローカル/外部アクセス判定を実装
+  - `server/main.py`: 外部アクセス向け認証ミドルウェア (`?token=` / Cookie / `X-Meebo-Token`)、WebSocket 接続時の `remote_ws_url` 自動配布、管理画面へのお出かけトンネルバー追加
+  - `server/start.sh`: `cloudflared` Quick Tunnel 自動起動＆ URL 抽出を追加（DNS ブロック時は警告出力して継続）
+  - `firmware/main/realtime.h`, `firmware/main/realtime.c`:
+    - `wss://` TLS 接続 (`esp_crt_bundle_attach`) に対応
+    - 自宅 LAN 接続時にサーバーから最新のお出かけ WSS URL を自動受信して NVS (`meebo_net/remote_ws`) に保存
+    - 自宅 Wi-Fi (`WIFI_SSID_1`) 時は LAN 優先、テザリング (`WIFI_SSID_2`) 時は自動で WSS へ切替、未接続継続時は LAN↔WSS 自動フォールバック
+    - 外出先 (WSS) 時はジッター吸収プリバッファを 256ms、カメラ送信間隔を 4.5 秒へ自動最適化
+  - `firmware/main/settings.c`, `firmware/main/main.c`: 設定パネルに `WSS: AUTO / ON` 切替ボタンを追加、WiFi アイコンタップ時に `LAN:OK` / `WSS:OK` を表示
+  - `firmware/main/meebo_config.h.example`, `.gitignore`: 固定リモート URL 例と `.auth_token` / `.tunnel_url` 除外を追加
+- **確認結果**:
+  - CoreS3 ビルド・書き込み・自宅 LAN 接続 OK
+  - 外部アクセス認証検証 OK（トークン無し `403` / トークン付き `200` / 自宅 LAN `200`）
+  - 現地環境確認: 自宅 DNS (AdGuard Home 等) にて `api.trycloudflare.com` が `0.0.0.0` でブロックされていることを確認。許可リスト追加 (`@@||trycloudflare.com^`) または Tailscale Funnel / Cloudflare Named Tunnel 連携で即外出利用可能
+- **ロールバック方法**:
+  - v2.2 へ戻す: `git checkout release/v2.2-remote-wss`
+  - v2.1 へ戻す: `git checkout release/v2.1-audio-thinking-gemma3`
+
+
 
 
 
