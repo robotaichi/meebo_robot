@@ -21,13 +21,13 @@ class RealtimeSpeechDetector:
 
     def __init__(
         self,
-        preamp_gain: float = 10.0,      # CoreS3 ES7210 の生マイク (+20dB 増幅で Silero 最適レンジへ)
-        prob_start: float = 0.58,       # 発話開始に必要な人間音声確率 (騒音 < 0.15, 人声 > 0.75)
+        preamp_gain: float = 18.0,      # CoreS3 ES7210 の生マイク (+25dB 増幅で普段の自然な声に即反応)
+        prob_start: float = 0.50,       # 発話開始に必要な人間音声確率 (騒音 < 0.15, 自然な人声 > 0.70)
         prob_keep: float = 0.30,        # 発話継続とみなす確率
-        min_speech_rms: float = 0.012,  # プリアンプ適用後の最小音声帯域 RMS (実機 50-100cm の通常声対応)
-        onset_frames: int = 3,          # 3フレーム (96ms) 連続で人声なら開始確定（「こんにちは」も即反応）
-        end_silence_frames: int = 18,   # 18フレーム (576ms) 無音で発話終了確定
-        min_utterance_frames: int = 4,  # 最低 128ms の有声フレームがあれば短い挨拶「やあ」「こんにちは」も確実に拾う
+        min_speech_rms: float = 0.018,  # プリアンプ適用後の最小音声帯域 RMS (生マイク ~0.0010 相当)
+        onset_frames: int = 3,          # 3フレーム (96ms) 連続で人声なら開始確定
+        end_silence_frames: int = 16,   # 16フレーム (512ms) 無音でキビキビ発話終了確定
+        min_utterance_frames: int = 4,  # 最低 128ms の有声フレームがあれば短い挨拶も確実に拾う
         max_utterance_sec: float = 10.0,
         preroll_frames: int = 16,       # 直前 512ms のプリロール保持 (語頭欠けゼロ)
     ):

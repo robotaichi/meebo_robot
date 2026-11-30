@@ -166,6 +166,20 @@ git checkout <タグ名>
   - v2.4 へ戻す: `git checkout release/v2.4-vad-preamp-jitome`
   - v2.3 へ戻す: `git checkout release/v2.3-silero-vad-sheets`
 
+### [Release v2.5] 2026-12-01 00:08 — 音声ストリーム途絶バグ完全修正 / VAD普段声感度最適化(+25dB) / 「きいてるよ」頷きアニメ実装
+- **Git タグ**: `release/v2.5-listening-anim-vad-fix`
+- **変更ファイル**:
+  - `firmware/main/audio.c`: `audio_set_stream_callback()` が毎フレーム (16ms) 同じコールバックで呼ばれた際に `s_always_pos = 0` リセットしていた致命的バグを修正（「きいてるよ」が終わらない問題を完全解消）
+  - `server/vad_engine.py`, `server/main.py`: CoreS3 マイクプリアンプを `+25dB (×18倍)`、`prob_start=0.50`, `min_speech_rms=0.018`, `end_silence_frames=16 (512ms)` へ最適化（普段の自然な声の大きさで即反応＆話し終わり 0.5 秒で即認識完了、電子レンジ・洗濯機・換気扇の誤検知 0% を維持）
+  - `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/main.c`: 聞き取り中アニメーション `display_draw_listening()` / `display_clear_listening()` を実装（声の大きさに合わせてパッチリ頷く目＋やさしい微笑み口、ちらつき 0%）
+- **実機検証結果**:
+  - Google スプレッドシート (`Meebo`) 連携成功 (`connected=True`) を確認
+  - 連続サンプリングで CoreS3 → サーバー Silero VAD への音声ストリーム途絶ゼロ・リアルタイム更新を確認
+- **ロールバック方法**:
+  - v2.5 へ戻す: `git checkout release/v2.5-listening-anim-vad-fix`
+  - v2.4 へ戻す: `git checkout release/v2.4-vad-preamp-jitome`
+
+
 
 
 

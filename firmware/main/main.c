@@ -310,9 +310,12 @@ static void robot_main_task(void *pvParameters)
         // ── 顔描画 (設定パネル表示中はスキップ、テスト用音量バーは非表示) ──
         if (!settings_is_open()) {
 
-            // 考え中状態から抜けたら思考バブルと顔位置を即座にリセット
+            // 考え中・聞き取り中状態から抜けたら専用アニメ状態をリセット
             if (g_state != ROBOT_STATE_THINKING_GEMINI) {
                 display_clear_thinking(lcd_spi);
+            }
+            if (g_state != ROBOT_STATE_LISTENING_AUTO && g_state != ROBOT_STATE_RECORDING) {
+                display_clear_listening(lcd_spi);
             }
 
             // 吹き出し表示中のリアルタイム口パク (実音声 RMS + スムージング)
@@ -481,16 +484,17 @@ static void robot_main_task(void *pvParameters)
                 }
             }
             else if (g_state == ROBOT_STATE_LISTENING_AUTO) {
-                robot_update_eyes(lcd_spi, 100);
+                display_draw_listening(lcd_spi, now_ms, level);
                 if (!realtime_is_connected()) {
                     display_draw_rec_indicator(lcd_spi, false);
+                    display_clear_listening(lcd_spi);
                     display_draw_balloon(lcd_spi, NULL);
                     g_state = ROBOT_STATE_IDLE;
                 }
             }
             else if (g_state == ROBOT_STATE_RECORDING) {
                 int elapsed_ms = (int)(now_ms - recording_start_ms);
-                robot_update_eyes(lcd_spi, 100);
+                display_draw_listening(lcd_spi, now_ms, level);
 
                 // 無音検出による超高速発話終了 (650ms)
                 int rec_dyn_silence = (int)(ambient_avg + (float)VAD_SILENCE_MARGIN);

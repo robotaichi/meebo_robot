@@ -47,6 +47,7 @@ void audio_set_pcm_callback(audio_pcm_cb_t cb)
 
 void audio_set_stream_callback(audio_pcm_cb_t cb)
 {
+    if (s_always_stream_cb == cb) return;
     s_always_stream_cb = cb;
     s_always_pos = 0;
 }

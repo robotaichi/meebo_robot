@@ -1140,3 +1140,133 @@ void display_clear_thinking(spi_device_handle_t spi)
     display_draw_mouth(spi, false);
     lcd_unlock();
 }
+
+// ══════════════════════════════════════════════════════════════
+//  聞き取り中アニメーション:
+//  声に反応して「うんうん」と頷くパッチリ目 + やさしい微笑み口 (ちらつき 0%)
+// ══════════════════════════════════════════════════════════════
+
+static bool    s_listening_active = false;
+static int64_t s_listening_last_ms = 0;
+
+static void draw_listen_eye_box(spi_device_handle_t spi, int box_cx, int box_cy,
+                                int gx, int gy, int rx, int ry)
+{
+    int x0 = box_cx - THINK_EYE_W / 2;
+    int y0 = box_cy - THINK_EYE_H / 2;
+    int cx = THINK_EYE_W / 2 + gx;
+    int cy = THINK_EYE_H / 2 + gy;
+
+    uint16_t fg_be = (uint16_t)((COLOR_WHITE >> 8) | (COLOR_WHITE << 8));
+    uint16_t bg_be = 0x0000;
+
+    for (int row = 0; row < THINK_EYE_H; row++) {
+        int dy = row - cy;
+        int half_w = -1;
+        if (ry > 0) {
+            float t = 1.0f - (float)(dy * dy) / (float)(ry * ry);
+            if (t > 0.0f) half_w = (int)(rx * sqrtf(t));
+        }
+        int xl = cx - half_w;
+        int xr = cx + half_w;
+        for (int col = 0; col < THINK_EYE_W; col++) {
+            bool in = (half_w >= 0 && col >= xl && col <= xr);
+            s_think_eye_canvas[row * THINK_EYE_W + col] = in ? fg_be : bg_be;
+        }
+    }
+
+    lcd_set_window(spi, x0, y0, x0 + THINK_EYE_W - 1, y0 + THINK_EYE_H - 1);
+    gpio_set_level(LCD_DC_PIN, 1);
+    spi_transaction_t t = {
+        .length = (size_t)(THINK_EYE_W * THINK_EYE_H) * 2 * 8,
+        .tx_buffer = s_think_eye_canvas
+    };
+    spi_device_polling_transmit(spi, &t);
+}
+
+static void draw_listen_mouth_box(spi_device_handle_t spi, int nod_y)
+{
+    int x0 = MOUTH_CX - THINK_MOUTH_W / 2;
+    int y0 = MOUTH_Y - THINK_MOUTH_H / 2;
+    int cx = THINK_MOUTH_W / 2;
+    int cy = THINK_MOUTH_H / 2 - 2 + (nod_y / 2);
+
+    uint16_t fg_be = (uint16_t)((COLOR_WHITE >> 8) | (COLOR_WHITE << 8));
+    memset(s_think_mouth_canvas, 0, sizeof(s_think_mouth_canvas));
+
+    // やさしく微笑みながら「うんうん」と聞いている口 (幅 34px, 下にゆるやかな放物線カーブ)
+    const int half_len = 17;
+    for (int dx = -half_len; dx <= half_len; dx++) {
+        float u = (float)dx / (float)half_len; // -1.0 .. +1.0
+        int dy = (int)roundf(5.0f * (1.0f - u * u));
+        int px = cx + dx;
+        for (int th = -2; th <= 1; th++) {
+            int py = cy + dy + th;
+            if (px >= 0 && px < THINK_MOUTH_W && py >= 0 && py < THINK_MOUTH_H) {
+                s_think_mouth_canvas[py * THINK_MOUTH_W + px] = fg_be;
+            }
+        }
+    }
+
+    lcd_set_window(spi, x0, y0, x0 + THINK_MOUTH_W - 1, y0 + THINK_MOUTH_H - 1);
+    gpio_set_level(LCD_DC_PIN, 1);
+    spi_transaction_t t = {
+        .length = (size_t)(THINK_MOUTH_W * THINK_MOUTH_H) * 2 * 8,
+        .tx_buffer = s_think_mouth_canvas
+    };
+    spi_device_polling_transmit(spi, &t);
+}
+
+void display_draw_listening(spi_device_handle_t spi, int64_t now_ms, int mic_level)
+{
+    if (s_listening_active && (now_ms - s_listening_last_ms) < 33) {
+        return;
+    }
+    s_listening_last_ms = now_ms;
+
+    lcd_lock();
+
+    if (!s_listening_active) {
+        s_listening_active = true;
+        display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+        display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
+        g_tilt_f = 0.0f;
+        g_prev_tilt_f = 0.0f;
+        draw_cheeks(spi);
+    }
+
+    // 1. 「うん、うん」とやさしく頷く上下モーション (850ms周期)
+    float nod_phase = (float)(now_ms % 850) / 850.0f * 2.0f * (float)M_PI;
+    int nod_y = (int)roundf(sinf(nod_phase) * 3.0f); // -3 .. +3px
+
+    // 2. 声の大きさに応じて目がほんの少しパッチリ大きく反応 (rx: 21..22, ry: 20..23)
+    int boost = (mic_level > 15) ? ((mic_level - 15) / 15) : 0;
+    if (boost > 3) boost = 3;
+    int rx = 21 + (boost > 1 ? 1 : 0);
+    int ry = 20 + boost; // 最大 23 (枠 50px 内にぴったり収まる)
+
+    // 3. 左右の目とやさしい微笑み口をちらつきゼロの一括SPI転送で描画
+    draw_listen_eye_box(spi, EYE_L_X, EYE_Y, 0, nod_y, rx, ry);
+    draw_listen_eye_box(spi, EYE_R_X, EYE_Y, 0, nod_y, rx, ry);
+    draw_listen_mouth_box(spi, nod_y);
+
+    lcd_unlock();
+}
+
+void display_clear_listening(spi_device_handle_t spi)
+{
+    if (!s_listening_active) return;
+    s_listening_active = false;
+    lcd_lock();
+    display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+    display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
+    g_tilt_f = 0.0f;
+    g_prev_tilt_f = 0.0f;
+    g_prev_tilt_f_mouth = 0.0f;
+    g_prev_eye_h = EYE_H;
+    g_tilt_changed = false;
+    draw_cheeks(spi);
+    display_draw_eyes(spi, 100);
+    display_draw_mouth(spi, false);
+    lcd_unlock();
+}
