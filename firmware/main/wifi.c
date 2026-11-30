@@ -1,6 +1,7 @@
 #include "wifi.h"
 #include "settings.h"
 #include "esp_wifi.h"
+#include <stdio.h>
 #include <string.h>
 #include "esp_event.h"
 #include "esp_log.h"
@@ -25,6 +26,7 @@ static int s_retry_num = 0;
 // ── WiFi 状態管理 ──
 static volatile bool s_wifi_connected = false;
 static const char *s_current_ssid = "Offline";
+static char s_ip_str[20] = "";
 static spi_device_handle_t s_lcd_spi = NULL;
 
 // ── 自動再接続タスク用 ──
@@ -46,7 +48,8 @@ static void event_handler(void* arg, esp_event_base_t event_base,
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
-        ESP_LOGI(TAG, "IPアドレスを取得しました: " IPSTR, IP2STR(&event->ip_info.ip));
+        snprintf(s_ip_str, sizeof(s_ip_str), IPSTR, IP2STR(&event->ip_info.ip));
+        ESP_LOGI(TAG, "IPアドレスを取得しました: %s", s_ip_str);
         s_retry_num = 0;
         s_wifi_connected = true;
 
@@ -75,6 +78,21 @@ bool wifi_is_connected(void)
 const char* wifi_get_ssid(void)
 {
     return s_current_ssid;
+}
+
+int wifi_get_rssi(void)
+{
+    if (!s_wifi_connected) return 0;
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        return (int)ap.rssi;
+    }
+    return 0;
+}
+
+const char* wifi_get_ip(void)
+{
+    return s_wifi_connected ? s_ip_str : "";
 }
 
 static bool wifi_wait_with_animation(spi_device_handle_t spi, int *anim_step)

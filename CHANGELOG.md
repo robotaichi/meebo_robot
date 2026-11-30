@@ -195,6 +195,22 @@ git checkout <タグ名>
   - v2.6 へ戻す: `git checkout release/v2.6-stt-fix-sing-playful`
   - v2.5 へ戻す: `git checkout release/v2.5-listening-anim-vad-fix`
 
+### [Release v2.7] 2026-12-01 00:28 — 実機バッテリー・Wi-Fi SSID テレメトリ / 正確な日時・曜日・リアルタイム天気対応
+- **Git タグ**: `release/v2.7-telemetry-weather`
+- **変更ファイル**:
+  - `firmware/main/board.h`, `firmware/main/board.c`: AXP2101 PMU (`0x34`) の VBAT ADC・Fuel Gauge を有効化し、実測バッテリー残量 (`0xA4`)・電圧 (`0x34`/`0x35`)・充電状態/充電完了/USB VBUS 有無 (`0x00`/`0x01`) を読み取る `board_read_battery()` を実装
+  - `firmware/main/wifi.h`, `firmware/main/wifi.c`: 接続中 AP の電波強度 `wifi_get_rssi()` と IP アドレス `wifi_get_ip()` を追加
+  - `firmware/main/realtime.c`: WebSocket 接続時および 10 秒ごとに実機テレメトリ（バッテリー残量・電圧・充電状態・Wi-Fi SSID・RSSI・IP・LAN/WSS 通信モード・スピーカー音量・自動聞き取り設定・PSRAM 空き容量）をサーバーへ自動送信
+  - `server/context_info.py`: JST 正確日時（年月日・曜日・午前/午後時刻）、Open-Meteo（完全無料・APIキー不要）＋ IP 位置情報による現在地天気の 15 分バックグラウンドキャッシュ、指定都市（例:「大阪の天気」）のオンデマンド天気検索、CoreS3 実機テレメトリの統合管理を新規実装
+  - `server/llm.py`, `server/main.py`: `gemma3:12b` のシステムプロンプトに最新リアルタイム情報を注入し、推測や嘘を言わず実測値で正確に回答するよう強化。Web 管理コンソール (`http://192.168.8.189:8000/`) にもバッテリー・Wi-Fi・天気のリアルタイム表示バーを追加
+- **実機検証結果**:
+  - CoreS3 実機 AXP2101 より実測テレメトリ受信確認（`battery_pct=100%`, `battery_mv=4132mV`, `charge_done=true`, `vbus=true`, 接続 SSID / `rssi=-38dBm` / `volume=30%`）
+  - リアルタイム Q&A 全 7 問（充電残量・接続 Wi-Fi SSID・年月日/曜日/現在時刻・今日の天気と気温・明日の天気と傘判断・大阪の天気・現在音量）すべて実測値で正確に回答することを確認
+- **ロールバック方法**:
+  - v2.7 へ戻す: `git checkout release/v2.7-telemetry-weather`
+  - v2.6 へ戻す: `git checkout release/v2.6-stt-fix-sing-playful`
+
+
 
 
 

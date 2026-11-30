@@ -58,6 +58,16 @@ void board_power_on(void)
     i2c_write_reg(AXP2101_ADDR, 0x95, 0x1C);  // ALDO4 = 3.3V (TF/LCD)
     i2c_write_reg(AXP2101_ADDR, 0x27, 0x00);  // PWRON 設定
     i2c_write_reg(AXP2101_ADDR, 0x69, 0x11);  // CHG LED off
+
+    // AXP2101: VBAT ADC 計測と Fuel Gauge を有効化 (バッテリー残量取得用)
+    uint8_t adc_en = 0;
+    if (i2c_read_reg(AXP2101_ADDR, 0x30, &adc_en)) {
+        i2c_write_reg(AXP2101_ADDR, 0x30, (uint8_t)(adc_en | 0x01));  // bit0: VBAT ADC enable
+    }
+    uint8_t chg_en = 0;
+    if (i2c_read_reg(AXP2101_ADDR, 0x18, &chg_en)) {
+        i2c_write_reg(AXP2101_ADDR, 0x18, (uint8_t)(chg_en | 0x08));  // bit3: Fuel Gauge enable
+    }
     vTaskDelay(pdMS_TO_TICKS(10));
 
     // AW9523: GPIO 拡張 — LCD/Touch reset, backlight
@@ -276,5 +286,59 @@ bool board_touch_read(int *x, int *y)
 
     *x = (((buf[1] & 0x0F) << 8) | buf[2]);
     *y = (((buf[3] & 0x0F) << 8) | buf[4]);
+    return true;
+}
+
+// ── AXP2101 バッテリー残量・電源状態読み取り ──
+
+bool board_read_battery(board_battery_t *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    out->pct = -1;
+
+    uint8_t st1 = 0, st2 = 0, raw_pct = 0xFF, v_hi = 0, v_lo = 0;
+    bool ok = true;
+    ok &= i2c_read_reg(AXP2101_ADDR, 0x00, &st1);     // PMU Status 1
+    ok &= i2c_read_reg(AXP2101_ADDR, 0x01, &st2);     // PMU Status 2
+    ok &= i2c_read_reg(AXP2101_ADDR, 0xA4, &raw_pct); // Battery Percentage (Fuel Gauge)
+    ok &= i2c_read_reg(AXP2101_ADDR, 0x34, &v_hi);    // VBAT ADC High 6 bits
+    ok &= i2c_read_reg(AXP2101_ADDR, 0x35, &v_lo);    // VBAT ADC Low 8 bits
+
+    if (!ok) {
+        ESP_LOGW(TAG, "AXP2101 battery I2C read failed");
+        return false;
+    }
+
+    out->vbus_present    = (st1 & (1u << 5)) != 0;
+    out->battery_present = (st1 & (1u << 3)) != 0;
+
+    uint8_t cur_dir = (st2 >> 5) & 0x03;  // 01=charging, 10=discharging, 00=standby
+    uint8_t chg_st  = st2 & 0x07;         // 4=charge done
+    out->charging    = (cur_dir == 0x01);
+    out->charge_done = (chg_st == 0x04);
+
+    out->voltage_mv = (((int)(v_hi & 0x3F)) << 8) | (int)v_lo;
+
+    if (out->battery_present) {
+        if (raw_pct <= 100) {
+            out->pct = (int)raw_pct;
+        } else if (out->voltage_mv >= 2500 && out->voltage_mv <= 4500) {
+            int est = ((out->voltage_mv - 3300) * 100) / (4200 - 3300);
+            if (est < 0) est = 0;
+            if (est > 100) est = 100;
+            out->pct = est;
+        }
+    }
+
+    out->valid = true;
+
+    static bool s_logged_once = false;
+    if (!s_logged_once) {
+        s_logged_once = true;
+        ESP_LOGI(TAG, "AXP2101 initial: st1=0x%02X st2=0x%02X raw_pct=%u vbat=%dmV -> pct=%d%% pres=%d chg=%d done=%d vbus=%d",
+                 st1, st2, raw_pct, out->voltage_mv, out->pct,
+                 out->battery_present, out->charging, out->charge_done, out->vbus_present);
+    }
     return true;
 }

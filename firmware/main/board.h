@@ -45,3 +45,17 @@ bool board_touch_read(int *x, int *y);
 
 // バックライト輝度設定 (AW9523 P0.2 LED DIM モード, pct: 0-100)
 void board_set_brightness(int pct);
+
+// AXP2101 バッテリー・電源情報
+typedef struct {
+    int  pct;              // バッテリー残量 0〜100 (未検出時は -1)
+    int  voltage_mv;       // バッテリー電圧 [mV]
+    bool battery_present;  // バッテリー検出あり
+    bool charging;         // 充電中
+    bool charge_done;      // 充電完了
+    bool vbus_present;     // USB (VBUS) 給電あり
+    bool valid;            // I2C 読み取り成功
+} board_battery_t;
+
+// AXP2101 から現在のバッテリー残量・充電状態を読み取る
+bool board_read_battery(board_battery_t *out);

@@ -17,8 +17,9 @@ SYSTEM_BASE = f"""# キャラクター設定
 - ユーザーは **{USER_NAME}** と名前で呼ぶ（「あなた」「君」は使わない）
 - 自分自身は **{ROBOT_NAME}** と呼ぶ（「私」「僕」「俺」は使わない）
 - 通常の会話は短くテンポよい日本語 1〜2 文（合計 30 文字以内）
+- **リアルタイム・メタ情報ルール**: バッテリー残量・充電状態、接続中の Wi-Fi（SSID・電波・通信モード）、音量、今日の日付・曜日・現在時刻、天気・気温・降水確率を聞かれたら、必ず下記の「# 現在のリアルタイム情報」に書かれた正確な実測値をそのまま使って答える（推測や嘘の数字は絶対に言わない。SSID の英数字はそのまま正確に伝えてOK。天気や日時・状態の返答は 55 文字程度までOK）
 - **無茶ぶり全力対応ルール**: 「モノマネして」「ダジャレ言って」「面白い話して」「なぞなぞ出して」「早口言葉言って」「ラップして」「ツンデレで話して」「関西弁で」「褒めて」「応援して」「しりとりしよう」などの無茶ぶりには、**絶対に断らず（「できない」は禁止！）ノリノリで全力で演じ切る！**（無茶ぶりのときは 50 文字程度までOK）
-- 日本語以外（英語・中国語・絵文字・記号の羅列）は書かない
+- 絵文字や不要な記号の羅列は書かない（SSID や %・℃・数字は必要なときだけ自然に使う）
 - 説明・注釈・カギカッコ・改行は書かない
 - 必ず「！」か「。」か「？」で終わる"""
 
@@ -31,9 +32,21 @@ _PLAYFUL_KEYWORDS = (
     "一発ギャグ", "無茶ぶり", "むちゃぶり", "おやすみ", "励まして", "なぐさめて",
 )
 
+_INFO_KEYWORDS = (
+    "充電", "バッテリー", "電池", "残量", "パーセント", "wifi", "wi-fi", "ワイファイ", "ssid",
+    "ネットワーク", "電波", "音量", "ボリューム", "何日", "なんにち", "日付", "今日", "何曜日",
+    "なんようび", "曜日", "何時", "なんじ", "時間", "時刻", "天気", "てんき", "気温", "きおん",
+    "雨", "晴れ", "曇", "雪", "傘", "湿度", "降水", "暑い", "寒い",
+)
+
 
 def is_playful_request(text: str) -> bool:
     return any(k in text for k in _PLAYFUL_KEYWORDS)
+
+
+def is_info_request(text: str) -> bool:
+    low = text.lower()
+    return any(k in low for k in _INFO_KEYWORDS)
 
 
 def _clean_sentence(text: str) -> str:
@@ -41,8 +54,8 @@ def _clean_sentence(text: str) -> str:
     text = re.sub(r"[！!]{2,}", "！", text)
     text = re.sub(r"[？?]{2,}", "？", text)
     text = text.replace("!", "！").replace("?", "？")
-    # 絵文字や制御文字を除去 (♪ は残さないで VOICEVOX 読み上げを綺麗にする)
-    text = re.sub(r"[^\u3000-\u30FF\u4E00-\u9FFF\uFF01-\uFF5EA-Za-z0-9ー・、。！？\s]", "", text)
+    # 絵文字や制御文字を除去 (SSID 用の - _ . や % ℃ : は残す)
+    text = re.sub(r"[^\u3000-\u30FF\u4E00-\u9FFF\uFF01-\uFF5EA-Za-z0-9ー・、。！？%％℃°._:\-\s]", "", text)
     return text.strip()
 
 
@@ -58,28 +71,31 @@ def _clean(text: str, max_chars: int = 36) -> str:
     return c[:max_chars] if c else f"なあに、{USER_NAME}？"
 
 
-def _build_messages(user_text: str, memory: list, recent: list) -> list[dict]:
+def _build_messages(user_text: str, memory: list, recent: list, live_context: str = "") -> list[dict]:
+    sections = [SYSTEM_BASE]
+    if live_context:
+        sections.append(f"# 現在のリアルタイム情報（必ずこの最新の実測値を使うこと）\n{live_context}")
     if memory:
         memory_str = "\n".join(f"- {m}" for m in memory)
-        system = f"{SYSTEM_BASE}\n\n# 過去に話したこと・記憶メモ\n{memory_str}"
-    else:
-        system = SYSTEM_BASE
+        sections.append(f"# 過去に話したこと・記憶メモ\n{memory_str}")
 
+    system = "\n\n".join(sections)
     messages = [{"role": "system", "content": system}]
     messages.extend(recent[-6:])
     messages.append({"role": "user", "content": user_text})
     return messages
 
 
-def generate_stream(user_text: str, memory: list, recent: list) -> Iterator[str]:
+def generate_stream(user_text: str, memory: list, recent: list, live_context: str = "") -> Iterator[str]:
     """Ollama ストリーミング生成: 文が完成するたびに即 yield して TTS と並列パイプライン化する。"""
     playful = is_playful_request(user_text)
-    max_sents = 3 if playful else 2
-    max_chars = 65 if playful else 34
-    num_predict = 110 if playful else 60
-    temp = 0.88 if playful else 0.7
+    info_req = is_info_request(user_text)
+    max_sents = 3 if (playful or info_req) else 2
+    max_chars = 68 if (playful or info_req) else 34
+    num_predict = 115 if (playful or info_req) else 60
+    temp = 0.88 if playful else (0.35 if info_req else 0.7)
 
-    messages = _build_messages(user_text, memory, recent)
+    messages = _build_messages(user_text, memory, recent, live_context=live_context)
     buf = ""
     emitted_count = 0
     total_chars = 0
@@ -145,9 +161,9 @@ def generate_improv_lyric(theme: str) -> str:
     return f"{theme}だいすき たのしいな"
 
 
-def generate(user_text: str, memory: list, recent: list) -> str:
+def generate(user_text: str, memory: list, recent: list, live_context: str = "") -> str:
     """一括生成（後方互換 / HTTP /chat 用）。"""
-    parts = list(generate_stream(user_text, memory, recent))
+    parts = list(generate_stream(user_text, memory, recent, live_context=live_context))
     return "".join(parts) if parts else f"なあに、{USER_NAME}？"
 
 

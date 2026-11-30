@@ -29,6 +29,16 @@ bool wifi_is_connected(void);
 const char* wifi_get_ssid(void);
 
 /**
+ * @brief 現在接続中のAPの電波強度 (RSSI [dBm]) を返します。未接続時は 0。
+ */
+int wifi_get_rssi(void);
+
+/**
+ * @brief 現在取得しているIPv4アドレス文字列を返します。未取得時は ""。
+ */
+const char* wifi_get_ip(void);
+
+/**
  * @brief 指定SSIDへ強制再接続します (非ブロッキング)。
  * @param ssid_num 1: WIFI_SSID_1, 2: WIFI_SSID_2
  */

@@ -3,7 +3,9 @@
 #include "realtime.h"
 #include "meebo_config.h"
 #include "audio.h"
+#include "board.h"
 #include "camera.h"
+#include "settings.h"
 #include "wifi.h"
 #include "esp_websocket_client.h"
 #include "esp_crt_bundle.h"
@@ -428,15 +430,53 @@ static void ws_recreate(const char *url, bool is_remote)
     esp_websocket_client_start(cli);
 }
 
+// ── 実機テレメトリ送信 (AXP2101 バッテリー / Wi-Fi SSID / RSSI / 音量など) ──
+static void send_device_telemetry(void)
+{
+    if (!s_ws_connected) return;
+
+    board_battery_t bat;
+    board_read_battery(&bat);
+
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return;
+
+    cJSON_AddStringToObject(root, "type", "telemetry");
+    cJSON_AddNumberToObject(root, "battery_pct", bat.valid ? bat.pct : -1);
+    cJSON_AddNumberToObject(root, "battery_mv", bat.valid ? bat.voltage_mv : 0);
+    cJSON_AddBoolToObject(root, "battery_present", bat.valid && bat.battery_present);
+    cJSON_AddBoolToObject(root, "charging", bat.valid && bat.charging);
+    cJSON_AddBoolToObject(root, "charge_done", bat.valid && bat.charge_done);
+    cJSON_AddBoolToObject(root, "vbus", bat.valid && bat.vbus_present);
+    cJSON_AddStringToObject(root, "ssid", wifi_get_ssid());
+    cJSON_AddNumberToObject(root, "rssi", wifi_get_rssi());
+    cJSON_AddStringToObject(root, "ip", wifi_get_ip());
+    cJSON_AddStringToObject(root, "mode", s_using_remote ? "WSS" : "LAN");
+    cJSON_AddNumberToObject(root, "volume", audio_get_volume());
+    cJSON_AddBoolToObject(root, "handsfree", settings_get_handsfree());
+    cJSON_AddNumberToObject(root, "free_psram_kb",
+                            (int)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+
+    char *json_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json_str) {
+        ws_send_text_safe(json_str);
+        free(json_str);
+    }
+}
+
 // ── 接続先自動切替タスク (Core 0, prio 3) ──
 // 自宅 Wi-Fi → LAN 優先、テザリング → WSS 優先、未接続継続時は自動フォールバック
 static void realtime_conn_task(void *pv)
 {
     char last_ssid[64] = "";
     int64_t disconnected_since_ms = 0;
+    int64_t last_telemetry_ms = 0;
+    bool was_ws_connected = false;
 
     while (1) {
         if (!wifi_is_connected()) {
+            was_ws_connected = false;
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
@@ -450,6 +490,7 @@ static void realtime_conn_task(void *pv)
             strncpy(last_ssid, cur_ssid, sizeof(last_ssid) - 1);
             last_ssid[sizeof(last_ssid) - 1] = '\0';
             s_reconnect_req = false;
+            was_ws_connected = false;
 
             bool want_remote = (s_force_remote || !is_home_wifi) && has_remote;
             ws_recreate(want_remote ? s_remote_ws_url : s_lan_ws_url, want_remote);
@@ -458,10 +499,16 @@ static void realtime_conn_task(void *pv)
             continue;
         }
 
+        int64_t now_ms = esp_timer_get_time() / 1000;
         if (s_ws_connected) {
             disconnected_since_ms = 0;
+            if (!was_ws_connected || (now_ms - last_telemetry_ms) >= 10000) {
+                send_device_telemetry();
+                last_telemetry_ms = now_ms;
+                was_ws_connected = true;
+            }
         } else {
-            int64_t now_ms = esp_timer_get_time() / 1000;
+            was_ws_connected = false;
             if (disconnected_since_ms == 0) disconnected_since_ms = now_ms;
             // 9秒以上繋がらず、代替ルート(LAN <-> WSS)がある場合は自動切替フォールバック
             if ((now_ms - disconnected_since_ms) >= 9000 && has_remote && !s_force_remote) {
@@ -711,7 +758,7 @@ esp_err_t realtime_start(void)
 
     xTaskCreatePinnedToCore(realtime_spk_task,  "rt_spk_task",  4096, NULL, 6, NULL, 1);
     xTaskCreatePinnedToCore(realtime_tx_task,   "rt_tx_task",   4096, NULL, 4, NULL, 0);
-    xTaskCreatePinnedToCore(realtime_conn_task, "rt_conn_task", 4096, NULL, 3, NULL, 0);
+    xTaskCreatePinnedToCore(realtime_conn_task, "rt_conn_task", 5120, NULL, 3, NULL, 0);
     xTaskCreatePinnedToCore(realtime_cam_task,  "rt_cam_task",  6144, NULL, 2, NULL, 0);
 
     s_started = true;

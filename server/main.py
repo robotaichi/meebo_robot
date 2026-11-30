@@ -23,6 +23,7 @@ import tunnel
 from face_rec import FaceRecognizer
 from vad_engine import RealtimeSpeechDetector
 from sheets_memory import sheets_memory
+from context_info import context_info
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("miibo.server")
@@ -218,6 +219,9 @@ class MeeboHub:
                     except asyncio.TimeoutError:
                         log.debug("ChromaDB search timed out (>350ms), skipped for low latency")
 
+                # リアルタイム情報（現在日時・天気・バッテリー・Wi-Fi SSID 等）を構築
+                live_ctx = await asyncio.to_thread(context_info.build_live_context_prompt, transcript)
+
                 # LLM ストリーミング + 文ごとの即 TTS 合成パイプライン
                 t_llm = time.perf_counter()
                 sentence_q: asyncio.Queue[Optional[str]] = asyncio.Queue()
@@ -225,7 +229,7 @@ class MeeboHub:
 
                 def _llm_producer():
                     try:
-                        for sent in llm.generate_stream(transcript, past, recent):
+                        for sent in llm.generate_stream(transcript, past, recent, live_context=live_ctx):
                             loop.call_soon_threadsafe(sentence_q.put_nowait, sent)
                     except Exception as e:
                         log.error(f"LLM stream error: {e}")
@@ -327,6 +331,8 @@ async def lifespan(app):
         log.warning(f"LLM warmup warning: {e}")
     log.info("Warming up VOICEVOX...")
     tts.warmup()
+    log.info("Fetching initial weather...")
+    await asyncio.to_thread(context_info.refresh_weather)
     if sheets_memory.webapp_url:
         log.info("Syncing Google Sheets memory...")
         await asyncio.to_thread(sheets_memory.sync_from_sheet)
@@ -337,10 +343,17 @@ async def lifespan(app):
             if sheets_memory.webapp_url and not hub.is_busy:
                 await asyncio.to_thread(sheets_memory.sync_from_sheet)
 
+    async def _periodic_weather_sync():
+        while True:
+            await asyncio.sleep(900)
+            await asyncio.to_thread(context_info.refresh_weather, True)
+
     sync_task = asyncio.create_task(_periodic_sheets_sync())
+    weather_task = asyncio.create_task(_periodic_weather_sync())
     log.info("Warmup complete — Meebo Realtime Server Ready!")
     yield
     sync_task.cancel()
+    weather_task.cancel()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -451,6 +464,9 @@ async def ws_meebo(websocket: WebSocket):
                     else:
                         await hub.speak_text("顔が見えなかったよ、もう一回試してね！", emotion="normal")
 
+                elif mtype == "telemetry":
+                    context_info.update_telemetry(data)
+
                 elif mtype == "ping":
                     await hub.send_json({"type": "pong"})
 
@@ -510,6 +526,7 @@ async def ws_meebo(websocket: WebSocket):
     finally:
         if hub.ws is websocket:
             hub.ws = None
+            context_info.clear_telemetry()
         await hub.cancel_speaking()
 
 
@@ -540,6 +557,8 @@ def api_status():
             "min_speech_rms": hub.vad.min_speech_rms,
         },
         "sheets": sheets_memory.get_status(),
+        "telemetry": context_info.get_telemetry(),
+        "weather": context_info.get_weather(),
         "history": list(hub.history),
     }
 
@@ -670,7 +689,8 @@ async def chat(audio: UploadFile = File(...), background_tasks: BackgroundTasks 
         raise HTTPException(status_code=422, detail="could not transcribe audio")
     past = memory.search_memory(transcript)
     recent = memory.get_recent(db, session_id)
-    reply = llm.generate(transcript, past, recent)
+    live_ctx = context_info.build_live_context_prompt(transcript)
+    reply = llm.generate(transcript, past, recent, live_context=live_ctx)
     wav_out = tts.synthesize(reply)
     if background_tasks:
         background_tasks.add_task(memory.save_message, db, session_id, "user", transcript)
@@ -721,6 +741,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 <div id="remoteBar" style="max-width:980px;margin:0 auto 12px;font-size:12px;background:#1e293b;border:1px solid #334155;border-radius:8px;padding:8px 12px;display:none;">
   🌐 <b>お出かけトンネル有効:</b> <a id="remoteLink" href="#" target="_blank" style="color:#38bdf8;word-break:break-all;"></a>
   <span style="color:#94a3b8;margin-left:8px;">(自宅Wi-Fi接続時にCoreS3へ自動同期済み)</span>
+</div>
+<div id="metaBar" style="max-width:980px;margin:0 auto 12px;font-size:13px;background:#1e293b;border:1px solid #334155;border-radius:8px;padding:8px 12px;display:flex;flex-wrap:wrap;gap:16px;align-items:center;">
+  <span id="metaBat">🔋 バッテリー: 待機中</span>
+  <span id="metaWifi">📶 Wi-Fi: 待機中</span>
+  <span id="metaWeather">🌤 天気: 取得中...</span>
 </div>
 <div class="wrap">
   <div class="card">
@@ -867,6 +892,27 @@ async function poll() {
     if (s.vad) {
       document.getElementById('vadstat').innerHTML =
         `最新の人声確率: <b>${(s.vad.last_prob*100).toFixed(0)}%</b> / 音声帯域RMS: <b>${s.vad.last_rms}</b>`;
+    }
+    if (s.telemetry && s.telemetry.updated_at) {
+      const t = s.telemetry;
+      let bTxt = 'USB給電中 (バッテリー未検出)';
+      if (t.battery_present && t.battery_pct >= 0) {
+        const st = t.charging ? '充電中' : (t.charge_done && t.vbus ? '満充電' : (t.vbus ? 'USB接続' : '駆動中'));
+        const v = t.battery_mv ? ` ${(t.battery_mv/1000).toFixed(2)}V` : '';
+        bTxt = `<b>${t.battery_pct}%</b> (${st}${v})`;
+      }
+      document.getElementById('metaBat').innerHTML = `🔋 バッテリー: ${bTxt}`;
+      document.getElementById('metaWifi').innerHTML =
+        `📶 Wi-Fi: <b>${t.ssid || '未接続'}</b> (${t.rssi || 0}dBm / ${t.mode || 'LAN'} / 音量${t.volume ?? '-'}%)`;
+    } else {
+      document.getElementById('metaBat').textContent = '🔋 バッテリー: 未接続';
+      document.getElementById('metaWifi').textContent = '📶 Wi-Fi: 未接続';
+    }
+    if (s.weather && s.weather.place) {
+      const w = s.weather;
+      const td = w.today ? ` (最高${w.today.temp_max}℃/最低${w.today.temp_min}℃ 降水${w.today.precip_prob}%)` : '';
+      document.getElementById('metaWeather').innerHTML =
+        `🌤 ${w.place}: <b>${w.current_weather} ${w.temp_c}℃</b>${td}`;
     }
     if (s.sheets) {
       document.getElementById('openSheet').href = s.sheets.spreadsheet_url;
