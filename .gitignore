@@ -1,9 +1,11 @@
 # ファームウェア
-firmware/main/meebo_config.h  # WiFiパスワード・サーバーIP等の機密情報
+# WiFiパスワード・サーバーIP等の機密情報
+firmware/main/meebo_config.h
 firmware/build/
 firmware/.cache/
 firmware/managed_components/
-firmware/sdkconfig        # 自動生成・デバイス固有 (sdkconfig.defaults を使うこと)
+# 自動生成・デバイス固有 (sdkconfig.defaults を使うこと)
+firmware/sdkconfig
 firmware/sdkconfig.old
 
 # サーバー
@@ -13,6 +15,8 @@ server/**/__pycache__/
 server/*.pyc
 server/miibo.db
 server/chroma/
+server/face_data/
+server/models/
 
 # 共通
 .DS_Store

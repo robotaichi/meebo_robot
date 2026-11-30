@@ -1,0 +1,867 @@
+diff --git a/firmware/main/audio.c b/firmware/main/audio.c
+index 213104a..e247bef 100644
+--- a/firmware/main/audio.c
++++ b/firmware/main/audio.c
+@@ -64,10 +64,11 @@ esp_err_t audio_init(void)
+ 
+     // I2S0 ポートに対して TX と RX チャネルを同時に作成
+     // auto_clear=true: DMA underrun 時に最後バッファ繰り返し再生を防ぎ、無音を出力する
+-    // dma_desc_num=2, dma_frame_num=1024: TX+RX 計 16KB (変わらず)
+-    //   旧: desc=4 × 512 frames × 4B = 8KB/ch → 割り込み 10.7ms ごと
+-    //   新: desc=2 × 1024 frames × 4B = 8KB/ch → 割り込み 21.3ms ごと (半減)
+-    //   Wi-Fi と I2S 割り込みの干渉が減り、ストリーミング中の TCP 読み込み遅延が低減される
++    // dma_desc_num=2, dma_frame_num=1024: TX+RX 計 16KB
++    //   一時的に desc=4 (32KB) へ倍増して試したが、実測で VOICEVOX cloud の
++    //   応答が1回の読み込みで最大2秒近く止まることがあり、DMA バッファをどれだけ
++    //   増やしても焼け石に水だったため元に戻した (音切れ対策は gemini.c 側で
++    //   応答を事前に全部ダウンロードしてから再生する方式で対応する)
+     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+     chan_cfg.dma_desc_num = 2;
+     chan_cfg.dma_frame_num = 1024;
+diff --git a/firmware/main/audio.h b/firmware/main/audio.h
+index 5590608..084ad77 100644
+--- a/firmware/main/audio.h
++++ b/firmware/main/audio.h
+@@ -22,9 +22,13 @@
+ 
+ // ── 録音バッファ (16kHz ダウンサンプリング保存) ──
+ #define RECORD_SAMPLE_RATE 16000  // 録音保存レートは16kHz (I2Sは48kHzで取得後 3:1 ダウンサンプリング)
+-// WAV ダウンロードにも同バッファを再利用 (アップロード後は上書き可)。
+-// 144000 = 16000Hz × 2bytes × 4.5s  (5s = 160000 だと free heap が 15KB しか残らず TCP が不安定になる)
+-#define RECORD_BUF_SIZE  144000
++// Gemini API を HTTPS (TLS) 直結する構成では、録音バッファ (144KB) を保持したまま
++// TLS ハンドシェイクを行うとヒープ不足で mbedtls_ssl_setup が失敗する
++// (実測: 144000 バイト保持時は空き ~16KB で ESP_ERR_HTTP_CONNECT)。
++// このバッファは録音中〜応答生成中ずっと確保されたままにする (解放→再確保は
++// 実機でヒープ断片化により失敗し、録音不能に陥ることが確認されたため)。
++// 96000 = 16000Hz × 2bytes × 3.0s
++#define RECORD_BUF_SIZE  96000
+ #define RECORD_MAX_MS    ((RECORD_BUF_SIZE * 1000) / (RECORD_SAMPLE_RATE * 2))
+ 
+ // 全二重（マイク＆スピーカー）I2S初期化
+diff --git a/firmware/main/gemini.c b/firmware/main/gemini.c
+index 574f778..3c54b47 100644
+--- a/firmware/main/gemini.c
++++ b/firmware/main/gemini.c
+@@ -1,13 +1,18 @@
+-// gemini.c — ミーボローカルサーバー連携 (STT + LLM + TTS 一体型エンドポイント)
++// gemini.c — Gemini API 直結モジュール (STT+LLM 応答 + Gemini純正TTS)
++// サーバーを介さず ESP32 から直接インターネット上の Gemini API に接続する。
+ #include "gemini.h"
+ #include "meebo_config.h"
+ #include "esp_http_client.h"
++#include "esp_crt_bundle.h"
+ #include "esp_log.h"
+ #include "esp_timer.h"
+ #include "esp_heap_caps.h"
++#include "cJSON.h"
+ #include "audio.h"
+ #include "display.h"
+ #include <string.h>
++#include <stdlib.h>
++#include <stdbool.h>
+ #include <math.h>
+ 
+ static const char *TAG = "miibo";
+@@ -15,8 +20,7 @@ static const char *TAG = "miibo";
+ extern volatile bool    g_speaking;
+ extern volatile int64_t g_speaking_start_ms;
+ extern volatile int     g_mouth_open_pct;
+-extern char             g_response_text[];    // main.c — スクロール表示用
+-extern float            g_audio_duration_sec; // main.c — スクロール速度計算用
++extern float             g_audio_duration_sec; // main.c — スクロール速度計算用 (現在は未使用)
+ 
+ // ── TTS 再生ヘルパー ──
+ static void tts_play_chunk(const int16_t *samples, size_t count)
+@@ -66,224 +70,475 @@ static int safe_write(esp_http_client_handle_t c, const void *buf, int len)
+     return done;
+ }
+ 
+-// ── multipart/form-data 定数 ──
+-#define MP_BOUNDARY "MiiboBnd"
+-static const char MP_PART_HDR[] =
+-    "--" MP_BOUNDARY "\r\n"
+-    "Content-Disposition: form-data; name=\"audio\"; filename=\"audio.wav\"\r\n"
+-    "Content-Type: audio/wav\r\n"
+-    "\r\n";
+-static const char MP_PART_END[] = "\r\n--" MP_BOUNDARY "--\r\n";
++// ══════════════════════════════════════════════════════════════
++//  Base64 ストリームエンコーダ (メモリに全体を確保せず HTTP へ直接流す)
++// ══════════════════════════════════════════════════════════════
++static const char B64_TABLE[] =
++    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+ 
++typedef struct {
++    uint8_t carry[2];
++    int     carry_len;
++} b64_ctx_t;
+ 
+-esp_err_t miibo_chat(spi_device_handle_t spi,
+-                     const int16_t *samples, size_t count,
+-                     char *out_response, size_t max_len)
++static size_t b64_encoded_len(size_t raw_len)
++{
++    return 4 * ((raw_len + 2) / 3);
++}
++
++// data/len を carry と合わせて 3byte 単位でエンコードし client へ書き込む
++static bool b64_write(esp_http_client_handle_t client, b64_ctx_t *ctx,
++                       const uint8_t *data, size_t len)
++{
++    size_t i = 0;
++    uint8_t b0, b1, b2;
++
++    // ── 前回の端数 (0-2 byte) を埋めて 3byte 化 ──
++    while (ctx->carry_len > 0 && ctx->carry_len < 3 && i < len) {
++        ctx->carry[ctx->carry_len++] = data[i++];
++    }
++    if (ctx->carry_len == 3) {
++        char out4[4];
++        b0 = ctx->carry[0]; b1 = ctx->carry[1]; b2 = ctx->carry[2];
++        out4[0] = B64_TABLE[b0 >> 2];
++        out4[1] = B64_TABLE[((b0 & 0x3) << 4) | (b1 >> 4)];
++        out4[2] = B64_TABLE[((b1 & 0xF) << 2) | (b2 >> 6)];
++        out4[3] = B64_TABLE[b2 & 0x3F];
++        if (safe_write(client, out4, 4) != 4) return false;
++        ctx->carry_len = 0;
++    }
++
++    // ── 3byte ずつまとめてエンコードし、ある程度の塊で書き込む (システムコール削減) ──
++    static char out_chunk[4096];
++    size_t out_pos = 0;
++    while (len - i >= 3) {
++        if (out_pos + 4 > sizeof(out_chunk)) {
++            if (safe_write(client, out_chunk, (int)out_pos) != (int)out_pos) return false;
++            out_pos = 0;
++        }
++        b0 = data[i]; b1 = data[i + 1]; b2 = data[i + 2];
++        out_chunk[out_pos++] = B64_TABLE[b0 >> 2];
++        out_chunk[out_pos++] = B64_TABLE[((b0 & 0x3) << 4) | (b1 >> 4)];
++        out_chunk[out_pos++] = B64_TABLE[((b1 & 0xF) << 2) | (b2 >> 6)];
++        out_chunk[out_pos++] = B64_TABLE[b2 & 0x3F];
++        i += 3;
++    }
++    if (out_pos > 0) {
++        if (safe_write(client, out_chunk, (int)out_pos) != (int)out_pos) return false;
++    }
++
++    // ── 残り 1-2 byte を carry に保存 ──
++    while (i < len) {
++        ctx->carry[ctx->carry_len++] = data[i++];
++    }
++    return true;
++}
++
++// 末尾の端数を "=" パディング付きで書き出す
++static bool b64_flush(esp_http_client_handle_t client, b64_ctx_t *ctx)
++{
++    if (ctx->carry_len == 0) return true;
++    char out4[4] = { '=', '=', '=', '=' };
++    uint8_t b0 = ctx->carry[0];
++    uint8_t b1 = (ctx->carry_len == 2) ? ctx->carry[1] : 0;
++    out4[0] = B64_TABLE[b0 >> 2];
++    out4[1] = B64_TABLE[((b0 & 0x3) << 4) | (b1 >> 4)];
++    if (ctx->carry_len == 2) {
++        out4[2] = B64_TABLE[(b1 & 0xF) << 2];
++    }
++    ctx->carry_len = 0;
++    return safe_write(client, out4, 4) == 4;
++}
++
++// ══════════════════════════════════════════════════════════════
++//  Gemini API — 音声を送って一言で応答テキストを得る (STT+LLM 一体)
++// ══════════════════════════════════════════════════════════════
++
++// system_instruction と最初の text パート — SYSTEM_PROMPT は " や \ を含まないため
++// そのまま JSON リテラルに埋め込める (meebo_config.h 参照)
++#define GEMINI_USER_PROMPT "この音声を聞き取って、ルール通りに一言で返答してね。"
++
++static const char GEMINI_JSON_PREFIX[] =
++    "{\"system_instruction\":{\"parts\":[{\"text\":\"" SYSTEM_PROMPT "\"}]},"
++    "\"contents\":[{\"parts\":["
++      "{\"text\":\"" GEMINI_USER_PROMPT "\"},"
++      "{\"inline_data\":{\"mime_type\":\"audio/wav\",\"data\":\"";
++
++static const char GEMINI_JSON_SUFFIX[] =
++    "\"}}]}],\"generationConfig\":{\"maxOutputTokens\":100,\"temperature\":0.8,"
++    "\"thinkingConfig\":{\"thinkingBudget\":0}}}";
++
++esp_err_t gemini_transcribe_and_reply(const int16_t *samples, size_t count,
++                                       char *out_text, size_t max_len)
+ {
+     if (!samples || count == 0) return ESP_ERR_INVALID_ARG;
+-    if (out_response) out_response[0] = '\0';
++    if (out_text) out_text[0] = '\0';
+ 
+-    ESP_LOGI(TAG, "miibo_chat: %d samples (%.1fs)", (int)count, (float)count / 16000.0f);
++    uint32_t pcm_bytes = (uint32_t)(count * 2);
++    ESP_LOGI(TAG, "gemini_transcribe_and_reply: %d samples (%.1fs)",
++             (int)count, (float)count / (float)RECORD_SAMPLE_RATE);
+ 
+-    uint32_t pcm_bytes = count * 2;
+-    uint8_t  wav_hdr[44];
++    uint8_t wav_hdr[44];
+     make_wav_header(wav_hdr, pcm_bytes);
+ 
+-    size_t part_hdr_len = strlen(MP_PART_HDR);
+-    size_t part_end_len = strlen(MP_PART_END);
+-    uint32_t content_len = part_hdr_len + 44 + pcm_bytes + part_end_len;
++    size_t prefix_len = sizeof(GEMINI_JSON_PREFIX) - 1;
++    size_t suffix_len = sizeof(GEMINI_JSON_SUFFIX) - 1;
++    size_t b64_len    = b64_encoded_len(44 + (size_t)pcm_bytes);
++    uint32_t content_len = (uint32_t)(prefix_len + b64_len + suffix_len);
++
++    static char gemini_url[256];
++    snprintf(gemini_url, sizeof(gemini_url),
++             "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s",
++             GEMINI_MODEL, GEMINI_API_KEY);
+ 
+     esp_http_client_config_t cfg = {
+-        .url            = MIIBO_SERVER_URL,
++        .url            = gemini_url,
+         .method         = HTTP_METHOD_POST,
+         .timeout_ms     = 30000,
+-        .buffer_size    = 2048,   // ストリーミング用: 2KB/TCP受信、ヒープ+1KBのみ
++        .buffer_size    = 2048,
+         .buffer_size_tx = 1024,
++        .crt_bundle_attach = esp_crt_bundle_attach,
+     };
+     esp_http_client_handle_t client = esp_http_client_init(&cfg);
+     if (!client) { ESP_LOGE(TAG, "init failed"); return ESP_FAIL; }
+ 
+-    esp_http_client_set_header(client, "Content-Type",
+-                               "multipart/form-data; boundary=" MP_BOUNDARY);
++    esp_http_client_set_header(client, "Content-Type", "application/json");
+     char cl_str[20];
+     snprintf(cl_str, sizeof(cl_str), "%u", (unsigned)content_len);
+     esp_http_client_set_header(client, "Content-Length", cl_str);
+ 
+-    ESP_LOGI(TAG, "Connecting to %s ...", MIIBO_SERVER_URL);
+-    esp_err_t err = esp_http_client_open(client, content_len);
++    ESP_LOGI(TAG, "Connecting to Gemini API (%s)...", GEMINI_MODEL);
++    esp_err_t err = esp_http_client_open(client, (int)content_len);
+     if (err != ESP_OK) {
+         ESP_LOGE(TAG, "open failed: %s", esp_err_to_name(err));
++        if (out_text) snprintf(out_text, max_len, "Gemini接続失敗");
+         esp_http_client_cleanup(client);
+         return err;
+     }
+ 
+-    // ── リクエスト送信 (8192バイト単位、vTaskDelay なし) ──
+-    safe_write(client, MP_PART_HDR, part_hdr_len);
+-    safe_write(client, wav_hdr, 44);
+-    {
++    // ── リクエスト送信: JSON前半 → Base64(WAVヘッダー+PCM) → JSON後半 ──
++    bool ok = (safe_write(client, GEMINI_JSON_PREFIX, (int)prefix_len) == (int)prefix_len);
++
++    b64_ctx_t b64ctx = { .carry_len = 0 };
++    if (ok) ok = b64_write(client, &b64ctx, wav_hdr, 44);
++    if (ok) {
+         const uint8_t *pcm = (const uint8_t *)samples;
+         uint32_t rem = pcm_bytes;
+-        while (rem > 0) {
++        while (ok && rem > 0) {
+             uint32_t c = rem < 8192 ? rem : 8192;
+-            safe_write(client, pcm, c);
++            ok = b64_write(client, &b64ctx, pcm, c);
+             pcm += c;
+             rem -= c;
+         }
+     }
+-    safe_write(client, MP_PART_END, part_end_len);
++    if (ok) ok = b64_flush(client, &b64ctx);
++    if (ok) ok = (safe_write(client, GEMINI_JSON_SUFFIX, (int)suffix_len) == (int)suffix_len);
++
++    if (!ok) {
++        ESP_LOGE(TAG, "Gemini request send failed");
++        if (out_text) snprintf(out_text, max_len, "Gemini送信エラー");
++        esp_http_client_cleanup(client);
++        return ESP_FAIL;
++    }
+ 
+-    ESP_LOGI(TAG, "Payload sent (%u bytes). Waiting for response...", (unsigned)content_len);
++    ESP_LOGI(TAG, "Gemini payload sent (%u bytes). Waiting for response...", (unsigned)content_len);
++
++    // 録音バッファは解放しない: 解放→再確保すると本機のヒープでは断片化して
++    // 二度と連続領域を確保できなくなることが実機で判明したため、常時確保したままにする
+ 
+-    // ── レスポンスヘッダー取得 ──
+     err = esp_http_client_fetch_headers(client);
+     int status = esp_http_client_get_status_code(client);
+-    ESP_LOGI(TAG, "HTTP status: %d", status);
+-
+-    if (err < 0 || status != 200) {
+-        ESP_LOGE(TAG, "Request failed: err=%s status=%d", esp_err_to_name(err), status);
+-        if (out_response) snprintf(out_response, max_len, "サーバーエラー %d", status);
++    ESP_LOGI(TAG, "Gemini HTTP status: %d", status);
++
++    // ── レスポンスボディを丸ごと読み込む (数KB程度) ──
++    size_t resp_cap = 8192;
++    char *resp_buf = (char *)malloc(resp_cap);
++    if (!resp_buf) {
++        ESP_LOGE(TAG, "malloc failed for resp_buf");
++        if (out_text) snprintf(out_text, max_len, "メモリ不足");
+         esp_http_client_cleanup(client);
+         return ESP_FAIL;
+     }
++    size_t resp_len = 0;
++    while (resp_len < resp_cap - 1) {
++        int r = esp_http_client_read(client, resp_buf + resp_len, (int)(resp_cap - 1 - resp_len));
++        if (r <= 0) break;
++        resp_len += (size_t)r;
++    }
++    resp_buf[resp_len] = '\0';
++    esp_http_client_cleanup(client);
+ 
+-    audio_spk_enable(false);
++    if (err < 0 || status != 200) {
++        ESP_LOGE(TAG, "Gemini request failed: status=%d body=%.*s", status, (int)resp_len, resp_buf);
++        if (out_text) snprintf(out_text, max_len, "Geminiエラー %d", status);
++        free(resp_buf);
++        return ESP_FAIL;
++    }
+ 
+-    // ── バイナリプレフィックス: [2B LE テキスト長][テキスト][WAVバイト列] ──
+-    {
+-        uint8_t len_buf[2] = {0, 0};
+-        int n = 0;
+-        while (n < 2) {
+-            int r = esp_http_client_read(client, (char *)len_buf + n, 2 - n);
+-            if (r <= 0) break;
+-            n += r;
+-        }
+-        uint16_t text_len = (uint16_t)(len_buf[0] | (len_buf[1] << 8));
+-        ESP_LOGI(TAG, "Response text_len=%u", (unsigned)text_len);
+-
+-        if (text_len > 0 && text_len < 128) {
+-            char text_buf[128] = {0};
+-            int tr = 0;
+-            while (tr < (int)text_len) {
+-                int r = esp_http_client_read(client, text_buf + tr, text_len - tr);
+-                if (r <= 0) break;
+-                tr += r;
+-            }
+-            text_buf[text_len] = '\0';
+-            if (out_response) {
+-                strncpy(out_response, text_buf, max_len - 1);
+-                out_response[max_len - 1] = '\0';
+-            }
+-            strncpy(g_response_text, text_buf, 511);
+-            g_response_text[511] = '\0';
+-            ESP_LOGI(TAG, "Response text: %s", text_buf);
+-        } else if (text_len >= 128) {
+-            char skip[128];
+-            int remaining = text_len;
+-            while (remaining > 0) {
+-                int r = esp_http_client_read(client, skip,
+-                    remaining < (int)sizeof(skip) ? remaining : (int)sizeof(skip));
+-                if (r <= 0) break;
+-                remaining -= r;
++    // ── JSON 解析: candidates[0].content.parts[0].text ──
++    esp_err_t result = ESP_FAIL;
++    cJSON *root = cJSON_Parse(resp_buf);
++    if (root) {
++        cJSON *candidates = cJSON_GetObjectItem(root, "candidates");
++        cJSON *cand0 = (candidates && cJSON_IsArray(candidates)) ? cJSON_GetArrayItem(candidates, 0) : NULL;
++        cJSON *content = cand0 ? cJSON_GetObjectItem(cand0, "content") : NULL;
++        cJSON *parts = content ? cJSON_GetObjectItem(content, "parts") : NULL;
++        cJSON *part0 = (parts && cJSON_IsArray(parts)) ? cJSON_GetArrayItem(parts, 0) : NULL;
++        cJSON *text = part0 ? cJSON_GetObjectItem(part0, "text") : NULL;
++
++        if (text && cJSON_IsString(text) && text->valuestring[0] != '\0') {
++            if (out_text) {
++                strncpy(out_text, text->valuestring, max_len - 1);
++                out_text[max_len - 1] = '\0';
++                // 応答が改行を含む場合は1行目のみ表示用に使う
++                char *nl = strchr(out_text, '\n');
++                if (nl) *nl = '\0';
+             }
++            ESP_LOGI(TAG, "Gemini reply: %s", out_text ? out_text : "");
++            result = ESP_OK;
++        } else {
++            ESP_LOGW(TAG, "Gemini response has no text (blocked?): %.*s", (int)resp_len, resp_buf);
++            if (out_text) snprintf(out_text, max_len, "うまく聞き取れなかったよ");
+         }
++        cJSON_Delete(root);
++    } else {
++        ESP_LOGE(TAG, "Gemini JSON parse failed: %.*s", (int)resp_len, resp_buf);
++        if (out_text) snprintf(out_text, max_len, "応答解析エラー");
+     }
+ 
+-    // ── WAV ヘッダー解析 (256バイト読んで data チャンクを探す) ──
+-    static uint8_t hdr_buf[256];
+-    int hdr_len = esp_http_client_read(client, (char *)hdr_buf, sizeof(hdr_buf));
+-    if (hdr_len < 44) {
+-        ESP_LOGE(TAG, "Short WAV header: %d bytes", hdr_len);
+-        esp_http_client_cleanup(client);
+-        return ESP_FAIL;
++    free(resp_buf);
++    return result;
++}
++
++// ══════════════════════════════════════════════════════════════
++//  Gemini API 純正 TTS — テキストを送って音声を取得・再生
++// ══════════════════════════════════════════════════════════════
++
++// ストリーミング PCM デコーダ: HTTP から届いた任意長のバイト列を frame_sz 単位で
++// 切り出しながら随時再生する (WAV 全体をバッファに貯めない → 大きな連続領域が不要。
++// 実機でヒープが断片化し ~110KB の一括バッファすら確保できないことがあったため)
++typedef struct {
++    uint8_t  carry[4];
++    size_t   carry_len;
++    size_t   frame_sz;
++    uint32_t upsample;
++    uint32_t total_frames;
++    uint32_t max_frames;
++    int16_t  pbuf[1024];
++    size_t   out_n;
++} pcm_stream_t;
++
++static void pcm_stream_feed(pcm_stream_t *st, const uint8_t *buf, size_t len)
++{
++    size_t i = 0;
++    while (st->carry_len > 0 && st->carry_len < st->frame_sz && i < len) {
++        st->carry[st->carry_len++] = buf[i++];
+     }
++    if (st->carry_len == st->frame_sz && st->total_frames < st->max_frames) {
++        int16_t s = (int16_t)((st->carry[1] << 8) | st->carry[0]);
++        st->total_frames++;
++        for (uint32_t u = 0; u < st->upsample; u++) {
++            st->pbuf[st->out_n++] = s;
++            if (st->out_n == 1024) { tts_play_chunk(st->pbuf, 1024); st->out_n = 0; }
++        }
++        st->carry_len = 0;
++    }
++    while (i + st->frame_sz <= len && st->total_frames < st->max_frames) {
++        const uint8_t *p = buf + i;
++        int16_t s = (int16_t)((p[1] << 8) | p[0]);
++        i += st->frame_sz;
++        st->total_frames++;
++        for (uint32_t u = 0; u < st->upsample; u++) {
++            st->pbuf[st->out_n++] = s;
++            if (st->out_n == 1024) { tts_play_chunk(st->pbuf, 1024); st->out_n = 0; }
++        }
++    }
++    while (i < len && st->carry_len < st->frame_sz) {
++        st->carry[st->carry_len++] = buf[i++];
++    }
++}
+ 
+-    size_t   data_pos  = 0;
+-    uint32_t data_size = 0;
+-    for (size_t i = 0; i + 7 < (size_t)hdr_len; i++) {
+-        if (memcmp(hdr_buf + i, "data", 4) == 0) {
+-            data_size = (uint32_t)(hdr_buf[i+4] | (hdr_buf[i+5]<<8) | (hdr_buf[i+6]<<16) | (hdr_buf[i+7]<<24));
+-            data_pos  = i + 8;
+-            break;
++// Gemini TTS の出力は 24kHz, 16bit, モノラル, リトルエンディアンの生PCM (WAVヘッダー無し)
++#define GEMINI_TTS_SAMPLE_RATE 24000
++
++// JSON 文字列リテラルとして安全な形にエスケープする (Gemini の応答テキストは
++// コンパイル時定数ではなく実行時データのため、" や \ を含む可能性がある)
++static void json_escape_append(char *dst, size_t dst_size, const char *src)
++{
++    size_t di = strlen(dst);
++    for (size_t i = 0; src[i] != '\0' && di + 2 < dst_size; i++) {
++        unsigned char c = (unsigned char)src[i];
++        if (c == '"' || c == '\\') {
++            if (di + 3 >= dst_size) break;
++            dst[di++] = '\\';
++            dst[di++] = (char)c;
++        } else if (c == '\n') {
++            if (di + 3 >= dst_size) break;
++            dst[di++] = '\\'; dst[di++] = 'n';
++        } else if (c < 0x20) {
++            continue; // その他の制御文字は無視
++        } else {
++            dst[di++] = (char)c;
+         }
+     }
+-    if (data_pos == 0) {
+-        ESP_LOGE(TAG, "WAV data chunk not found");
++    dst[di] = '\0';
++}
++
++// Base64 1文字 → 6bit 値 (無効文字/パディングは -1)
++static inline int8_t b64_decode_char(char c)
++{
++    if (c >= 'A' && c <= 'Z') return (int8_t)(c - 'A');
++    if (c >= 'a' && c <= 'z') return (int8_t)(c - 'a' + 26);
++    if (c >= '0' && c <= '9') return (int8_t)(c - '0' + 52);
++    if (c == '+') return 62;
++    if (c == '/') return 63;
++    return -1;
++}
++
++esp_err_t gemini_speak(spi_device_handle_t spi, const char *text)
++{
++    if (!text || text[0] == '\0') return ESP_ERR_INVALID_ARG;
++
++    // TTSモデルは入力を「会話への返答対象」と誤解して文章生成を試みることがあるため、
++    // 「そのまま読み上げて」と明示する指示文を付ける
++    static char body[700];
++    snprintf(body, sizeof(body),
++             "{\"contents\":[{\"parts\":[{\"text\":\"次のテキストをそのまま読み上げて: ");
++    json_escape_append(body, sizeof(body), text);
++    strncat(body, "\"}]}],\"generationConfig\":{\"responseModalities\":[\"AUDIO\"],"
++                  "\"speechConfig\":{\"voiceConfig\":{\"prebuiltVoiceConfig\":{\"voiceName\":\""
++                  VOICE_NAME "\"}}}}}",
++            sizeof(body) - strlen(body) - 1);
++    size_t body_len = strlen(body);
++
++    static char tts_url[256];
++    snprintf(tts_url, sizeof(tts_url),
++             "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s",
++             GEMINI_TTS_MODEL, GEMINI_API_KEY);
++
++    esp_http_client_config_t cfg = {
++        .url            = tts_url,
++        .method         = HTTP_METHOD_POST,
++        .timeout_ms     = 20000,
++        .buffer_size    = 2048,
++        .buffer_size_tx = 1024,
++        .crt_bundle_attach = esp_crt_bundle_attach,
++    };
++    esp_http_client_handle_t client = esp_http_client_init(&cfg);
++    if (!client) { ESP_LOGE(TAG, "init failed"); return ESP_FAIL; }
++    esp_http_client_set_header(client, "Content-Type", "application/json");
++
++    ESP_LOGI(TAG, "Connecting to Gemini TTS (%s, voice=%s)...", GEMINI_TTS_MODEL, VOICE_NAME);
++    esp_err_t err = esp_http_client_open(client, (int)body_len);
++    if (err != ESP_OK) {
++        ESP_LOGE(TAG, "open failed: %s", esp_err_to_name(err));
++        esp_http_client_cleanup(client);
++        return err;
++    }
++    if (safe_write(client, body, (int)body_len) != (int)body_len) {
++        ESP_LOGE(TAG, "TTS request send failed");
+         esp_http_client_cleanup(client);
+         return ESP_FAIL;
+     }
+ 
+-    uint16_t num_ch  = hdr_buf[22] | (hdr_buf[23] << 8);
+-    if (num_ch < 1) num_ch = 1;
+-    if (num_ch > 2) num_ch = 2;
+-    uint32_t wav_sr  = hdr_buf[24] | (hdr_buf[25]<<8) | (hdr_buf[26]<<16) | (hdr_buf[27]<<24);
+-    uint32_t upsample = (wav_sr > 0 && wav_sr < 48000) ? (48000u / wav_sr) : 1u;
+-    if (upsample < 1) upsample = 1;
+-    if (upsample > 4) upsample = 4;
+-    size_t frame_sz = num_ch * 2;
+-
+-    g_audio_duration_sec = (wav_sr > 0 && num_ch > 0 && data_size > 0)
+-        ? (float)data_size / (float)(wav_sr * (uint32_t)num_ch * 2u)
+-        : 2.0f;
+-
+-    ESP_LOGI(TAG, "WAV SR=%u ch=%u up=%u data_pos=%u dur=%.2fs",
+-             (unsigned)wav_sr, (unsigned)num_ch, (unsigned)upsample,
+-             (unsigned)data_pos, g_audio_duration_sec);
+-
+-    // ── WAV 一括ダウンロード → 再生 (Wi-Fi/I2S 干渉なし) ──
+-    // TTS サーバーが outputSamplingRate=16000 で出力するので
+-    //   20文字×~5500bytes≈110KB < 144KB (RECORD_BUF_SIZE) → ぶつ切りなし
+-    // TCP受信と I2S 再生を同時に行わないため途切れも発生しない
+-    {
+-        uint8_t      *wav_buf  = (uint8_t *)samples; // record_buf を WAV バッファとして再利用
+-        const size_t  buf_size = RECORD_BUF_SIZE;
+-        size_t        total    = 0;
+-
+-        // hdr_buf から data チャンク先頭部分をコピー
+-        const uint8_t *src = hdr_buf + data_pos;
+-        size_t src_n = (hdr_len > (int)data_pos) ? ((size_t)hdr_len - data_pos) : 0;
+-        if (src_n > buf_size) src_n = buf_size;
+-        if (src_n > 0) { memcpy(wav_buf, src, src_n); total = src_n; }
+-
+-        // 残りを一括ダウンロード (TCP受信中は I2S 停止)
+-        while (total < buf_size) {
+-            int n = esp_http_client_read(client, (char *)wav_buf + total,
+-                                         (int)(buf_size - total));
+-            if (n <= 0) break;
+-            total += (size_t)n;
+-        }
++    err = esp_http_client_fetch_headers(client);
++    int status = esp_http_client_get_status_code(client);
++    ESP_LOGI(TAG, "Gemini TTS HTTP status: %d", status);
++    if (err < 0 || status != 200) {
++        static char err_body[512];
++        int elen = esp_http_client_read(client, err_body, sizeof(err_body) - 1);
++        if (elen < 0) elen = 0;
++        err_body[elen] = '\0';
++        ESP_LOGE(TAG, "Gemini TTS request failed: err=%s status=%d body=%s",
++                 esp_err_to_name(err), status, err_body);
+         esp_http_client_cleanup(client);
+-        ESP_LOGI(TAG, "WAV download: %u bytes / data_size=%u (free=%u)",
+-                 (unsigned)total, (unsigned)data_size, (unsigned)esp_get_free_heap_size());
+-
+-        // ── 再生 ──
+-        audio_spk_enable(true);
+-        g_speaking          = true;
+-        g_speaking_start_ms = esp_timer_get_time() / 1000;
+-
+-        {
+-            const uint8_t *p   = wav_buf;
+-            size_t         rem = total;
+-            int16_t        pbuf[1024];
+-            size_t         out_n = 0;
+-            uint32_t       total_frames = 0;
+-            uint32_t       max_frames   = (data_size > 0)
+-                                         ? (uint32_t)(data_size / frame_sz)
+-                                         : 0xFFFFFFFFu;
+-
+-            while (rem >= frame_sz && total_frames < max_frames) {
+-                int16_t s = (int16_t)((p[1] << 8) | p[0]);
+-                p += frame_sz;
+-                rem -= frame_sz;
+-                total_frames++;
+-                for (uint32_t u = 0; u < upsample; u++) {
+-                    pbuf[out_n++] = s;
+-                    if (out_n == 1024) { tts_play_chunk(pbuf, 1024); out_n = 0; }
++        return ESP_FAIL;
++    }
++
++    audio_spk_enable(false);
++
++    // ── レスポンス JSON を丸ごとバッファせず、"data":"...." の Base64 部分を
++    //    見つけ次第その場でデコードして再生する (音声は 24kHz/16bit/モノラル固定) ──
++    audio_spk_enable(true);
++    g_speaking          = true;
++    g_speaking_start_ms = esp_timer_get_time() / 1000;
++    g_audio_duration_sec = 2.0f;
++
++    pcm_stream_t st = {
++        .frame_sz   = 2,
++        .upsample   = 48000u / GEMINI_TTS_SAMPLE_RATE,
++        .max_frames = 0xFFFFFFFFu,
++    };
++
++    // "data" キーの後は Gemini のレスポンス整形により ":" の後にスペースが
++    // 入ることがあるため、マーカーは "\"data\"" までとし、その後は ':' と
++    // 空白を読み飛ばしてから開始の '"' を待つ 3 段階の状態機械にする
++    static const char MARKER[] = "\"data\"";
++    const size_t marker_len = sizeof(MARKER) - 1;
++    size_t marker_pos = 0;
++    enum { ST_SEARCH, ST_SKIP_TO_QUOTE, ST_DECODE } state = ST_SEARCH;
++    bool   data_found = false;
++    uint8_t b64_carry[4];
++    int     b64_carry_len = 0;
++
++    static char debug_buf[600];
++    size_t debug_len = 0;
++
++    static uint8_t rbuf[1024];
++    int n;
++    while ((n = esp_http_client_read(client, (char *)rbuf, sizeof(rbuf))) > 0) {
++        bool stop = false;
++        for (int i = 0; i < n && !stop; i++) {
++            char c = (char)rbuf[i];
++            if (!data_found && debug_len < sizeof(debug_buf) - 1) {
++                debug_buf[debug_len++] = c;
++            }
++            if (state == ST_SEARCH) {
++                if (c == MARKER[marker_pos]) {
++                    marker_pos++;
++                    if (marker_pos == marker_len) { state = ST_SKIP_TO_QUOTE; marker_pos = 0; }
++                } else {
++                    marker_pos = (c == MARKER[0]) ? 1 : 0;
++                }
++            } else if (state == ST_SKIP_TO_QUOTE) {
++                if (c == '"') { state = ST_DECODE; data_found = true; }
++                // ':' や空白はそのまま読み飛ばす
++            } else { // ST_DECODE
++                if (c == '"') { stop = true; break; }
++                int8_t v = b64_decode_char(c);
++                if (v < 0) continue;
++                b64_carry[b64_carry_len++] = (uint8_t)v;
++                if (b64_carry_len == 4) {
++                    uint8_t out[3];
++                    out[0] = (uint8_t)((b64_carry[0] << 2) | (b64_carry[1] >> 4));
++                    out[1] = (uint8_t)(((b64_carry[1] & 0xF) << 4) | (b64_carry[2] >> 2));
++                    out[2] = (uint8_t)(((b64_carry[2] & 0x3) << 6) | b64_carry[3]);
++                    pcm_stream_feed(&st, out, 3);
++                    b64_carry_len = 0;
+                 }
+             }
+-            if (out_n > 0) tts_play_chunk(pbuf, out_n);
+-            ESP_LOGI(TAG, "WAV play done: %u frames (max=%u)", (unsigned)total_frames, (unsigned)max_frames);
+         }
++        if (stop) break;
++    }
++    esp_http_client_cleanup(client);
++
++    if (b64_carry_len >= 2) {
++        uint8_t out[2];
++        out[0] = (uint8_t)((b64_carry[0] << 2) | (b64_carry[1] >> 4));
++        if (b64_carry_len == 3) {
++            out[1] = (uint8_t)(((b64_carry[1] & 0xF) << 4) | (b64_carry[2] >> 2));
++            pcm_stream_feed(&st, out, 2);
++        } else {
++            pcm_stream_feed(&st, out, 1);
++        }
++    }
++    if (st.out_n > 0) tts_play_chunk(st.pbuf, st.out_n);
++
++    if (!data_found) {
++        debug_buf[debug_len < sizeof(debug_buf) ? debug_len : sizeof(debug_buf) - 1] = '\0';
++        ESP_LOGW(TAG, "Gemini TTS response had no audio data. body=%s", debug_buf);
+     }
++    ESP_LOGI(TAG, "TTS play done: %u frames", (unsigned)st.total_frames);
+ 
+     vTaskDelay(pdMS_TO_TICKS(80));
+     display_draw_mouth_open(spi, 0);
+@@ -291,6 +546,6 @@ esp_err_t miibo_chat(spi_device_handle_t spi,
+     audio_spk_clear();
+     audio_spk_enable(false);
+ 
+-    ESP_LOGI(TAG, "miibo_chat done. free=%u", (unsigned)esp_get_free_heap_size());
+-    return ESP_OK;
++    ESP_LOGI(TAG, "gemini_speak done. free=%u", (unsigned)esp_get_free_heap_size());
++    return data_found ? ESP_OK : ESP_FAIL;
+ }
+diff --git a/firmware/main/gemini.h b/firmware/main/gemini.h
+index ec1a9cb..a15b23d 100644
+--- a/firmware/main/gemini.h
++++ b/firmware/main/gemini.h
+@@ -1,4 +1,4 @@
+-// gemini.h — ミーボローカルサーバー連携モジュール
++// gemini.h — Gemini API 直結モジュール (STT+LLM 応答 + Gemini純正TTS)
+ #pragma once
+ 
+ #include "esp_err.h"
+@@ -7,16 +7,25 @@
+ #include <stddef.h>
+ 
+ /**
+- * 録音 PCM を WAV 化してローカルサーバーへ POST し、
+- * STT + LLM + TTS を一括処理して返答音声を再生する。
++ * 録音 PCM を WAV 化して Gemini API (generateContent) に直接 POST し、
++ * 音声認識+応答生成を一括で行う (STT+LLM 一体)。
+  *
+- * @param spi          LCD の SPI ハンドル
+  * @param samples      録音データ (16kHz, 16bit, モノラル)
+  * @param count        サンプル数
+- * @param out_response 返答テキストを格納するバッファ (X-Miibo-Text ヘッダーから取得)
++ * @param out_text     応答テキストを格納するバッファ
+  * @param max_len      バッファの最大バイト長
+  * @return ESP_OK on success
+  */
+-esp_err_t miibo_chat(spi_device_handle_t spi,
+-                     const int16_t *samples, size_t count,
+-                     char *out_response, size_t max_len);
++esp_err_t gemini_transcribe_and_reply(const int16_t *samples, size_t count,
++                                       char *out_text, size_t max_len);
++
++/**
++ * テキストを Gemini API の音声合成 (generateContent, responseModalities=AUDIO) で
++ * 読み上げ、応答 JSON 中の Base64 音声データをストリーミングでデコードしながら
++ * そのまま再生する (WAV 全体をバッファしない)。
++ *
++ * @param spi   LCD の SPI ハンドル (再生中の口パク表示に使用)
++ * @param text  読み上げるテキスト (UTF-8)
++ * @return ESP_OK on success
++ */
++esp_err_t gemini_speak(spi_device_handle_t spi, const char *text);
+diff --git a/firmware/main/main.c b/firmware/main/main.c
+index c1bcf17..660bb90 100644
+--- a/firmware/main/main.c
++++ b/firmware/main/main.c
+@@ -101,19 +101,34 @@ static void miibo_async_task(void *pvParameters)
+     gemini_task_args_t *args = (gemini_task_args_t *)pvParameters;
+     g_gemini_resp[0] = '\0';
+ 
+-    // THINKING_VOICEVOX に即移行: miibo_chat が text + audio を一体処理するため
+-    // g_response_text は miibo_chat 内部でサーバー返答受信後にセットされる
+-    g_state = ROBOT_STATE_THINKING_VOICEVOX;
+-    strncpy(g_status_msg, "接続中...", sizeof(g_status_msg) - 1);
++    // ── Phase 1: Gemini API に音声を送って応答テキストを取得 (STT+LLM 一体) ──
++    g_state = ROBOT_STATE_THINKING_GEMINI;
++    strncpy(g_status_msg, "考え中...", sizeof(g_status_msg) - 1);
+ 
+-    esp_err_t err = miibo_chat(args->spi, args->samples, args->count,
+-                               g_gemini_resp, sizeof(g_gemini_resp));
++    esp_err_t err = gemini_transcribe_and_reply(args->samples, args->count,
++                                                 g_gemini_resp, sizeof(g_gemini_resp));
+     if (err != ESP_OK) {
+-        const char *emsg = g_gemini_resp[0] ? g_gemini_resp : "サーバー接続エラー";
++        const char *emsg = g_gemini_resp[0] ? g_gemini_resp : "Gemini接続エラー";
+         strncpy(g_error_msg, emsg, sizeof(g_error_msg) - 1);
+         g_lip_sync_active = false;
+         g_state = ROBOT_STATE_ERROR;
+         // display_set_tilt はメインループの ERROR init で呼ぶ (レースコンディション回避)
++        vTaskDelete(NULL);
++        return;
++    }
++
++    strncpy(g_response_text, g_gemini_resp, sizeof(g_response_text) - 1);
++    g_response_text[sizeof(g_response_text) - 1] = '\0';
++
++    // ── Phase 2: Gemini純正TTSに応答テキストを送って音声合成・再生 ──
++    g_state = ROBOT_STATE_THINKING_VOICEVOX;
++    strncpy(g_status_msg, "話す準備中...", sizeof(g_status_msg) - 1);
++
++    err = gemini_speak(args->spi, g_gemini_resp);
++    if (err != ESP_OK) {
++        strncpy(g_error_msg, "音声合成エラー", sizeof(g_error_msg) - 1);
++        g_lip_sync_active = false;
++        g_state = ROBOT_STATE_ERROR;
+     }
+     // 成功時も傾きリセットをメインループに任せる
+     vTaskDelete(NULL);
+@@ -471,9 +486,11 @@ static void robot_main_task(void *pvParameters)
+                     g_gemini_args.spi = lcd_spi;
+                     g_gemini_args.samples = g_samples_ptr;
+                     g_gemini_args.count = g_samples_count;
++                    // 優先度6: robot_main_task(5) に割り込まれてネットワーク
++                    // 読み込みが遅延し TTS 再生の音切れにつながるのを防ぐ
+                     TaskHandle_t th = xTaskCreateStatic(
+                         miibo_async_task, "miibo_async_task",
+-                        12288, &g_gemini_args, 4,
++                        12288, &g_gemini_args, 6,
+                         s_miibo_stack_ptr, &s_miibo_tcb);
+                     if (th == NULL) {
+                         ESP_LOGE(TAG, "Failed to create miibo_async_task!");
+@@ -610,9 +627,11 @@ static void robot_main_task(void *pvParameters)
+                     g_gemini_args.spi     = lcd_spi;
+                     g_gemini_args.samples = g_samples_ptr;
+                     g_gemini_args.count   = g_samples_count;
++                    // 優先度6: robot_main_task(5) に割り込まれてネットワーク
++                    // 読み込みが遅延し TTS 再生の音切れにつながるのを防ぐ
+                     TaskHandle_t th = xTaskCreateStatic(
+                         miibo_async_task, "miibo_async_task",
+-                        12288, &g_gemini_args, 4,
++                        12288, &g_gemini_args, 6,
+                         s_miibo_stack_ptr, &s_miibo_tcb);
+                     if (th == NULL) {
+                         ESP_LOGE(TAG, "Failed to create miibo_async_task!");
+diff --git a/firmware/main/wifi.c b/firmware/main/wifi.c
+index 39b0565..163db20 100644
+--- a/firmware/main/wifi.c
++++ b/firmware/main/wifi.c
+@@ -234,12 +234,29 @@ void wifi_reconnect_force(int ssid_num)
+ static void wifi_reconnect_task(void *pvParams)
+ {
+     bool was_connected = s_wifi_connected;
++    int offline_ticks = 0;      // 未接続が続いている時間の計測 (2秒単位)
++    int next_retry_ssid = 1;    // 次に試す SSID 番号 (1と2を交互に)
+ 
+     while (1) {
+         vTaskDelay(pdMS_TO_TICKS(2000));  // 2秒ごとにチェック
+ 
+         bool now_connected = s_wifi_connected;
+ 
++        if (!now_connected && !was_connected) {
++            // ── 一度も繋がっていない、または両SSIDとも失敗して未接続が続いている ──
++            // 15秒ごとに SSID 1→2→1... と交互に自動再試行する
++            offline_ticks++;
++            if (offline_ticks >= 8) { // 2s × 8 = 16秒ごと
++                offline_ticks = 0;
++                ESP_LOGI(TAG, "オフライン継続中: SSID%d へ定期再接続を試みます...", next_retry_ssid);
++                wifi_reconnect_force(next_retry_ssid);
++                next_retry_ssid = (next_retry_ssid == 1) ? 2 : 1;
++            }
++            was_connected = now_connected;
++            continue;
++        }
++        offline_ticks = 0;
++
+         if (was_connected && !now_connected) {
+             // 切断を検知！ → 吹き出しで通知＆再接続
+             ESP_LOGW(TAG, "WiFi切断を検知！再接続を開始します...");

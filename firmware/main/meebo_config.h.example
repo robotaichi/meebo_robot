@@ -1,0 +1,42 @@
+// meebo_config.h.example — ミーボ全体の設定ファイルテンプレート
+// ★ このファイルを firmware/main/meebo_config.h にコピーして環境に合わせて書き換えてください ★
+#pragma once
+
+// ── WiFi 設定 1: 自宅用 ──
+#define WIFI_SSID_1 "YOUR_HOME_WIFI_SSID"
+#define WIFI_PASS_1 "YOUR_HOME_WIFI_PASSWORD"
+
+// ── WiFi 設定 2: テザリング用 ──
+#define WIFI_SSID_2 "YOUR_TETHER_WIFI_SSID"
+#define WIFI_PASS_2 "YOUR_TETHER_WIFI_PASSWORD"
+
+// ── ミーボ リアルタイムサーバー設定 (LAN 内 WebSocket / HTTP) ──
+#define MEEBO_SERVER_HOST "192.168.1.100"
+#define MEEBO_SERVER_PORT 8000
+#define MEEBO_WS_PATH     "/ws/meebo"
+
+// ── 表示・レイアウト設定 ──
+// 吹き出し内の文字のフォントサイズ (1: 8x8px, 2: 16x16px, 3: 24x24px)
+#define FONT_SCALE 3
+
+// ── キャラクター設定 ──
+#define ROBOT_NAME "ミーボ"
+#define USER_NAME  "たいち"
+
+// ── ハンズフリー VAD（自動発話検知）設定 ──
+// 1: 話しかけるだけで自動会話（設定パネルで切替可）, 0: タップのみ
+#define DEFAULT_HANDSFREE_ENABLED 1
+// 環境ノイズ平均(ambient_avg)に対する発話開始マージン (dB相当)
+#define VAD_START_MARGIN          10
+// 発話継続/無音判定マージン
+#define VAD_SILENCE_MARGIN        4
+// 発話開始確定フレーム数 (1フレーム=16ms)
+#define VAD_ONSET_FRAMES          3
+// 発話終了とみなす無音継続時間 (ms) — 短いほど応答が速い
+#define VAD_END_SILENCE_MS        650
+// 最長発話送信時間 (ms)
+#define VAD_MAX_SPEECH_MS         8000
+
+// ── カメラ顔認識 送信間隔 ──
+// IDLE 時にカメラフレームをサーバーへ送る間隔 (ms)
+#define FACE_CHECK_INTERVAL_MS    1500
