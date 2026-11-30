@@ -64,10 +64,42 @@ void display_draw_string(spi_device_handle_t spi, int x, int y, const char *str,
 // text: 表示するメッセージ。NULL の場合は吹き出し領域をクリアして消去。
 void display_draw_balloon(spi_device_handle_t spi, const char *text);
 
-// ── WiFi アイコン描画（扇形の電波マーク）──
+// ── WiFi アイコン描画（扇形の電波マーク、バッテリーアイコンの左に配置）──
 // status: 0=未接続/切断(グレー), 1=接続中(黄色アニメーション), 2=接続完了(緑)
 // step: 接続中アニメーションの進捗 (0~2)
 void display_draw_wifi_icon(spi_device_handle_t spi, int status, int step);
+
+// ── バッテリー残量ステータスアイコン描画（画面右上・WiFiアイコンの右隣）──
+// pct: 0-100 (未検出時 -1), charging: 充電中, vbus: USB接続中, battery_present: バッテリー有無
+void display_draw_battery_icon(spi_device_handle_t spi, int pct, bool charging, bool vbus, bool battery_present);
+
+// ── 気分 (Mood) & イベント演出シーン (Scene) ──
+typedef enum {
+    DISPLAY_MOOD_NORMAL = 0,
+    DISPLAY_MOOD_HAPPY,     // ニコニコ笑顔
+    DISPLAY_MOOD_SAD,       // 悲しい・涙ぽろぽろ
+    DISPLAY_MOOD_ANGRY,     // プンプン怒り眉＋💢
+    DISPLAY_MOOD_WHISTLE,   // ごきげん口笛 (音符♪＋すぼめ口)
+} display_mood_t;
+
+typedef enum {
+    DISPLAY_SCENE_NONE = 0,
+    DISPLAY_SCENE_BIRTHDAY,   // 誕生日: パーティーハット＋紙吹雪
+    DISPLAY_SCENE_CHRISTMAS,  // クリスマス: サンタ帽＋雪＋イルミ
+    DISPLAY_SCENE_TANABATA,   // 七夕: 星空・天の川＋カラフル短冊
+    DISPLAY_SCENE_NIGHT,      // 夜・夜空: 三日月＋きらめく星
+    DISPLAY_SCENE_SUNNY,      // 快晴: 太陽＋空を飛ぶ鳥
+    DISPLAY_SCENE_RAIN,       // 雨: 傘＋ザーザー降る雨
+    DISPLAY_SCENE_TYPHOON,    // 台風: ビュービュー強風＋渦巻き目(@_@)
+} display_scene_t;
+
+// 気分アニメーション描画（IDLE/発話時の目・口・涙・💢を描画、mouth_busy=true時は口パクを優先）
+void display_draw_mood(spi_device_handle_t spi, display_mood_t mood, int64_t now_ms, bool mouth_busy);
+void display_clear_mood(spi_device_handle_t spi);
+
+// 特別イベント・天気・時間帯シーンの背景＆演出アニメーション描画
+void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t now_ms);
+void display_clear_scene(spi_device_handle_t spi);
 
 // 拡大した UTF-8 文字列描画 (1バイト/3バイト日本語混在)
 void display_draw_string_utf8_scaled(spi_device_handle_t spi, int x, int y, const char *str, int scale, uint16_t color, uint16_t bg_color);

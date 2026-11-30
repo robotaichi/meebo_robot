@@ -10,8 +10,9 @@ typedef enum {
     RT_EVENT_NONE = 0,
     RT_EVENT_LISTENING,     // サーバー側 Silero VAD が人間のはっきりした声を検知して聞き取り開始
     RT_EVENT_THINKING,      // サーバーが STT/LLM 処理中
-    RT_EVENT_SPEECH_START,  // 発話開始 (text, happy フラグあり)
+    RT_EVENT_SPEECH_START,  // 発話開始 (text, happy, mood, scene あり)
     RT_EVENT_SPEECH_TEXT,   // 2文目以降のテキスト更新
+    RT_EVENT_EXPRESSION,    // 気分・イベント演出シーンの即時更新
     RT_EVENT_IDLE,          // 空発話・非音声キャンセルで即 IDLE 復帰
     RT_EVENT_ERROR,         // エラー表示
 } rt_event_type_t;
@@ -20,6 +21,9 @@ typedef struct {
     rt_event_type_t type;
     char text[512];
     bool happy;
+    int  mood;         // display_mood_t (0=normal,1=happy,2=sad,3=angry,4=whistle)
+    int  scene;        // display_scene_t (0=none,1=birthday,2=christmas,3=tanabata,4=night,5=sunny,6=rain,7=typhoon)
+    int  duration_ms;  // シーン持続時間 (ms)
 } rt_event_t;
 
 // WebSocket クライアント・再生タスク・送信タスク・カメラタスクを初期化起動

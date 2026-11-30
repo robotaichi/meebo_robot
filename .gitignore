@@ -16,6 +16,7 @@ server/*.pyc
 server/miibo.db
 server/chroma/
 server/face_data/
+server/voice_data/
 server/models/
 server/.auth_token
 server/.tunnel_url

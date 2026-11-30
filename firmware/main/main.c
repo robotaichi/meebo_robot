@@ -75,6 +75,10 @@ volatile int g_mouth_open_pct = 0;
 float g_audio_duration_sec = 0.0f;
 static volatile bool g_lip_sync_active = false;
 static bool g_happy_emotion = false;
+static display_mood_t  g_mood = DISPLAY_MOOD_NORMAL;
+static display_scene_t g_scene = DISPLAY_SCENE_NONE;
+static int64_t         g_scene_until_ms = 0;
+static int64_t         g_mood_until_ms = 0;
 
 #define BLINK_INTERVAL_MS  3000
 #define BLINK_CLOSE_MS     130
@@ -154,6 +158,13 @@ static void robot_main_task(void *pvParameters)
 
     // ── かわいい顔を表示 (既存表情を完全維持・テスト用音量バーは非表示) ──
     display_draw_face_full(lcd_spi, 100);
+    {
+        board_battery_t init_bat;
+        if (board_read_battery(&init_bat)) {
+            display_draw_battery_icon(lcd_spi, init_bat.pct, init_bat.charging,
+                                      init_bat.vbus_present, init_bat.battery_present);
+        }
+    }
 
     settings_init();
 
@@ -197,6 +208,11 @@ static void robot_main_task(void *pvParameters)
     int   last_speech_scroll_px = -1;
     int   last_mouth_open = -1;
     int   smooth_mouth = 0;
+    int64_t last_bat_poll_ms = 0;
+    int     last_bat_pct = -99;
+    bool    last_bat_chg = false;
+    bool    last_bat_vbus = false;
+    bool    last_bat_pres = false;
 
     while (1) {
         int64_t now_ms = esp_timer_get_time() / 1000;
@@ -251,12 +267,36 @@ static void robot_main_task(void *pvParameters)
                 strncpy(g_response_text, ev.text, sizeof(g_response_text) - 1);
                 g_response_text[sizeof(g_response_text) - 1] = '\0';
                 g_happy_emotion = ev.happy;
+                if (ev.mood >= 0 && ev.mood <= DISPLAY_MOOD_WHISTLE) {
+                    g_mood = (display_mood_t)ev.mood;
+                    g_mood_until_ms = (g_mood == DISPLAY_MOOD_NORMAL) ? 0 : (now_ms + 25000);
+                }
+                if (ev.scene > DISPLAY_SCENE_NONE && ev.scene <= DISPLAY_SCENE_TYPHOON) {
+                    g_scene = (display_scene_t)ev.scene;
+                    g_scene_until_ms = now_ms + (ev.duration_ms > 0 ? ev.duration_ms : 13000);
+                }
                 balloon_cleared = false;
                 speech_scroll_pos = 0.0f;
                 last_speech_scroll_px = -1;
                 g_speaking_start_ms = now_ms; // テキスト表示を即開始
                 g_state = ROBOT_STATE_THINKING_VOICEVOX;
                 realtime_set_camera_enabled(false);
+            } else if (ev.type == RT_EVENT_EXPRESSION) {
+                if (ev.mood >= 0 && ev.mood <= DISPLAY_MOOD_WHISTLE) {
+                    g_mood = (display_mood_t)ev.mood;
+                    g_mood_until_ms = (g_mood == DISPLAY_MOOD_NORMAL) ? 0 : (now_ms + 25000);
+                    if (g_mood == DISPLAY_MOOD_NORMAL && !settings_is_open()) {
+                        display_clear_mood(lcd_spi);
+                    }
+                }
+                if (ev.scene >= 0 && ev.scene <= DISPLAY_SCENE_TYPHOON) {
+                    g_scene = (display_scene_t)ev.scene;
+                    g_scene_until_ms = (g_scene == DISPLAY_SCENE_NONE)
+                        ? 0 : (now_ms + (ev.duration_ms > 0 ? ev.duration_ms : 13000));
+                    if (g_scene == DISPLAY_SCENE_NONE && !settings_is_open()) {
+                        display_clear_scene(lcd_spi);
+                    }
+                }
             } else if (ev.type == RT_EVENT_SPEECH_TEXT) {
                 strncpy(g_response_text, ev.text, sizeof(g_response_text) - 1);
                 g_response_text[sizeof(g_response_text) - 1] = '\0';
@@ -310,12 +350,52 @@ static void robot_main_task(void *pvParameters)
         // ── 顔描画 (設定パネル表示中はスキップ、テスト用音量バーは非表示) ──
         if (!settings_is_open()) {
 
+            // バッテリー残量ステータスアイコンの定期更新 (3秒ごとに実測反映、変化時のみ描画)
+            if ((now_ms - last_bat_poll_ms) >= 3000) {
+                last_bat_poll_ms = now_ms;
+                board_battery_t bat;
+                if (board_read_battery(&bat)) {
+                    if (bat.pct != last_bat_pct || bat.charging != last_bat_chg ||
+                        bat.vbus_present != last_bat_vbus || bat.battery_present != last_bat_pres) {
+                        last_bat_pct = bat.pct;
+                        last_bat_chg = bat.charging;
+                        last_bat_vbus = bat.vbus_present;
+                        last_bat_pres = bat.battery_present;
+                        display_draw_battery_icon(lcd_spi, bat.pct, bat.charging,
+                                                  bat.vbus_present, bat.battery_present);
+                    }
+                }
+            }
+
+            // シーン・気分タイマーの自動終了管理
+            if (g_scene != DISPLAY_SCENE_NONE && g_scene_until_ms > 0 && now_ms >= g_scene_until_ms) {
+                g_scene = DISPLAY_SCENE_NONE;
+                g_scene_until_ms = 0;
+                display_clear_scene(lcd_spi);
+            }
+            if (g_mood != DISPLAY_MOOD_NORMAL && g_mood_until_ms > 0 && now_ms >= g_mood_until_ms &&
+                g_state == ROBOT_STATE_IDLE) {
+                g_mood = DISPLAY_MOOD_NORMAL;
+                g_mood_until_ms = 0;
+                display_clear_mood(lcd_spi);
+            }
+
             // 考え中・聞き取り中状態から抜けたら専用アニメ状態をリセット
             if (g_state != ROBOT_STATE_THINKING_GEMINI) {
                 display_clear_thinking(lcd_spi);
             }
             if (g_state != ROBOT_STATE_LISTENING_AUTO && g_state != ROBOT_STATE_RECORDING) {
                 display_clear_listening(lcd_spi);
+            }
+            // 考え中・聞き取り中・エラー時は気分目の上書きを一時解除して専用アニメを優先
+            if (g_state == ROBOT_STATE_THINKING_GEMINI || g_state == ROBOT_STATE_LISTENING_AUTO ||
+                g_state == ROBOT_STATE_RECORDING || g_state == ROBOT_STATE_ERROR) {
+                display_clear_mood(lcd_spi);
+            }
+            // イベント・天気・時間帯シーン演出 (IDLE / 発話中に背景＆演出を描画)
+            if (g_scene != DISPLAY_SCENE_NONE &&
+                (g_state == ROBOT_STATE_IDLE || g_state == ROBOT_STATE_THINKING_VOICEVOX)) {
+                display_draw_scene(lcd_spi, g_scene, now_ms);
             }
 
             // 吹き出し表示中のリアルタイム口パク (実音声 RMS + スムージング)
@@ -409,17 +489,27 @@ static void robot_main_task(void *pvParameters)
                     last_mouth_open = 0;
                     display_draw_balloon(lcd_spi, NULL);
                     g_speaking_start_ms = 0;
-                    if (g_happy_emotion) {
+                    if (g_mood == DISPLAY_MOOD_WHISTLE) {
+                        g_mood = DISPLAY_MOOD_HAPPY;
+                        g_mood_until_ms = now_ms + 8000;
+                    }
+                    if (g_happy_emotion && g_mood == DISPLAY_MOOD_NORMAL) {
                         // おかえり等の嬉しい発話直後にニコッと笑顔を見せる
                         display_draw_mouth(lcd_spi, true);
                         happy_hold_until_ms = now_ms + 900;
                         g_happy_emotion = false;
-                    } else {
+                    } else if (g_mood == DISPLAY_MOOD_NORMAL) {
                         display_draw_mouth(lcd_spi, false);
                     }
                     g_state = ROBOT_STATE_IDLE;
                 } else {
-                    robot_update_eyes(lcd_spi, 100);
+                    if (g_scene == DISPLAY_SCENE_TYPHOON) {
+                        // 台風シーンは渦巻き目を維持
+                    } else if (g_mood != DISPLAY_MOOD_NORMAL) {
+                        display_draw_mood(lcd_spi, g_mood, now_ms, g_lip_sync_active);
+                    } else {
+                        robot_update_eyes(lcd_spi, 100);
+                    }
                 }
             }
             else if (g_state == ROBOT_STATE_ERROR) {
@@ -461,26 +551,33 @@ static void robot_main_task(void *pvParameters)
                 }
             }
             else if (g_state == ROBOT_STATE_IDLE) {
-                // 通常時のまばたき (既存ロジック完全維持)
-                if (!blinking && (now_ms - last_blink_ms) > BLINK_INTERVAL_MS) {
-                    blinking = true;
-                    blink_start_ms = now_ms;
-                }
-                if (blinking) {
-                    int elapsed = (int)(now_ms - blink_start_ms);
-                    int eye_open;
-                    if (elapsed < BLINK_CLOSE_MS)
-                        eye_open = 100 - (elapsed * 100 / BLINK_CLOSE_MS);
-                    else if (elapsed < BLINK_CLOSE_MS + BLINK_OPEN_MS)
-                        eye_open = (elapsed - BLINK_CLOSE_MS) * 100 / BLINK_OPEN_MS;
-                    else {
-                        eye_open = 100;
-                        blinking = false;
-                        last_blink_ms = now_ms;
+                if (g_scene == DISPLAY_SCENE_TYPHOON) {
+                    // 台風シーン中はぐるぐる目を維持
+                } else if (g_mood != DISPLAY_MOOD_NORMAL) {
+                    // 気分に応じた表情アニメーション (笑顔 / 涙 / 怒り💢 / 口笛♪)
+                    display_draw_mood(lcd_spi, g_mood, now_ms, false);
+                } else {
+                    // 通常時のまばたき (既存ロジック完全維持)
+                    if (!blinking && (now_ms - last_blink_ms) > BLINK_INTERVAL_MS) {
+                        blinking = true;
+                        blink_start_ms = now_ms;
                     }
-                    if (eye_open < 0) eye_open = 0;
-                    if (eye_open > 100) eye_open = 100;
-                    robot_update_eyes(lcd_spi, eye_open);
+                    if (blinking) {
+                        int elapsed = (int)(now_ms - blink_start_ms);
+                        int eye_open;
+                        if (elapsed < BLINK_CLOSE_MS)
+                            eye_open = 100 - (elapsed * 100 / BLINK_CLOSE_MS);
+                        else if (elapsed < BLINK_CLOSE_MS + BLINK_OPEN_MS)
+                            eye_open = (elapsed - BLINK_CLOSE_MS) * 100 / BLINK_OPEN_MS;
+                        else {
+                            eye_open = 100;
+                            blinking = false;
+                            last_blink_ms = now_ms;
+                        }
+                        if (eye_open < 0) eye_open = 0;
+                        if (eye_open > 100) eye_open = 100;
+                        robot_update_eyes(lcd_spi, eye_open);
+                    }
                 }
             }
             else if (g_state == ROBOT_STATE_LISTENING_AUTO) {
@@ -571,16 +668,24 @@ static void robot_main_task(void *pvParameters)
             int sx = s_tap_sx;
             int sy = s_tap_sy;
 
-            // WiFiアイコン (右上: x>=280, y<=30) → 接続状態スクロール表示 (LAN / WSS)
-            if (sx >= 280 && sy <= 30) {
-                char ssid_msg[96];
+            // WiFi/バッテリーアイコン (右上: x>=248, y<=30) → 接続状態 + 実測バッテリー残量スクロール表示
+            if (sx >= 248 && sy <= 30) {
+                char ssid_msg[128];
+                board_battery_t btmp;
+                char bat_part[32] = "";
+                if (board_read_battery(&btmp) && btmp.battery_present && btmp.pct >= 0) {
+                    snprintf(bat_part, sizeof(bat_part), " BAT:%d%%%s", btmp.pct, btmp.charging ? "(CHG)" : "");
+                } else {
+                    snprintf(bat_part, sizeof(bat_part), " USB");
+                }
                 if (wifi_is_connected()) {
-                    snprintf(ssid_msg, sizeof(ssid_msg), "WiFi:%s %s:%s",
+                    snprintf(ssid_msg, sizeof(ssid_msg), "WiFi:%s%s %s:%s",
                              wifi_get_ssid(),
+                             bat_part,
                              realtime_is_remote() ? "WSS" : "LAN",
                              realtime_is_connected() ? "OK" : "NG");
                 } else {
-                    snprintf(ssid_msg, sizeof(ssid_msg), "WiFi: Offline");
+                    snprintf(ssid_msg, sizeof(ssid_msg), "WiFi:Offline%s", bat_part);
                 }
                 g_lip_sync_active = false;
                 display_draw_balloon(lcd_spi, "");

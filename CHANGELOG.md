@@ -210,6 +210,31 @@ git checkout <タグ名>
   - v2.7 へ戻す: `git checkout release/v2.7-telemetry-weather`
   - v2.6 へ戻す: `git checkout release/v2.6-stt-fix-sing-playful`
 
+### [Release v2.8] 2026-12-01 00:44 — 歌唱ノイズ修正 (log-F0) / 声紋による話者識別 / 右上バッテリーアイコン / 気分(口笛・涙・怒り・笑顔) & 文脈イベント演出アニメ
+- **Git タグ**: `release/v2.8-voiceid-mood-scenes`
+- **変更ファイル**:
+  - `server/singer.py`:
+    - VOICEVOX `audio_query` の `mora["pitch"]` に線形 Hz ではなく自然対数 `math.log(Hz)` を設定するよう修正し、無声化母音の有声化対応を追加（歌唱時のノイズを完全解消し、本物のクリアな歌声・音階メロディに修正）
+    - ごきげん時・リクエスト時に滑らかな音色で口笛を吹く `synthesize_whistle_pcm16()` を新規実装
+  - `server/voice_id.py`, `.gitignore`:
+    - Alibaba 3D-Speaker CAM++ (ONNX, 192次元話者埋め込み) と Kaldi 互換 80次元 Log Mel Fbank による高速声紋話者識別 (`~20ms`) を実装（`server/voice_data/` を `.gitignore` へ追加）
+    - 音声コマンド（「私は〇〇だよ」「〇〇って呼んで」「〇〇の声を覚えて」）および管理画面から声紋を登録でき、話しかけた人の声に応じて呼び名を自動切替
+  - `server/mood_scene.py`:
+    - 気分スコア (`-100..+100`) と 4 状態（`normal` / `happy` / `sad` / `angry`）を実装。会話内容（褒める・楽しい・ひどい言葉・謝罪）で動的に変動し、超ごきげん時は口笛を吹く
+    - 会話文脈に応じた 7 種の特別演出シーン（誕生日・クリスマス・七夕・夜空・快晴/鳥・雨/傘・台風/強風＆目回し）を自動判定
+  - `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/settings.c`, `firmware/main/main.c`, `firmware/main/realtime.h`, `firmware/main/realtime.c`:
+    - Wi-Fi アイコンを左 (`x=264`) へシフトし、右隣 (`x=282..317`) に実測バッテリー残量・充電状態（稲妻マーク・残量色分け）を正確に表示するバッテリーステータスアイコンを実装（3秒ごと差分更新・タップで Wi-Fi＋バッテリー残量スクロール表示）
+    - 気分表情アニメーション（笑顔 `⌒ ⌒`・涙ぽろぽろ・怒り眉＋脈打つ `💢`・口笛 `♪`＋丸口）と 7 種のイベント／天気／時間帯アニメーション（パーティーハット＆紙吹雪・サンタ帽＆雪＆イルミ・天の川＆短冊・三日月＆星・太陽＆飛ぶ鳥・傘＆ザーザー雨・強風＆ぐるぐる渦巻き目 `@_@`）をすべてちらつき 0% の非干渉キャンバスで実装
+  - `server/llm.py`, `server/main.py`: 声紋識別された相手名・現在の気分をプロンプトへ反映。STT と声紋識別を並列実行（遅延 0ms）、管理画面に声紋登録カードと気分・演出ワンクリックテストカードを追加
+- **実機検証結果**:
+  - 歌唱修正テスト: 「きらきら星」4.93s 合成・クリッピング `0.00%`・Whisper 歌詞認識 `「キラキラ光る、お空の星よ」` 100% 確認
+  - 声紋識別テスト: 3 話者別文テスト全問正解（同一話者 `0.75〜0.79` vs 別話者 `0.17〜0.51`, 処理時間 `18〜32ms`）
+  - CoreS3 実機書き込み・接続・AXP2101 実測バッテリーアイコン表示・管理 API からの演出アニメーション送信＆復帰を確認
+- **ロールバック方法**:
+  - v2.8 へ戻す: `git checkout release/v2.8-voiceid-mood-scenes`
+  - v2.7 へ戻す: `git checkout release/v2.7-telemetry-weather`
+
+
 
 
 

@@ -199,13 +199,39 @@ static void nvs_save_remote_url(const char *url)
     }
 }
 
-static void push_event(rt_event_type_t type, const char *text, bool happy)
+static int parse_mood_str(const char *s)
+{
+    if (!s) return 0;
+    if (strcmp(s, "happy") == 0)   return 1;
+    if (strcmp(s, "sad") == 0)     return 2;
+    if (strcmp(s, "angry") == 0)   return 3;
+    if (strcmp(s, "whistle") == 0) return 4;
+    return 0;
+}
+
+static int parse_scene_str(const char *s)
+{
+    if (!s) return 0;
+    if (strcmp(s, "birthday") == 0)  return 1;
+    if (strcmp(s, "christmas") == 0) return 2;
+    if (strcmp(s, "tanabata") == 0)  return 3;
+    if (strcmp(s, "night") == 0)     return 4;
+    if (strcmp(s, "sunny") == 0)     return 5;
+    if (strcmp(s, "rain") == 0)      return 6;
+    if (strcmp(s, "typhoon") == 0)   return 7;
+    return 0;
+}
+
+static void push_event_ex(rt_event_type_t type, const char *text, bool happy, int mood, int scene, int duration_ms)
 {
     if (!s_ev_queue) return;
     rt_event_t ev;
     memset(&ev, 0, sizeof(ev));
     ev.type = type;
     ev.happy = happy;
+    ev.mood = mood;
+    ev.scene = scene;
+    ev.duration_ms = duration_ms;
     if (text) {
         strncpy(ev.text, text, sizeof(ev.text) - 1);
     }
@@ -214,6 +240,11 @@ static void push_event(rt_event_type_t type, const char *text, bool happy)
         xQueueReceive(s_ev_queue, &dummy, 0);
         xQueueSend(s_ev_queue, &ev, 0);
     }
+}
+
+static void push_event(rt_event_type_t type, const char *text, bool happy)
+{
+    push_event_ex(type, text, happy, -1, -1, 0);
 }
 
 static bool ws_send_text_safe(const char *json_str)
@@ -287,12 +318,16 @@ static void handle_server_json(const char *json_str)
     } else if (strcmp(t, "speech_start") == 0) {
         cJSON *tx = cJSON_GetObjectItem(root, "text");
         cJSON *em = cJSON_GetObjectItem(root, "emotion");
+        cJSON *md = cJSON_GetObjectItem(root, "mood");
+        cJSON *sc = cJSON_GetObjectItem(root, "scene");
         cJSON *sr = cJSON_GetObjectItem(root, "sample_rate");
         const char *tx_s = (tx && cJSON_IsString(tx)) ? tx->valuestring : "";
         bool happy = (em && cJSON_IsString(em) && strcmp(em->valuestring, "happy") == 0);
+        int mood_v = (md && cJSON_IsString(md)) ? parse_mood_str(md->valuestring) : (happy ? 1 : -1);
+        int scene_v = (sc && cJSON_IsString(sc)) ? parse_scene_str(sc->valuestring) : -1;
         int rate = (sr && cJSON_IsNumber(sr) && sr->valueint > 0) ? sr->valueint : 24000;
         s_stream_sample_rate = rate;
-        ESP_LOGI(TAG, "speech_start: %s (happy=%d sr=%d)", tx_s, happy, rate);
+        ESP_LOGI(TAG, "speech_start: %s (happy=%d mood=%d scene=%d sr=%d)", tx_s, happy, mood_v, scene_v, rate);
 
         s_stream_abort = false;
         s_stream_eos = false;
@@ -300,7 +335,16 @@ static void handle_server_json(const char *json_str)
         s_rx_audio_bytes = 0;
         ring_clear(&s_spk_ring);
         s_stream_active = true;
-        push_event(RT_EVENT_SPEECH_START, tx_s, happy);
+        push_event_ex(RT_EVENT_SPEECH_START, tx_s, happy, mood_v, scene_v, 13000);
+    } else if (strcmp(t, "expression") == 0) {
+        cJSON *md = cJSON_GetObjectItem(root, "mood");
+        cJSON *sc = cJSON_GetObjectItem(root, "scene");
+        cJSON *du = cJSON_GetObjectItem(root, "duration_ms");
+        int mood_v = (md && cJSON_IsString(md)) ? parse_mood_str(md->valuestring) : -1;
+        int scene_v = (sc && cJSON_IsString(sc)) ? parse_scene_str(sc->valuestring) : -1;
+        int dur = (du && cJSON_IsNumber(du) && du->valueint > 0) ? du->valueint : 13000;
+        ESP_LOGI(TAG, "expression: mood=%d scene=%d dur=%d", mood_v, scene_v, dur);
+        push_event_ex(RT_EVENT_EXPRESSION, "", false, mood_v, scene_v, dur);
     } else if (strcmp(t, "speech_text") == 0) {
         cJSON *tx = cJSON_GetObjectItem(root, "text");
         if (tx && cJSON_IsString(tx)) {

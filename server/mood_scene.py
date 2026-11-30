@@ -1,0 +1,252 @@
+"""
+mood_scene.py — ミーボの「気分 (Mood)」と「会話文脈に応じたイベント・天気・時間帯演出 (Scene)」エンジン
+
+気分 (mood):
+  - normal  : ふつう（かわいいまばたき）
+  - happy   : ごきげん・笑顔（score >= 30、超ごきげん時は口笛を吹く！）
+  - sad     : 悲しい・泣いちゃう（涙アニメーション）
+  - angry   : 怒り・プンプン（怒り眉＋💢アニメーション）
+
+イベント・天気・時間帯シーン (scene — 会話の文脈に応じて発生):
+  - birthday  : 誕生日（紙吹雪＋パーティーハット）
+  - christmas : クリスマス（雪＋サンタ帽＋イルミネーション）
+  - tanabata  : 七夕（星空＋天の川＋カラフル短冊）
+  - night     : 夜・夜空（三日月＋きらめく星）
+  - sunny     : 快晴（太陽＋空を飛ぶかわいい鳥）
+  - rain      : 雨（ザーザー降る雨＋かわいい傘）
+  - typhoon   : 台風・強風（ビュービュー斜め風＋目が回る渦巻き目）
+"""
+
+import logging
+import threading
+import time
+from datetime import datetime
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+log = logging.getLogger("miibo.mood")
+
+JST = ZoneInfo("Asia/Tokyo")
+
+# ── 気分変動キーワード ──
+
+_ANGRY_WORDS = (
+    "バカ", "ばか", "馬鹿", "アホ", "あほ", "うるさい", "黙れ", "だまれ",
+    "うざい", "ウザい", "ポンコツ", "ぽんこつ", "使えない", "つかえない",
+    "むかつく", "ムカつく", "あっち行け", "あっちいけ", "消えろ", "きえろ",
+    "最低", "最悪", "クズ", "ゴミ", "ごみ", "おこ", "怒", "むー",
+)
+
+_SAD_WORDS = (
+    "嫌い", "きらい", "大嫌い", "だいきらい", "ひどい", "酷い", "悲しい", "かなしい",
+    "さみしい", "寂しい", "つらい", "辛い", "泣く", "なく", "泣いちゃ", "いじわる",
+    "意地悪", "もう遊ばない", "ばいばい", "さよなら", "ダメ", "だめ", "嫌だ", "いやだ",
+    "しんどい", "疲れ", "つかれ", "落ち込", "ショック",
+)
+
+_APOLOGY_WORDS = (
+    "ごめん", "ごめんなさい", "悪かった", "わるかった", "許して", "ゆるして",
+    "仲直り", "なかなおり", "よしよし", "なでなで", "嘘だよ", "うそだよ", "冗談", "大丈夫",
+)
+
+_HAPPY_WORDS = (
+    "かわいい", "可愛い", "カワイイ", "すごい", "凄い", "えらい", "偉い", "天才",
+    "大好き", "だいすき", "好き", "すき", "ありがとう", "ありがと", "楽しい", "たのしい",
+    "うれしい", "嬉しい", "最高", "さいこう", "面白い", "おもしろい", "やった", "わーい",
+    "おめでとう", "いいね", "いい子", "素敵", "すてき", "ハッピー", "幸せ", "しあわせ",
+    "かっこいい", "頭いい", "おりこう", "褒めて", "ほめて", "歌って", "うたって",
+    "笑顔", "えがお", "にっこり", "ニコニコ", "ごきげん", "口笛", "くちぶえ",
+    "誕生日", "たんじょうび", "バースデー", "クリスマス", "メリークリスマス",
+)
+
+# ── 会話文脈イベント・シーン判定キーワード ──
+
+_SCENE_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("birthday", ("誕生日", "たんじょうび", "バースデー", "ハッピーバースデー", "歳になった", "才になった")),
+    ("christmas", ("クリスマス", "サンタ", "トナカイ", "メリークリスマス", "クリスマスツリー", "イブ")),
+    ("tanabata", ("七夕", "たなばた", "織姫", "おりひめ", "彦星", "ひこぼし", "天の川", "あまのがわ", "短冊", "たんざく")),
+    ("typhoon", ("台風", "たいふう", "暴風", "嵐", "あらし", "ビュービュー", "強風", "目が回る", "めがまわる", "目がまわ")),
+    ("rain", ("雨", "あめ", "ザーザー", "ざーざー", "傘", "かさ", "どしゃ降り", "梅雨", "にわか雨", "霧雨")),
+    ("sunny", ("快晴", "かいせい", "いい天気", "晴天", "青空", "あおぞら", "晴れ", "はれ", "ぽかぽか", "ピクニック", "鳥が飛")),
+    ("night", ("夜空", "よぞら", "おやすみ", "星空", "ほしぞら", "三日月", "満月", "お月様", "こんばんは", "夜だね", "ねむい", "眠い", "星がきれい")),
+]
+
+_WEATHER_TALK_WORDS = ("天気", "てんき", "気温", "外", "空", "そら")
+
+
+class MoodSceneManager:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.score: int = 15          # -100 .. +100
+        self.mood: str = "normal"     # normal | happy | sad | angry
+        self.last_update_ts: float = time.time()
+        self.last_whistle_ts: float = 0.0
+        self.active_scene: str = "none"
+        self.scene_until_ts: float = 0.0
+        self.reason: str = "ふつう"
+
+    def _apply_decay_locked(self):
+        """時間経過で極端な気分を少しずつ通常 (+10) へ自然回復させる。"""
+        now = time.time()
+        elapsed = now - self.last_update_ts
+        if elapsed < 45.0:
+            return
+        steps = int(elapsed // 45.0)
+        if steps <= 0:
+            return
+        target = 10
+        for _ in range(min(steps, 10)):
+            if self.score > target:
+                self.score = max(target, self.score - 6)
+            elif self.score < target:
+                self.score = min(target, self.score + 8)
+        self.last_update_ts = now
+        if -18 < self.score < 28:
+            self.mood = "normal"
+            self.reason = "落ち着いてきた"
+        elif self.score >= 28:
+            self.mood = "happy"
+
+    def analyze_user_turn(self, user_text: str, current_weather: Optional[dict] = None) -> dict:
+        """
+        ユーザー発話の内容から気分を更新し、会話文脈に応じたイベント演出シーンを判定する。
+        戻り値: {"mood", "score", "scene", "should_whistle", "reason"}
+        """
+        text = (user_text or "").strip()
+        now = time.time()
+        should_whistle = False
+
+        with self._lock:
+            self._apply_decay_locked()
+
+            has_apology = any(w in text for w in _APOLOGY_WORDS)
+            has_angry = any(w in text for w in _ANGRY_WORDS)
+            has_sad = any(w in text for w in _SAD_WORDS)
+            has_happy = any(w in text for w in _HAPPY_WORDS)
+
+            if has_apology and self.score < 10:
+                self.score = 20
+                self.mood = "normal"
+                self.reason = "仲直りした"
+            elif has_angry:
+                self.score = max(-100, self.score - 45)
+                self.mood = "angry"
+                self.reason = "ひどいことを言われてプンプン"
+            elif has_sad:
+                self.score = max(-100, self.score - 40)
+                self.mood = "sad"
+                self.reason = "悲しくて泣きそう"
+            elif has_happy:
+                self.score = min(100, self.score + 30)
+                self.mood = "happy"
+                self.reason = "楽しくてごきげん"
+            else:
+                # 通常の会話でも少しずつごきげん寄りへ回復
+                if self.score < 10:
+                    self.score = min(10, self.score + 8)
+                    if self.score > -18:
+                        self.mood = "normal"
+                        self.reason = "ふつう"
+                else:
+                    self.score = min(45, self.score + 3)
+
+            # 超ごきげん (score >= 60) ならたまに口笛を吹く (クールダウン 55 秒)
+            if self.mood == "happy" and self.score >= 60 and (now - self.last_whistle_ts) >= 55.0:
+                should_whistle = True
+                self.last_whistle_ts = now
+
+            self.last_update_ts = now
+            cur_mood = self.mood
+            cur_score = self.score
+            cur_reason = self.reason
+
+        scene = self.detect_scene(text, current_weather=current_weather)
+        if scene != "none":
+            with self._lock:
+                self.active_scene = scene
+                self.scene_until_ts = now + 13.0
+
+        log.info(f"Mood/Scene: mood={cur_mood} (score={cur_score}, {cur_reason}) scene={scene} whistle={should_whistle}")
+        return {
+            "mood": cur_mood,
+            "score": cur_score,
+            "scene": scene,
+            "should_whistle": should_whistle,
+            "reason": cur_reason,
+        }
+
+    def detect_scene(self, text: str, current_weather: Optional[dict] = None) -> str:
+        """会話の文脈から特別イベント・天気・時間帯のアニメーション演出を決定する。"""
+        t = (text or "").strip()
+        if not t:
+            return "none"
+
+        # 1. 会話文脈の明示キーワード (優先度順: 誕生日/クリスマス/七夕/台風/雨/快晴/夜)
+        for scene_name, kws in _SCENE_RULES:
+            if any(k in t for k in kws):
+                return scene_name
+
+        # 2. 天気や空の話題をしている場合、現在地の実際の天気・時間帯に連動！
+        if any(k in t for k in _WEATHER_TALK_WORDS):
+            if current_weather:
+                cw = str(current_weather.get("current_weather") or "")
+                if "雷" in cw or "暴風" in cw:
+                    return "typhoon"
+                if "雨" in cw or "みぞれ" in cw:
+                    return "rain"
+                if "快晴" in cw or "晴" in cw:
+                    hour = datetime.now(JST).hour
+                    if hour >= 19 or hour < 5:
+                        return "night"
+                    return "sunny"
+
+        # 3. 時間帯の話題（「今何時」など）で夜遅い・深夜の文脈
+        if any(k in t for k in ("何時", "なんじ", "時間", "時刻")):
+            hour = datetime.now(JST).hour
+            if hour >= 20 or hour < 4:
+                return "night"
+
+        return "none"
+
+    def set_manual(self, mood: Optional[str] = None, scene: Optional[str] = None):
+        """管理画面等からのテスト用オーバーライド。"""
+        now = time.time()
+        with self._lock:
+            if mood in ("normal", "happy", "sad", "angry"):
+                self.mood = mood
+                self.score = {"happy": 75, "normal": 15, "sad": -50, "angry": -55}[mood]
+                self.reason = f"手動テスト ({mood})"
+                self.last_update_ts = now
+            if scene in ("none", "birthday", "christmas", "tanabata", "night", "sunny", "rain", "typhoon"):
+                self.active_scene = scene
+                self.scene_until_ts = now + (13.0 if scene != "none" else 0.0)
+
+    def build_mood_prompt(self) -> str:
+        with self._lock:
+            self._apply_decay_locked()
+            m = self.mood
+            sc = self.score
+
+        if m == "happy":
+            extra = "とてもごきげんで鼻歌や口笛を吹きたくなるほどルンルン！" if sc >= 60 else "明るくてニコニコごきげん！"
+            return f"- 今のミーボの気分: ごきげん（スコア {sc} / {extra} 嬉しそうに可愛く返事する）"
+        if m == "sad":
+            return f"- 今のミーボの気分: 悲しい・泣きそう（スコア {sc} / しょんぼりして「うぅ…」「ひどいよぉ…」など少し泣きそうな可愛い口調で返事する）"
+        if m == "angry":
+            return f"- 今のミーボの気分: プンプン怒っている（スコア {sc} / 「むー！」「もう知らないんだから！」など可愛くプンプン怒った口調で返事する）"
+        return f"- 今のミーボの気分: ふつう（スコア {sc} / いつも通り仲良く元気におしゃべりする）"
+
+    def get_status(self) -> dict:
+        now = time.time()
+        with self._lock:
+            self._apply_decay_locked()
+            scene = self.active_scene if now < self.scene_until_ts else "none"
+            return {
+                "mood": self.mood,
+                "score": self.score,
+                "reason": self.reason,
+                "scene": scene,
+            }
+
+
+mood_scene = MoodSceneManager()

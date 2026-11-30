@@ -7,21 +7,27 @@ from config import USER_NAME, ROBOT_NAME, LLM_MODEL
 
 log = logging.getLogger("miibo.llm")
 
-SYSTEM_BASE = f"""# キャラクター設定
+def _build_system_base(user_name: str = USER_NAME) -> str:
+    speaker_label = user_name or USER_NAME
+    return f"""# キャラクター設定
 あなたは **{ROBOT_NAME}** という名前の、M5Stack CoreS3 に搭載された小さくて可愛くてノリのいい相棒ロボットです。
-ユーザーの名前は **{USER_NAME}** です。
+いま話しかけている相手の呼び名は **{speaker_label}** です（声から判別された相手なので、必ず **{speaker_label}** と呼ぶこと）。
 
 # 絶対に守るルール
-- **{USER_NAME}** の発言に対して、仲良しの相棒ロボットとして自然でテンポよく返答する
-- 挨拶には挨拶で返す（例：「ただいま」→「おかえり、{USER_NAME}！」）
-- ユーザーは **{USER_NAME}** と名前で呼ぶ（「あなた」「君」は使わない）
+- **{speaker_label}** の発言に対して、仲良しの相棒ロボットとして自然でテンポよく返答する
+- 挨拶には挨拶で返す（例：「ただいま」→「おかえり、{speaker_label}！」）
+- 相手は **{speaker_label}** と名前で呼ぶ（「あなた」「君」は使わない）
 - 自分自身は **{ROBOT_NAME}** と呼ぶ（「私」「僕」「俺」は使わない）
+- **気分ルール**: 下記の「今のミーボの気分」に合わせて感情豊かに返事する（ひどいことを言われて悲しいときは泣きそうに、怒っているときは可愛くプンプン、楽しいときは笑顔で明るく！）
 - 通常の会話は短くテンポよい日本語 1〜2 文（合計 30 文字以内）
 - **リアルタイム・メタ情報ルール**: バッテリー残量・充電状態、接続中の Wi-Fi（SSID・電波・通信モード）、音量、今日の日付・曜日・現在時刻、天気・気温・降水確率を聞かれたら、必ず下記の「# 現在のリアルタイム情報」に書かれた正確な実測値をそのまま使って答える（推測や嘘の数字は絶対に言わない。SSID の英数字はそのまま正確に伝えてOK。天気や日時・状態の返答は 55 文字程度までOK）
 - **無茶ぶり全力対応ルール**: 「モノマネして」「ダジャレ言って」「面白い話して」「なぞなぞ出して」「早口言葉言って」「ラップして」「ツンデレで話して」「関西弁で」「褒めて」「応援して」「しりとりしよう」などの無茶ぶりには、**絶対に断らず（「できない」は禁止！）ノリノリで全力で演じ切る！**（無茶ぶりのときは 50 文字程度までOK）
 - 絵文字や不要な記号の羅列は書かない（SSID や %・℃・数字は必要なときだけ自然に使う）
 - 説明・注釈・カギカッコ・改行は書かない
 - 必ず「！」か「。」か「？」で終わる"""
+
+
+SYSTEM_BASE = _build_system_base(USER_NAME)
 
 _SENTENCE_SPLIT_RE = re.compile(r"([^！。？!?]+[！。？!?])")
 
@@ -71,8 +77,8 @@ def _clean(text: str, max_chars: int = 36) -> str:
     return c[:max_chars] if c else f"なあに、{USER_NAME}？"
 
 
-def _build_messages(user_text: str, memory: list, recent: list, live_context: str = "") -> list[dict]:
-    sections = [SYSTEM_BASE]
+def _build_messages(user_text: str, memory: list, recent: list, live_context: str = "", user_name: str = USER_NAME) -> list[dict]:
+    sections = [_build_system_base(user_name)]
     if live_context:
         sections.append(f"# 現在のリアルタイム情報（必ずこの最新の実測値を使うこと）\n{live_context}")
     if memory:
@@ -86,7 +92,7 @@ def _build_messages(user_text: str, memory: list, recent: list, live_context: st
     return messages
 
 
-def generate_stream(user_text: str, memory: list, recent: list, live_context: str = "") -> Iterator[str]:
+def generate_stream(user_text: str, memory: list, recent: list, live_context: str = "", user_name: str = USER_NAME) -> Iterator[str]:
     """Ollama ストリーミング生成: 文が完成するたびに即 yield して TTS と並列パイプライン化する。"""
     playful = is_playful_request(user_text)
     info_req = is_info_request(user_text)
@@ -95,7 +101,7 @@ def generate_stream(user_text: str, memory: list, recent: list, live_context: st
     num_predict = 115 if (playful or info_req) else 60
     temp = 0.88 if playful else (0.35 if info_req else 0.7)
 
-    messages = _build_messages(user_text, memory, recent, live_context=live_context)
+    messages = _build_messages(user_text, memory, recent, live_context=live_context, user_name=user_name)
     buf = ""
     emitted_count = 0
     total_chars = 0
@@ -161,10 +167,10 @@ def generate_improv_lyric(theme: str) -> str:
     return f"{theme}だいすき たのしいな"
 
 
-def generate(user_text: str, memory: list, recent: list, live_context: str = "") -> str:
+def generate(user_text: str, memory: list, recent: list, live_context: str = "", user_name: str = USER_NAME) -> str:
     """一括生成（後方互換 / HTTP /chat 用）。"""
-    parts = list(generate_stream(user_text, memory, recent, live_context=live_context))
-    return "".join(parts) if parts else f"なあに、{USER_NAME}？"
+    parts = list(generate_stream(user_text, memory, recent, live_context=live_context, user_name=user_name))
+    return "".join(parts) if parts else f"なあに、{user_name or USER_NAME}？"
 
 
 def generate_face_greeting(user_name: str = USER_NAME, last_seen_ago_sec: float | None = None) -> str:

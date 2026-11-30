@@ -2,6 +2,7 @@
 #include "settings.h"
 #include "meebo_config.h"
 #include "display.h"
+#include "board.h"
 #include "audio.h"
 #include "wifi.h"
 #include "realtime.h"
@@ -187,6 +188,10 @@ void settings_close(spi_device_handle_t spi)
     nvs_save();
     display_draw_face_full(spi, 100);
     display_draw_wifi_icon(spi, wifi_is_connected() ? 2 : 0, 0);
+    board_battery_t bat;
+    if (board_read_battery(&bat)) {
+        display_draw_battery_icon(spi, bat.pct, bat.charging, bat.vbus_present, bat.battery_present);
+    }
     ESP_LOGI(TAG, "closed: volume=%d handsfree=%d saved", s_volume, s_handsfree);
 }
 
