@@ -70,7 +70,7 @@ def generate_stream(user_text: str, memory: list, recent: list) -> Iterator[str]
         model=LLM_MODEL,
         messages=messages,
         stream=True,
-        options={"num_predict": 60, "temperature": 0.7},
+        options={"num_ctx": 2048, "num_predict": 60, "temperature": 0.7},
         keep_alive=-1,
     )
 
@@ -135,7 +135,7 @@ def generate_face_greeting(user_name: str = USER_NAME, last_seen_ago_sec: float 
                 {"role": "system", "content": SYSTEM_BASE},
                 {"role": "user", "content": prompt},
             ],
-            options={"num_predict": 35, "temperature": 0.85},
+            options={"num_ctx": 2048, "num_predict": 35, "temperature": 0.85},
             keep_alive=-1,
         )
         raw = resp["message"]["content"].strip()

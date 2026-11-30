@@ -7,17 +7,17 @@ ROBOT_NAME = os.environ.get("MEEBO_ROBOT_NAME", "ミーボ")     # ロボット�
 # STT (faster-whisper CUDA float16)
 STT_MODEL = os.environ.get("MEEBO_STT_MODEL", "small")
 
-# LLM (Ollama) — 速度重視なら qwen2.5:3b (~250ms), 表現力重視なら qwen2.5:14b (~1000ms)
-LLM_MODEL = os.environ.get("MEEBO_LLM_MODEL", "qwen2.5:3b")
+# LLM (Ollama) — 完全無料ローカル高精度モデル gemma3:12b
+LLM_MODEL = os.environ.get("MEEBO_LLM_MODEL", "gemma3:12b")
 
-# TTS (VOICEVOX) — GPU版 (50022, ~190ms) を優先し、無ければ CPU版 (50021) へフォールバック
+# TTS (VOICEVOX) — GPU版 (50022) を優先し、無ければ CPU版 (50021) へフォールバック
 VOICEVOX_URLS = [
     os.environ.get("MEEBO_VOICEVOX_GPU_URL", "http://127.0.0.1:50022"),
     os.environ.get("MEEBO_VOICEVOX_URL", "http://127.0.0.1:50021"),
 ]
 SPEAKER_ID = int(os.environ.get("MEEBO_SPEAKER_ID", "3"))  # 3 = ずんだもん（ノーマル）
-SPEECH_SPEED = float(os.environ.get("MEEBO_SPEECH_SPEED", "1.0"))
-TTS_SAMPLE_RATE = 16000
+SPEECH_SPEED = float(os.environ.get("MEEBO_SPEECH_SPEED", "0.90"))
+TTS_SAMPLE_RATE = 24000  # VOICEVOX ネイティブ 24kHz 高音質出力 (CoreS3 で 2x 補間 -> 48kHz)
 
 # 顔認識設定 (OpenCV YuNet + SFace)
 FACE_SIMILARITY_THRESHOLD = float(os.environ.get("MEEBO_FACE_THRESHOLD", "0.38"))

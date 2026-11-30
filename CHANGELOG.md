@@ -81,5 +81,28 @@ git checkout <タグ名>
   - 本リリースへ戻す: `git checkout release/v2.0-realtime-face`
   - 実装前の安定版へ戻す: `git reset --hard backup/pre-realtime-v2`
 
+### [Release v2.1] 2026-11-30 23:30 — 音質・速度修正(24kHz高音質) / 口元ゴミ除去 / 音量バー非表示 / 新考え中アニメ / Gemma3 12B化
+- **Git タグ**: `release/v2.1-audio-thinking-gemma3`
+- **変更ファイル**:
+  - `firmware/main/audio.c`: I2S DMA を `dma_desc_num=6, dma_frame_num=512` へ変更し、`audio_spk_play()` に全バイト書き込み保証ループを追加（倍速・ガビガビの原因だった部分書き込みを解消）
+  - `firmware/main/realtime.c`: WebSocket 継続フレーム (`op_code=0x00`)・奇数バイト境界キャリー対応、24kHz ネイティブ入力（2×線形補間→48kHz）と 170ms ジッター吸収プリバッファ・384KB PSRAM リングバッファを実装
+  - `firmware/main/camera.c`: `fb_count=1` + `CAMERA_GRAB_WHEN_EMPTY` へ変更し、音声再生中のカメラ DMA / PSRAM 帯域干渉（`FB-SIZE` / `FB-OVF`）を完全排除
+  - `firmware/main/display.h`, `firmware/main/display.c`:
+    - `display_draw_balloon(NULL)` のクリア開始位置を口の上端 (`MOUTH_Y - 18`) まで拡張し、`display_draw_mouth()` で口パク内部状態もリセット（喋り終わり後の口元ゴミ残りを完全解消）
+    - 新規「考え中」アニメーション `display_draw_thinking()` / `display_clear_thinking()` を実装（斜め上を見る視線移動 + 「うーん」の小さな丸口 + 右上の思考バブル ○○○）
+  - `firmware/main/main.c`, `firmware/main/settings.c`: テスト用音量バー (`display_draw_db_gauge`) を非表示化、新しい考え中アニメーションを接続
+  - `server/config.py`, `server/llm.py`, `server/main.py`:
+    - LLM を完全無料ローカル高精度モデル **`gemma3:12b`** (`num_ctx=2048`) へアップグレード
+    - TTS を VOICEVOX ネイティブ **24kHz** (`SPEECH_SPEED=0.90`)・1024B チャンク配信へ変更
+  - `README.md`: v2.1 の構成 (`gemma3:12b`, 24kHz TTS, 新考え中アニメ) に更新
+- **実機検証結果**:
+  - 24kHz 音声 (`230400B = 4.80s`) が実時間 ~5.0s で 1.00 倍速・途切れなし・カメラ DMA 干渉ゼロで再生されることを確認
+  - カメラ JPEG 配信 (`HTTP 200`)・`gemma3:12b` VRAM 収容 (`10.0GB / 12.0GB`) を確認
+- **ロールバック方法**:
+  - v2.1 へ戻す: `git checkout release/v2.1-audio-thinking-gemma3`
+  - v2.0 へ戻す: `git checkout release/v2.0-realtime-face`
+  - v2 実装前へ戻す: `git reset --hard backup/pre-realtime-v2`
+
+
 
 

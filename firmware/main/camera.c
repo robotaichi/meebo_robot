@@ -92,14 +92,14 @@ esp_err_t camera_module_init(void)
         .ledc_timer     = LEDC_TIMER_0,
         .ledc_channel   = LEDC_CHANNEL_0,
 
-        // PSRAM あり: QQVGA(160x120) RGB565 → カラー顔認識に最適かつ高速
-        // PSRAM なし: 96x96 GRAYSCALE → 内部 SRAM 9KB のみで安全動作
+        // PSRAM あり: QVGA(320x240) RGB565 + fb_count=1 + GRAB_WHEN_EMPTY
+        //   (再生中にカメラDMAが連続動作してI2S/PSRAM帯域へ干渉するのを完全に防ぐ)
         .pixel_format   = has_psram ? PIXFORMAT_RGB565 : PIXFORMAT_GRAYSCALE,
         .frame_size     = has_psram ? FRAMESIZE_QVGA   : FRAMESIZE_96X96,
         .jpeg_quality   = 12,
-        .fb_count       = has_psram ? 2 : 1,
+        .fb_count       = 1,
         .fb_location    = has_psram ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM,
-        .grab_mode      = CAMERA_GRAB_LATEST,
+        .grab_mode      = CAMERA_GRAB_WHEN_EMPTY,
     };
 
     esp_err_t err = esp_camera_init(&config);
@@ -152,6 +152,12 @@ esp_err_t camera_capture_jpeg(uint8_t **out_buf, size_t *out_len, uint8_t qualit
     if (!s_cam_ready || !out_buf || !out_len) return ESP_ERR_INVALID_STATE;
     *out_buf = NULL;
     *out_len = 0;
+
+    // GRAB_WHEN_EMPTY 時は古い 1 フレームを捨てて最新のフレームを取得する
+    camera_fb_t *stale = esp_camera_fb_get();
+    if (stale) {
+        esp_camera_fb_return(stale);
+    }
 
     camera_fb_t *fb = esp_camera_fb_get();
     if (!fb) {

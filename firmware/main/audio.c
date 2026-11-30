@@ -101,8 +101,8 @@ esp_err_t audio_init(void)
     //   増やしても焼け石に水だったため元に戻した (音切れ対策は gemini.c 側で
     //   応答を事前に全部ダウンロードしてから再生する方式で対応する)
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-    chan_cfg.dma_desc_num = 2;
-    chan_cfg.dma_frame_num = 1024;
+    chan_cfg.dma_desc_num = 6;
+    chan_cfg.dma_frame_num = 512;
     chan_cfg.auto_clear = true;
 
     esp_err_t err = i2s_new_channel(&chan_cfg, &tx_handle, &rx_handle);
@@ -430,8 +430,23 @@ void audio_spk_play(const int16_t *samples, size_t count)
     }
 
     size_t bytes_to_write = chunk * 2 * sizeof(int16_t);
-    size_t bytes_written = 0;
-    i2s_channel_write(tx_handle, stereo_vol_buf, bytes_to_write, &bytes_written, pdMS_TO_TICKS(100));
+    size_t offset = 0;
+    const uint8_t *p = (const uint8_t *)stereo_vol_buf;
+    int retries = 0;
+    while (offset < bytes_to_write && retries < 20) {
+        size_t bytes_written = 0;
+        esp_err_t err = i2s_channel_write(tx_handle, p + offset, bytes_to_write - offset, &bytes_written, pdMS_TO_TICKS(200));
+        if (bytes_written > 0) {
+            offset += bytes_written;
+        }
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "i2s_channel_write err=%s written=%u/%u", esp_err_to_name(err), (unsigned)bytes_written, (unsigned)(bytes_to_write - offset));
+            retries++;
+        } else if (bytes_written == 0) {
+            retries++;
+            vTaskDelay(1);
+        }
+    }
 }
 
 void audio_spk_clear(void)

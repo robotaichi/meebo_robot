@@ -29,8 +29,8 @@ PKT_CAMERA_FRAME = 0x02  # CoreS3 -> Server: JPEG (定期顔認識)
 PKT_CAMERA_REG = 0x03    # CoreS3 -> Server: JPEG (顔登録)
 PKT_AUDIO_DOWN = 0x10    # Server -> CoreS3: 16kHz 16bit PCM (TTS ストリーム)
 
-# PCM ストリーミング送信チャンクサイズ (2048B = 64ms @ 16kHz)
-PCM_STREAM_CHUNK = 2048
+# PCM ストリーミング送信チャンクサイズ (1024B = 32ms @ 16kHz, 1 TCP パケットに必ず収まるサイズ)
+PCM_STREAM_CHUNK = 1024
 
 
 def _make_silent_pcm(duration_sec: float = 0.5, rate: int = 16000) -> bytes:
@@ -66,17 +66,18 @@ class MeeboHub:
                 await self.ws.send_text(json.dumps(data, ensure_ascii=False))
 
     async def send_pcm_stream(self, pcm: bytes):
-        """16kHz PCM を小チャンクに分割して WebSocket でストリーミング配信する。"""
+        """PCM を小チャンクに分割して WebSocket でストリーミング配信する。"""
         if not self.ws or not pcm:
             return
+        bps = config.TTS_SAMPLE_RATE * 2
+        log.info(f"Streaming {len(pcm)}B PCM ({len(pcm)/bps:.2f}s @ {config.TTS_SAMPLE_RATE}Hz) in {PCM_STREAM_CHUNK}B chunks")
         for offset in range(0, len(pcm), PCM_STREAM_CHUNK):
             chunk = pcm[offset : offset + PCM_STREAM_CHUNK]
             async with self.ws_lock:
                 if not self.ws:
                     return
                 await self.ws.send_bytes(bytes([PKT_AUDIO_DOWN]) + chunk)
-            # CoreS3 のリングバッファが溢れないよう再生速度より十分速く・かつ安定ペースで送る
-            await asyncio.sleep(0.012)
+            await asyncio.sleep(0.004)
 
     async def cancel_speaking(self):
         if self.speaking_task and not self.speaking_task.done():

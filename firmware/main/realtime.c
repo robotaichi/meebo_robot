@@ -109,11 +109,12 @@ static SemaphoreHandle_t s_ws_tx_mux = NULL;
 static volatile bool     s_ws_connected = false;
 static volatile bool     s_started = false;
 
-// 下りスピーカー再生用リング (256KB = 8秒 @ 16kHz PCM16)
+// 下りスピーカー再生用リング (384KB = 8秒 @ 24kHz PCM16)
 static byte_ring_t       s_spk_ring;
 static volatile bool     s_stream_active = false;
 static volatile bool     s_stream_eos = false;
 static volatile bool     s_stream_abort = false;
+static volatile int      s_stream_sample_rate = 24000;
 static volatile int64_t  s_last_speak_end_ms = 0;
 
 // 上りマイク送信用リング (128KB = 4秒 @ 16kHz PCM16)
@@ -130,6 +131,9 @@ static QueueHandle_t     s_ev_queue = NULL;
 // 受信フレーム断片再結合用バッファ
 static char              s_json_rx_buf[2048];
 static uint8_t           s_rx_bin_type = 0;
+static uint8_t           s_rx_odd_byte = 0;
+static bool              s_rx_has_odd = false;
+static uint32_t          s_rx_audio_bytes = 0;
 
 static void push_event(rt_event_type_t type, const char *text, bool happy)
 {
@@ -212,13 +216,18 @@ static void handle_server_json(const char *json_str)
     } else if (strcmp(t, "speech_start") == 0) {
         cJSON *tx = cJSON_GetObjectItem(root, "text");
         cJSON *em = cJSON_GetObjectItem(root, "emotion");
+        cJSON *sr = cJSON_GetObjectItem(root, "sample_rate");
         const char *tx_s = (tx && cJSON_IsString(tx)) ? tx->valuestring : "";
         bool happy = (em && cJSON_IsString(em) && strcmp(em->valuestring, "happy") == 0);
-        ESP_LOGI(TAG, "speech_start: %s (happy=%d)", tx_s, happy);
+        int rate = (sr && cJSON_IsNumber(sr) && sr->valueint > 0) ? sr->valueint : 24000;
+        s_stream_sample_rate = rate;
+        ESP_LOGI(TAG, "speech_start: %s (happy=%d sr=%d)", tx_s, happy, rate);
 
         // 再生ストリーム準備
         s_stream_abort = false;
         s_stream_eos = false;
+        s_rx_has_odd = false;
+        s_rx_audio_bytes = 0;
         ring_clear(&s_spk_ring);
         s_stream_active = true;
         push_event(RT_EVENT_SPEECH_START, tx_s, happy);
@@ -228,7 +237,8 @@ static void handle_server_json(const char *json_str)
             push_event(RT_EVENT_SPEECH_TEXT, tx->valuestring, false);
         }
     } else if (strcmp(t, "speech_end") == 0) {
-        ESP_LOGI(TAG, "speech_end received (queued=%u bytes)", (unsigned)ring_len(&s_spk_ring));
+        ESP_LOGI(TAG, "speech_end received (total_rx=%uB, queued=%uB)",
+                 (unsigned)s_rx_audio_bytes, (unsigned)ring_len(&s_spk_ring));
         s_stream_eos = true;
     } else if (strcmp(t, "error") == 0) {
         cJSON *msg = cJSON_GetObjectItem(root, "message");
@@ -267,17 +277,34 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
                         handle_server_json(s_json_rx_buf);
                     }
                 }
-            } else if (data->op_code == 0x02) {
-                // バイナリ (0x10 + PCM16)
+            } else if (data->op_code == 0x02 || data->op_code == 0x00) {
+                // バイナリ (0x10 + PCM16) — TCP 分割時の継続パケット (op_code=0x00 / payload_offset>0) も確実に結合
                 const uint8_t *p = (const uint8_t *)data->data_ptr;
                 size_t len = (size_t)data->data_len;
-                if (data->payload_offset == 0 && len >= 1) {
+                if (data->op_code == 0x02 && data->payload_offset == 0 && len >= 1) {
                     s_rx_bin_type = p[0];
                     p += 1;
                     len -= 1;
                 }
                 if (s_rx_bin_type == PKT_AUDIO_DOWN && len > 0 && !s_stream_abort) {
-                    ring_write(&s_spk_ring, p, len);
+                    // 16bit サンプル境界を絶対に崩さない (奇数バイトキャリー処理)
+                    if (s_rx_has_odd) {
+                        uint8_t pair[2] = { s_rx_odd_byte, p[0] };
+                        ring_write(&s_spk_ring, pair, 2);
+                        s_rx_audio_bytes += 2;
+                        s_rx_has_odd = false;
+                        p += 1;
+                        len -= 1;
+                    }
+                    size_t even_len = len & ~1u;
+                    if (even_len > 0) {
+                        ring_write(&s_spk_ring, p, even_len);
+                        s_rx_audio_bytes += (uint32_t)even_len;
+                    }
+                    if (len & 1u) {
+                        s_rx_odd_byte = p[even_len];
+                        s_rx_has_odd = true;
+                    }
                 }
             }
             break;
@@ -294,10 +321,12 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
 // ── スピーカー低遅延ストリーミング再生タスク (Core 1, prio 6) ──
 static void realtime_spk_task(void *pv)
 {
-    static uint8_t  in_bytes[680];     // 最大 340 サンプル (16kHz -> 3x = 1020 サンプル @ 48kHz)
+    static uint8_t  in_bytes[1024];    // 最大 512 サンプル (24kHz -> 2x = 1024 @ 48kHz)
     static int16_t  up_buf[1024];
     int16_t prev_sample = 0;
     bool spk_on = false;
+    uint32_t played_in_bytes = 0;
+    int64_t  play_t0_ms = 0;
 
     while (1) {
         if (s_stream_abort) {
@@ -322,17 +351,21 @@ static void realtime_spk_task(void *pv)
             continue;
         }
 
+        int sr = s_stream_sample_rate;
+        int upsample = (sr == 24000) ? 2 : (sr == 16000) ? 3 : 1;
+        size_t prebuf_bytes = (sr == 24000) ? 8192 : 4096; // ~170ms @ 24kHz (アンダーラン完全防止)
+
         size_t avail = ring_len(&s_spk_ring);
         if (!spk_on) {
-            // ジッター吸収のため最小 64ms (2048B) 溜まるか EOS まで待つ
-            if (avail >= 2048 || (s_stream_eos && avail >= 2)) {
+            if (avail >= prebuf_bytes || (s_stream_eos && avail >= 2)) {
                 audio_spk_enable(true);
                 spk_on = true;
                 prev_sample = 0;
+                played_in_bytes = 0;
+                play_t0_ms = esp_timer_get_time() / 1000;
                 g_speaking = true;
-                g_speaking_start_ms = esp_timer_get_time() / 1000;
+                g_speaking_start_ms = play_t0_ms;
             } else if (s_stream_eos && avail < 2) {
-                // 音声データなしで終了
                 s_stream_active = false;
                 s_stream_eos = false;
                 g_speaking = false;
@@ -345,35 +378,53 @@ static void realtime_spk_task(void *pv)
         }
 
         if (avail >= 2) {
-            size_t to_read = avail;
-            if (to_read > sizeof(in_bytes)) to_read = sizeof(in_bytes);
-            to_read &= ~1u; // 偶数バイトに揃える
+            size_t max_in_samples = 1024 / (size_t)upsample;
+            size_t max_in_bytes = max_in_samples * 2;
+            if (max_in_bytes > sizeof(in_bytes)) max_in_bytes = sizeof(in_bytes);
+            size_t to_read = avail > max_in_bytes ? max_in_bytes : avail;
+            to_read &= ~1u;
             size_t got = ring_read(&s_spk_ring, in_bytes, to_read);
+            played_in_bytes += (uint32_t)got;
             size_t n_in = got / 2;
             const int16_t *src = (const int16_t *)in_bytes;
 
-            // 16kHz -> 48kHz 3x 線形補間アップサンプリング + RMS 口パク計算
+            // 高音質線形補間アップサンプリング (24kHz->48kHz: 2x, 16kHz->48kHz: 3x) + RMS 口パク計算
             size_t out_n = 0;
             int64_t sum_sq = 0;
-            for (size_t i = 0; i < n_in; i++) {
-                int16_t cur = src[i];
-                int32_t d = (int32_t)cur - (int32_t)prev_sample;
-                up_buf[out_n++] = (int16_t)(prev_sample + d / 3);
-                up_buf[out_n++] = (int16_t)(prev_sample + (d * 2) / 3);
-                up_buf[out_n++] = cur;
-                prev_sample = cur;
-                sum_sq += (int64_t)cur * (int64_t)cur;
+            if (upsample == 2) {
+                for (size_t i = 0; i < n_in; i++) {
+                    int16_t cur = src[i];
+                    up_buf[out_n++] = (int16_t)(((int32_t)prev_sample + (int32_t)cur) >> 1);
+                    up_buf[out_n++] = cur;
+                    prev_sample = cur;
+                    sum_sq += (int64_t)cur * (int64_t)cur;
+                }
+            } else if (upsample == 3) {
+                for (size_t i = 0; i < n_in; i++) {
+                    int16_t cur = src[i];
+                    int32_t d = (int32_t)cur - (int32_t)prev_sample;
+                    up_buf[out_n++] = (int16_t)(prev_sample + d / 3);
+                    up_buf[out_n++] = (int16_t)(prev_sample + (d * 2) / 3);
+                    up_buf[out_n++] = cur;
+                    prev_sample = cur;
+                    sum_sq += (int64_t)cur * (int64_t)cur;
+                }
+            } else {
+                for (size_t i = 0; i < n_in; i++) {
+                    int16_t cur = src[i];
+                    up_buf[out_n++] = cur;
+                    sum_sq += (int64_t)cur * (int64_t)cur;
+                }
             }
             if (out_n > 0) {
                 audio_spk_play(up_buf, out_n);
                 float rms = sqrtf((float)sum_sq / (float)(n_in ? n_in : 1));
-                int open_pct = (int)(rms / 38.0f); // 通常の声で 40〜100% に映えるスケール
+                int open_pct = (int)(rms / 38.0f);
                 if (open_pct < 0) open_pct = 0;
                 if (open_pct > 100) open_pct = 100;
                 g_mouth_open_pct = open_pct;
             }
         } else if (s_stream_eos) {
-            // 再生完了
             audio_spk_clear();
             audio_spk_enable(false);
             spk_on = false;
@@ -382,9 +433,13 @@ static void realtime_spk_task(void *pv)
             s_stream_active = false;
             s_stream_eos = false;
             s_last_speak_end_ms = esp_timer_get_time() / 1000;
-            ESP_LOGI(TAG, "Streaming playback finished");
+            float bps = (float)(sr * 2);
+            ESP_LOGI(TAG, "Streaming playback finished: played=%uB (%.2fs @ %dHz) in %lldms",
+                     (unsigned)played_in_bytes,
+                     bps > 0 ? (float)played_in_bytes / bps : 0.0f,
+                     sr,
+                     (long long)(s_last_speak_end_ms - play_t0_ms));
         } else {
-            // 次のチャンク到着待ち (ごく短く待機)
             vTaskDelay(pdMS_TO_TICKS(5));
         }
     }
@@ -459,7 +514,7 @@ esp_err_t realtime_start(void)
 {
     if (s_started) return ESP_OK;
 
-    if (!ring_init(&s_spk_ring, 256 * 1024)) {
+    if (!ring_init(&s_spk_ring, 384 * 1024)) {
         ESP_LOGE(TAG, "Failed to alloc speaker ring buffer");
         return ESP_ERR_NO_MEM;
     }

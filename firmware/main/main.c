@@ -116,7 +116,6 @@ static void stop_listening_and_send(spi_device_handle_t lcd_spi, int64_t now_ms,
 
     display_draw_rec_indicator(lcd_spi, false);
     display_set_tilt(false);
-    robot_update_eyes(lcd_spi, 0);
     display_draw_mouth_open(lcd_spi, 0);
     g_lip_sync_active = false;
 
@@ -152,9 +151,8 @@ static void robot_main_task(void *pvParameters)
     spi_device_handle_t lcd_spi;
     ESP_ERROR_CHECK(board_lcd_init(&lcd_spi));
 
-    // ── かわいい顔を表示 (既存表情を完全維持) ──
+    // ── かわいい顔を表示 (既存表情を完全維持・テスト用音量バーは非表示) ──
     display_draw_face_full(lcd_spi, 100);
-    display_draw_db_gauge(lcd_spi, 0);
 
     settings_init();
 
@@ -179,7 +177,6 @@ static void robot_main_task(void *pvParameters)
     int64_t blink_start_ms = 0;
     bool blinking = false;
     bool was_touched = false;
-    int last_gauge_level = -1;
     uint8_t micbuf[MIC_READ_SIZE];
     int log_counter = 0;
     static char last_status_shown[128] = "";
@@ -308,13 +305,12 @@ static void robot_main_task(void *pvParameters)
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
         }
 
-        // ── 顔・ゲージ描画 (設定パネル表示中はスキップ) ──
+        // ── 顔描画 (設定パネル表示中はスキップ、テスト用音量バーは非表示) ──
         if (!settings_is_open()) {
 
-            // 音量ゲージ更新
-            if (abs(level - last_gauge_level) >= 2) {
-                last_gauge_level = level;
-                display_draw_db_gauge(lcd_spi, level);
+            // 考え中状態から抜けたら思考バブルと顔位置を即座にリセット
+            if (g_state != ROBOT_STATE_THINKING_GEMINI) {
+                display_clear_thinking(lcd_spi);
             }
 
             // 吹き出し表示中のリアルタイム口パク (実音声 RMS + スムージング)
@@ -331,7 +327,7 @@ static void robot_main_task(void *pvParameters)
             smooth_mouth = (smooth_mouth * 2 + target_mouth * 3) / 5;
             if (smooth_mouth < 3 && target_mouth == 0) smooth_mouth = 0;
 
-            if (happy_hold_until_ms == 0 && abs(smooth_mouth - last_mouth_open) >= 3) {
+            if (g_state == ROBOT_STATE_THINKING_VOICEVOX && happy_hold_until_ms == 0 && abs(smooth_mouth - last_mouth_open) >= 3) {
                 last_mouth_open = smooth_mouth;
                 display_draw_mouth_open(lcd_spi, smooth_mouth);
             }
@@ -350,23 +346,21 @@ static void robot_main_task(void *pvParameters)
                 err_start_ms = 0;
             }
 
-            // ── 状態別アニメーション (既存ロジック完全維持) ──
+            // ── 状態別アニメーション ──
             if (g_state == ROBOT_STATE_THINKING_GEMINI) {
                 if (strcmp(last_status_shown, g_status_msg) != 0) {
                     strncpy(last_status_shown, g_status_msg, sizeof(last_status_shown) - 1);
                     last_status_shown[sizeof(last_status_shown) - 1] = '\0';
                     display_draw_balloon(lcd_spi, g_status_msg);
                 }
-                float tilt_angle = (float)(now_ms % 3200) / 3200.0f * 2.0f * (float)M_PI;
-                display_set_tilt_f(sinf(tilt_angle));
-                robot_update_eyes(lcd_spi, 0);
+                // 本当に考えているみたいなアニメーション (斜め上視線 + うーん口 + 思考バブル ○○○)
+                display_draw_thinking(lcd_spi, now_ms);
 
                 // サーバー応答タイムアウト保護 (15秒)
                 if ((now_ms - thinking_start_ms) > 15000) {
                     ESP_LOGW(TAG, "Thinking timeout -> IDLE");
-                    display_set_tilt(false);
+                    display_clear_thinking(lcd_spi);
                     display_draw_balloon(lcd_spi, NULL);
-                    robot_update_eyes(lcd_spi, 100);
                     g_state = ROBOT_STATE_IDLE;
                 }
             }
@@ -405,6 +399,8 @@ static void robot_main_task(void *pvParameters)
                     last_speech_scroll_px = -1;
                     speech_scroll_pos = 0.0f;
                     g_lip_sync_active = false;
+                    smooth_mouth = 0;
+                    last_mouth_open = 0;
                     display_draw_balloon(lcd_spi, NULL);
                     g_speaking_start_ms = 0;
                     if (g_happy_emotion) {

@@ -81,5 +81,9 @@ void display_show_recognized_text(spi_device_handle_t spi, const char *text);
 // 画面輝度設定 (ILI9342C WRDISBV 0x51, pct: 0-100)
 void display_set_brightness(spi_device_handle_t spi, int pct);
 
+// 考え中アニメーション (斜め上を見る視線 + うーん口 + 思考バブル ○ ○ ○)
+void display_draw_thinking(spi_device_handle_t spi, int64_t now_ms);
+void display_clear_thinking(spi_device_handle_t spi);
+
 extern volatile bool g_balloon_active;
 extern bool g_lips_open;  // 口パク中フラグ (display_draw_mouth_open で管理)

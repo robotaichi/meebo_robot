@@ -26,8 +26,8 @@ M5Stack CoreS3 (ESP32-S3, 240MHz, 8MB Quad PSRAM)
     ▼  │
 server/  (NVIDIA GPU 搭載 PC)
     ├─ STT   : faster-whisper small (CUDA float16, インメモリ, ~100-260ms)
-    ├─ LLM   : Ollama qwen2.5:3b (ストリーミング文分割生成, ~250ms)
-    ├─ TTS   : VOICEVOX GPU (:50022, ~70-200ms) ※未起動時は CPU版 (:50021) 自動フォールバック
+    ├─ LLM   : Ollama gemma3:12b (完全無料ローカル高精度モデル・ストリーミング文分割生成)
+    ├─ TTS   : VOICEVOX GPU 24kHz ネイティブ高音質 (:50022, ~70-200ms) ※未起動時は CPU版 (:50021) 自動フォールバック
     ├─ 顔認識 : OpenCV YuNet (顔検出) + SFace (128次元顔識別) + 在席/不在ステートマシン
     ├─ 記憶   : SQLite (短期) + ChromaDB (長期・非同期保存)
     └─ 管理UI : http://<SERVER_IP>:8000/ (カメラ映像・顔登録・おかえりテスト・会話ログ)
@@ -64,7 +64,7 @@ source venv/bin/activate
 pip install -r requirements.txt
 
 # 必要な Ollama モデル
-ollama pull qwen2.5:3b
+ollama pull gemma3:12b
 ollama pull nomic-embed-text
 
 # サーバー起動 (GPU VOICEVOX 自動起動 + FastAPI :8000)
