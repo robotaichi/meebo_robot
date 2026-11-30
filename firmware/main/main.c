@@ -73,6 +73,7 @@ volatile bool g_speaking = false;
 volatile int64_t g_speaking_start_ms = 0;
 volatile int g_mouth_open_pct = 0;
 float g_audio_duration_sec = 0.0f;
+static int g_speech_duration_ms = 0;
 static volatile bool g_lip_sync_active = false;
 static bool g_happy_emotion = false;
 static display_mood_t  g_mood = DISPLAY_MOOD_NORMAL;
@@ -270,6 +271,7 @@ static void robot_main_task(void *pvParameters)
                 display_draw_rec_indicator(lcd_spi, false);
                 strncpy(g_response_text, ev.text, sizeof(g_response_text) - 1);
                 g_response_text[sizeof(g_response_text) - 1] = '\0';
+                g_speech_duration_ms = ev.audio_duration_ms;
                 g_happy_emotion = ev.happy;
                 if (ev.mood >= 0 && ev.mood <= DISPLAY_MOOD_WHISTLE) {
                     g_mood = (display_mood_t)ev.mood;
@@ -323,6 +325,9 @@ static void robot_main_task(void *pvParameters)
             } else if (ev.type == RT_EVENT_SPEECH_TEXT) {
                 strncpy(g_response_text, ev.text, sizeof(g_response_text) - 1);
                 g_response_text[sizeof(g_response_text) - 1] = '\0';
+                if (ev.audio_duration_ms > g_speech_duration_ms) {
+                    g_speech_duration_ms = ev.audio_duration_ms;
+                }
             } else if (ev.type == RT_EVENT_IDLE) {
                 if (g_state == ROBOT_STATE_THINKING_GEMINI || g_state == ROBOT_STATE_LISTENING_AUTO) {
                     display_draw_rec_indicator(lcd_spi, false);
@@ -494,7 +499,8 @@ static void robot_main_task(void *pvParameters)
                 if (!balloon_cleared) {
                     balloon_cleared = true;
                     display_draw_balloon(lcd_spi, "");
-                    speech_scroll_pos = 0.0f;
+                    // 発話開始時に1文字目が中央付近からすぐ読める初期オフセット (140px)
+                    speech_scroll_pos = (g_speech_duration_ms > 0) ? 140.0f : 0.0f;
                     last_speech_scroll_px = -1;
                     g_lip_sync_active = true;
                     display_set_tilt_state(0);
@@ -507,11 +513,35 @@ static void robot_main_task(void *pvParameters)
 
                 size_t char_count = get_utf8_char_count(g_response_text);
                 int text_w = (int)char_count * (8 * FONT_SCALE);
-                int loop_w = 320 + text_w;
+                int loop_w = 280 + text_w;
 
-                const float scroll_speed = 150.0f;
-                speech_scroll_pos += dt * scroll_speed;
-                if (speech_scroll_pos > (float)loop_w) speech_scroll_pos = (float)loop_w;
+                if (g_speech_duration_ms > 0) {
+                    // カラオケ連動スクロール: 実スピーカー再生経過時間 (played_ms / total_ms) に同期し、
+                    // いま歌っている・読んでいる箇所が常に吹き出し中央に来るよう追従！
+                    if (realtime_is_speaking()) {
+                        int played_ms = realtime_get_played_ms();
+                        float progress = (float)played_ms / (float)g_speech_duration_ms;
+                        if (progress < 0.0f) progress = 0.0f;
+                        if (progress > 1.0f) progress = 1.0f;
+                        float target_px = 140.0f + progress * (float)text_w;
+                        if (target_px > speech_scroll_pos) {
+                            // 急ジャンプを防ぎつつ滑らかにターゲットへ追従
+                            float diff = target_px - speech_scroll_pos;
+                            float step = diff * 0.25f;
+                            if (step < dt * 20.0f) step = dt * 20.0f;
+                            if (step > diff) step = diff;
+                            speech_scroll_pos += step;
+                        }
+                    } else {
+                        // 音声再生終了後: 最後の数文字をスッと流し切って自然に吹き出しを閉じる
+                        speech_scroll_pos += dt * 220.0f;
+                    }
+                    if (speech_scroll_pos > (float)loop_w) speech_scroll_pos = (float)loop_w;
+                } else {
+                    const float scroll_speed = 115.0f;
+                    speech_scroll_pos += dt * scroll_speed;
+                    if (speech_scroll_pos > (float)loop_w) speech_scroll_pos = (float)loop_w;
+                }
 
                 int scroll_px = (int)speech_scroll_pos;
                 if (scroll_px != last_speech_scroll_px) {

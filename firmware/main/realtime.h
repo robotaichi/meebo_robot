@@ -22,9 +22,10 @@ typedef struct {
     rt_event_type_t type;
     char text[512];
     bool happy;
-    int  mood;         // display_mood_t (0=normal,1=happy,2=sad,3=angry,4=whistle)
-    int  scene;        // display_scene_t (0=none,1=birthday,2=christmas,3=tanabata,4=night,5=sunny,6=rain,7=typhoon)
-    int  duration_ms;  // シーン持続時間 (ms)
+    int  mood;               // display_mood_t (0=normal,1=happy,2=sad,3=angry,4=whistle)
+    int  scene;              // display_scene_t (0=none..8=celebrate)
+    int  duration_ms;        // シーン持続時間 (ms)
+    int  audio_duration_ms;  // 音声/歌唱の総再生時間 (ms, 吹き出しカラオケ同期用)
 } rt_event_t;
 
 // WebSocket クライアント・再生タスク・送信タスク・カメラタスクを初期化起動
@@ -56,8 +57,9 @@ void realtime_request_face_register(void);
 // メインループ用: サーバーからの最新イベントをノンブロッキングで 1 件取り出す
 bool realtime_poll_event(rt_event_t *out_ev);
 
-// 現在スピーカーで再生中か / 最後に再生終了した時刻 (ms)
+// 現在スピーカーで再生中か / 現在の再生経過時間 (ms) / 最後に再生終了した時刻 (ms)
 bool    realtime_is_speaking(void);
+int     realtime_get_played_ms(void);
 int64_t realtime_last_speak_end_ms(void);
 
 // なでなで通知 & おやすみモード状態通知

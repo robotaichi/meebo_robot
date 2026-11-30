@@ -313,6 +313,19 @@ git checkout <タグ名>
   - v3.2 へ戻す: `git checkout release/v3.2-tts-pronunciation-fix`
   - v3.1 へ戻す: `git checkout release/v3.1-exact-melody-artists`
 
+### [Release v3.3] 2026-12-01 08:07 — 歌唱・発話と吹き出しスクロールのカラオケ実時間同期
+- **Git タグ**: `release/v3.3-lyric-balloon-sync`
+- **変更ファイル**:
+  - `server/main.py`: `speech_start` および 2文目以降の `speech_text` パケットに、合成済み PCM から算出した正確な総再生時間 (`duration_ms`) を付与して配信
+  - `firmware/main/realtime.h`, `firmware/main/realtime.c`: スピーカーが実際に再生した PCM バイト数からリアルタイム経過時間 `realtime_get_played_ms()` を算出し、`speech_start` / `speech_text` の `audio_duration_ms` をメインループへ通知
+  - `firmware/main/main.c`: 固定速度 (`150px/s`) で吹き出しが先に終わってしまう問題を解消し、`played_ms / duration_ms` に連動して **いま歌っている・喋っている部分が常に吹き出し中央を流れるカラオケ同期スクロール** へ刷新（発話終了直後に最後の数文字をスッと流し切って自然にクローズ）
+- **実機検証結果**:
+  - CoreS3 ビルド・書き込み（0エラー）・サーバー再起動・CoreS3 ライブ接続・スプレッドシート＆Cloudflare トンネル正常稼働を確認
+- **ロールバック方法**:
+  - v3.3 へ戻す: `git checkout release/v3.3-lyric-balloon-sync`
+  - v3.2 へ戻す: `git checkout release/v3.2-tts-pronunciation-fix`
+
+
 
 
 

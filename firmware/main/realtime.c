@@ -136,6 +136,7 @@ static volatile bool     s_stream_active = false;
 static volatile bool     s_stream_eos = false;
 static volatile bool     s_stream_abort = false;
 static volatile int      s_stream_sample_rate = 24000;
+static volatile uint32_t s_played_audio_ms = 0;
 static volatile int64_t  s_last_speak_end_ms = 0;
 
 // 上りマイク送信用リング (128KB = 4秒 @ 16kHz PCM16)
@@ -223,7 +224,7 @@ static int parse_scene_str(const char *s)
     return 0;
 }
 
-static void push_event_ex(rt_event_type_t type, const char *text, bool happy, int mood, int scene, int duration_ms)
+static void push_event_ex(rt_event_type_t type, const char *text, bool happy, int mood, int scene, int duration_ms, int audio_duration_ms)
 {
     if (!s_ev_queue) return;
     rt_event_t ev;
@@ -233,6 +234,7 @@ static void push_event_ex(rt_event_type_t type, const char *text, bool happy, in
     ev.mood = mood;
     ev.scene = scene;
     ev.duration_ms = duration_ms;
+    ev.audio_duration_ms = audio_duration_ms;
     if (text) {
         strncpy(ev.text, text, sizeof(ev.text) - 1);
     }
@@ -245,7 +247,7 @@ static void push_event_ex(rt_event_type_t type, const char *text, bool happy, in
 
 static void push_event(rt_event_type_t type, const char *text, bool happy)
 {
-    push_event_ex(type, text, happy, -1, -1, 0);
+    push_event_ex(type, text, happy, -1, -1, 0, 0);
 }
 
 static bool ws_send_text_safe(const char *json_str)
@@ -322,13 +324,17 @@ static void handle_server_json(const char *json_str)
         cJSON *md = cJSON_GetObjectItem(root, "mood");
         cJSON *sc = cJSON_GetObjectItem(root, "scene");
         cJSON *sr = cJSON_GetObjectItem(root, "sample_rate");
+        cJSON *du = cJSON_GetObjectItem(root, "duration_ms");
         const char *tx_s = (tx && cJSON_IsString(tx)) ? tx->valuestring : "";
         bool happy = (em && cJSON_IsString(em) && strcmp(em->valuestring, "happy") == 0);
         int mood_v = (md && cJSON_IsString(md)) ? parse_mood_str(md->valuestring) : (happy ? 1 : -1);
         int scene_v = (sc && cJSON_IsString(sc)) ? parse_scene_str(sc->valuestring) : -1;
         int rate = (sr && cJSON_IsNumber(sr) && sr->valueint > 0) ? sr->valueint : 24000;
+        int audio_dur_ms = (du && cJSON_IsNumber(du) && du->valueint > 0) ? du->valueint : 0;
         s_stream_sample_rate = rate;
-        ESP_LOGI(TAG, "speech_start: %s (happy=%d mood=%d scene=%d sr=%d)", tx_s, happy, mood_v, scene_v, rate);
+        s_played_audio_ms = 0;
+        ESP_LOGI(TAG, "speech_start: %s (happy=%d mood=%d scene=%d sr=%d dur=%dms)",
+                 tx_s, happy, mood_v, scene_v, rate, audio_dur_ms);
 
         s_stream_abort = false;
         s_stream_eos = false;
@@ -336,7 +342,7 @@ static void handle_server_json(const char *json_str)
         s_rx_audio_bytes = 0;
         ring_clear(&s_spk_ring);
         s_stream_active = true;
-        push_event_ex(RT_EVENT_SPEECH_START, tx_s, happy, mood_v, scene_v, 13000);
+        push_event_ex(RT_EVENT_SPEECH_START, tx_s, happy, mood_v, scene_v, 13000, audio_dur_ms);
     } else if (strcmp(t, "expression") == 0) {
         cJSON *md = cJSON_GetObjectItem(root, "mood");
         cJSON *sc = cJSON_GetObjectItem(root, "scene");
@@ -345,7 +351,7 @@ static void handle_server_json(const char *json_str)
         int scene_v = (sc && cJSON_IsString(sc)) ? parse_scene_str(sc->valuestring) : -1;
         int dur = (du && cJSON_IsNumber(du) && du->valueint > 0) ? du->valueint : 12000;
         ESP_LOGI(TAG, "expression: mood=%d scene=%d dur=%d", mood_v, scene_v, dur);
-        push_event_ex(RT_EVENT_EXPRESSION, "", false, mood_v, scene_v, dur);
+        push_event_ex(RT_EVENT_EXPRESSION, "", false, mood_v, scene_v, dur, 0);
     } else if (strcmp(t, "sleep") == 0) {
         cJSON *sl = cJSON_GetObjectItem(root, "sleeping");
         bool is_sl = (sl && cJSON_IsBool(sl) && cJSON_IsTrue(sl));
@@ -353,8 +359,10 @@ static void handle_server_json(const char *json_str)
         push_event(RT_EVENT_SLEEP, "", is_sl);
     } else if (strcmp(t, "speech_text") == 0) {
         cJSON *tx = cJSON_GetObjectItem(root, "text");
+        cJSON *du = cJSON_GetObjectItem(root, "duration_ms");
+        int audio_dur_ms = (du && cJSON_IsNumber(du) && du->valueint > 0) ? du->valueint : 0;
         if (tx && cJSON_IsString(tx)) {
-            push_event(RT_EVENT_SPEECH_TEXT, tx->valuestring, false);
+            push_event_ex(RT_EVENT_SPEECH_TEXT, tx->valuestring, false, -1, -1, 0, audio_dur_ms);
         }
     } else if (strcmp(t, "speech_end") == 0) {
         ESP_LOGI(TAG, "speech_end received (total_rx=%uB, queued=%uB)",
@@ -620,6 +628,7 @@ static void realtime_spk_task(void *pv)
                 spk_on = true;
                 prev_sample = 0;
                 played_in_bytes = 0;
+                s_played_audio_ms = 0;
                 play_t0_ms = esp_timer_get_time() / 1000;
                 g_speaking = true;
                 g_speaking_start_ms = play_t0_ms;
@@ -643,6 +652,9 @@ static void realtime_spk_task(void *pv)
             to_read &= ~1u;
             size_t got = ring_read(&s_spk_ring, in_bytes, to_read);
             played_in_bytes += (uint32_t)got;
+            if (sr > 0) {
+                s_played_audio_ms = (uint32_t)(((uint64_t)played_in_bytes * 1000ULL) / (uint64_t)(sr * 2));
+            }
             size_t n_in = got / 2;
             const int16_t *src = (const int16_t *)in_bytes;
 
@@ -933,6 +945,11 @@ bool realtime_is_speaking(void)
 int64_t realtime_last_speak_end_ms(void)
 {
     return s_last_speak_end_ms;
+}
+
+int realtime_get_played_ms(void)
+{
+    return (int)s_played_audio_ms;
 }
 
 void realtime_send_petted(void)

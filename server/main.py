@@ -117,11 +117,13 @@ class MeeboHub:
                 tts_ms = int((time.perf_counter() - t0) * 1000)
                 if not pcm:
                     return
+                dur_ms = int(len(pcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
                 payload = {
                     "type": "speech_start",
                     "text": text,
                     "emotion": emotion,
                     "sample_rate": config.TTS_SAMPLE_RATE,
+                    "duration_ms": dur_ms,
                 }
                 if mood:
                     payload["mood"] = mood
@@ -160,6 +162,7 @@ class MeeboHub:
                     "emotion": "happy",
                     "mood": "whistle",
                     "sample_rate": config.TTS_SAMPLE_RATE,
+                    "duration_ms": int(len(pcm) / (config.TTS_SAMPLE_RATE * 2) * 1000),
                 })
                 await self.send_pcm_stream(pcm)
                 await self.send_json({"type": "speech_end"})
@@ -222,6 +225,7 @@ class MeeboHub:
                         "emotion": "normal",
                         "mood": "normal",
                         "sample_rate": config.TTS_SAMPLE_RATE,
+                        "duration_ms": int(len(pcm) / (config.TTS_SAMPLE_RATE * 2) * 1000),
                     })
                     await self.send_pcm_stream(pcm)
                     await self.send_json({"type": "speech_end"})
@@ -247,6 +251,7 @@ class MeeboHub:
                                 "emotion": "happy",
                                 "mood": "happy",
                                 "sample_rate": config.TTS_SAMPLE_RATE,
+                                "duration_ms": int(len(pcm) / (config.TTS_SAMPLE_RATE * 2) * 1000),
                             })
                             await self.send_pcm_stream(pcm)
                             await self.send_json({"type": "speech_end"})
@@ -269,6 +274,7 @@ class MeeboHub:
                             "emotion": "happy",
                             "mood": "happy",
                             "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": int(len(pcm) / (config.TTS_SAMPLE_RATE * 2) * 1000),
                         })
                         await self.send_pcm_stream(pcm)
                         await self.send_json({"type": "speech_end"})
@@ -287,6 +293,7 @@ class MeeboHub:
                         "emotion": "normal",
                         "mood": "normal",
                         "sample_rate": config.TTS_SAMPLE_RATE,
+                        "duration_ms": int(len(pcm) / (config.TTS_SAMPLE_RATE * 2) * 1000),
                     })
                     await self.send_pcm_stream(pcm)
                     await self.send_json({"type": "speech_end"})
@@ -333,6 +340,7 @@ class MeeboHub:
                         "mood": "whistle",
                         "scene": cur_scene,
                         "sample_rate": config.TTS_SAMPLE_RATE,
+                        "duration_ms": int(len(wpcm) / (config.TTS_SAMPLE_RATE * 2) * 1000),
                     })
                     await self.send_pcm_stream(wpcm)
                     await self.send_json({"type": "speech_end"})
@@ -346,6 +354,7 @@ class MeeboHub:
                         singer.sing, transcript, llm.compose_song_score, active_user
                     )
                     if song_pcm:
+                        song_dur_ms = int(len(song_pcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
                         await self.send_json({
                             "type": "speech_start",
                             "text": song_text,
@@ -353,6 +362,7 @@ class MeeboHub:
                             "mood": "happy",
                             "scene": cur_scene,
                             "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": song_dur_ms,
                         })
                         await self.send_pcm_stream(song_pcm)
                         await self.send_json({"type": "speech_end"})
@@ -413,6 +423,7 @@ class MeeboHub:
                 full_reply_parts: list[str] = []
                 first_audio_ms: Optional[int] = None
                 tts_total_ms = 0
+                audio_total_ms = 0
                 started_speech = False
 
                 while True:
@@ -426,6 +437,7 @@ class MeeboHub:
 
                     if not pcm:
                         continue
+                    audio_total_ms += int(len(pcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
 
                     if not started_speech:
                         started_speech = True
@@ -440,12 +452,14 @@ class MeeboHub:
                             "mood": display_mood,
                             "scene": cur_scene,
                             "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": audio_total_ms,
                         })
                     else:
-                        # 2文目のテキストを吹き出しに追記更新
+                        # 2文目以降のテキスト＆累積再生時間を吹き出しへ同期更新
                         await self.send_json({
                             "type": "speech_text",
                             "text": "".join(full_reply_parts),
+                            "duration_ms": audio_total_ms,
                         })
 
                     await self.send_pcm_stream(pcm)
