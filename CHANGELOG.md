@@ -144,6 +144,12 @@ git checkout <タグ名>
   - v2.2 へ戻す: `git checkout release/v2.2-remote-wss`
   - v2.1 へ戻す: `git checkout release/v2.1-audio-thinking-gemma3`
 
+### [Fix v2.3.1] 2026-11-30 23:59 — 管理画面の Code.gs コピー非HTTPS対応 & 初回スプレッドシート自動バックフィル
+- **変更ファイル**: `server/main.py`
+  - `http://192.168.8.189:8000/`（非 HTTPS）環境でも「📋 Code.gs をコピー」が確実に動くよう `textarea` フォールバックを追加
+  - 初回 Web App URL 登録時に直近のローカル会話履歴を自動でスプレッドシートへ書き込む処理を追加
+
+
 
 
 

@@ -595,6 +595,19 @@ class SheetsConfigReq(BaseModel):
 @app.post("/api/sheets/config")
 async def api_sheets_config(req: SheetsConfigReq):
     res = await asyncio.to_thread(sheets_memory.set_webapp_url, req.webapp_url)
+    # 初回接続時にシートが空で、ローカルに直近の会話があれば自動バックフィル
+    if res.get("ok") and res.get("history_count", 0) == 0 and len(hub.history) > 0:
+        rows = []
+        for h in hub.history:
+            if h["role"] in ("user", "assistant"):
+                rows.append({"role": h["role"], "content": h["text"]})
+        if rows:
+            for i in range(0, len(rows) - 1, 2):
+                if rows[i]["role"] == "user" and rows[i + 1]["role"] == "assistant":
+                    await asyncio.to_thread(
+                        sheets_memory.append_turn, session_id, rows[i]["content"], rows[i + 1]["content"]
+                    )
+            res = await asyncio.to_thread(sheets_memory.sync_from_sheet)
     return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
 
 
@@ -785,8 +798,24 @@ async function syncSheet() {
 async function copyGas() {
   const r = await fetch('/api/sheets/gas_code');
   const txt = await r.text();
-  await navigator.clipboard.writeText(txt);
-  document.getElementById('sheetToast').textContent = 'Code.gs をコピーしました！スプレッドシートの「拡張機能 → Apps Script」に貼り付けてデプロイしてください';
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(txt);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = txt;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    document.getElementById('sheetToast').textContent = 'Code.gs をコピーしました！スプレッドシートの「拡張機能 → Apps Script」に貼り付けてデプロイしてください';
+  } catch (e) {
+    window.open('/api/sheets/gas_code', '_blank');
+    document.getElementById('sheetToast').textContent = '別タブで Code.gs を開きました。全選択してコピーしてください';
+  }
 }
 let cfgInit = false;
 async function poll() {
