@@ -1,77 +1,654 @@
+import asyncio
+import io
+import json
 import logging
 import struct
+import time
 import wave
-import io
+from collections import deque
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks
-from fastapi.responses import Response
-import memory, stt, llm, tts
+from typing import Optional
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-log = logging.getLogger("miibo")
+from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect
+from fastapi.responses import Response, HTMLResponse, JSONResponse
+from pydantic import BaseModel
 
-def _make_silent_wav(duration_sec=1, rate=16000) -> bytes:
-    buf = io.BytesIO()
-    with wave.open(buf, 'w') as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(rate)
-        w.writeframes(struct.pack('<' + 'h' * (rate * duration_sec), *([0] * rate * duration_sec)))
-    return buf.getvalue()
+import config
+import memory
+import stt
+import llm
+import tts
+from face_rec import FaceRecognizer
 
-@asynccontextmanager
-async def lifespan(app):
-    # 起動時に Whisper と LLM を暖機して初回リクエストを高速化
-    log.info("Warming up Whisper (CUDA init)...")
-    stt.transcribe(_make_silent_wav())
-    log.info("Warming up LLM...")
-    llm.generate("テスト", [], [])
-    log.info("Warming up VOICEVOX...")
-    tts.synthesize("テスト")
-    log.info("Warmup complete — ready!")
-    yield
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+log = logging.getLogger("miibo.server")
 
-app = FastAPI(lifespan=lifespan)
+# バイナリパケット種別 (CoreS3 <-> Server)
+PKT_AUDIO_UP = 0x01      # CoreS3 -> Server: 16kHz 16bit PCM
+PKT_CAMERA_FRAME = 0x02  # CoreS3 -> Server: JPEG (定期顔認識)
+PKT_CAMERA_REG = 0x03    # CoreS3 -> Server: JPEG (顔登録)
+PKT_AUDIO_DOWN = 0x10    # Server -> CoreS3: 16kHz 16bit PCM (TTS ストリーム)
+
+# PCM ストリーミング送信チャンクサイズ (2048B = 64ms @ 16kHz)
+PCM_STREAM_CHUNK = 2048
+
+
+def _make_silent_pcm(duration_sec: float = 0.5, rate: int = 16000) -> bytes:
+    n = int(rate * duration_sec)
+    return b"\x00\x00" * n
+
+
+class MeeboHub:
+    """現在接続中の CoreS3 と会話ログ・応答タスクを管理するハブ。"""
+
+    def __init__(self):
+        self.ws: Optional[WebSocket] = None
+        self.ws_lock = asyncio.Lock()
+        self.speaking_task: Optional[asyncio.Task] = None
+        self.is_busy: bool = False
+        self.connected_at: float = 0.0
+        self.history: deque[dict] = deque(maxlen=40)
+        self.face_rec = FaceRecognizer()
+
+    def add_log(self, role: str, text: str, metrics: dict | None = None):
+        self.history.append({
+            "time": time.strftime("%H:%M:%S"),
+            "role": role,
+            "text": text,
+            "metrics": metrics or {},
+        })
+
+    async def send_json(self, data: dict):
+        if not self.ws:
+            return
+        async with self.ws_lock:
+            if self.ws:
+                await self.ws.send_text(json.dumps(data, ensure_ascii=False))
+
+    async def send_pcm_stream(self, pcm: bytes):
+        """16kHz PCM を小チャンクに分割して WebSocket でストリーミング配信する。"""
+        if not self.ws or not pcm:
+            return
+        for offset in range(0, len(pcm), PCM_STREAM_CHUNK):
+            chunk = pcm[offset : offset + PCM_STREAM_CHUNK]
+            async with self.ws_lock:
+                if not self.ws:
+                    return
+                await self.ws.send_bytes(bytes([PKT_AUDIO_DOWN]) + chunk)
+            # CoreS3 のリングバッファが溢れないよう再生速度より十分速く・かつ安定ペースで送る
+            await asyncio.sleep(0.012)
+
+    async def cancel_speaking(self):
+        if self.speaking_task and not self.speaking_task.done():
+            self.speaking_task.cancel()
+            try:
+                await self.speaking_task
+            except asyncio.CancelledError:
+                pass
+        self.speaking_task = None
+        self.is_busy = False
+
+    async def speak_text(self, text: str, emotion: str = "normal", role: str = "assistant"):
+        """任意のテキストを TTS 合成して CoreS3 へプッシュ発話させる。"""
+        if not self.ws or not text.strip():
+            return False
+        await self.cancel_speaking()
+
+        async def _run():
+            self.is_busy = True
+            try:
+                t0 = time.perf_counter()
+                pcm = await asyncio.to_thread(tts.synthesize_pcm16, text)
+                tts_ms = int((time.perf_counter() - t0) * 1000)
+                if not pcm:
+                    return
+                await self.send_json({
+                    "type": "speech_start",
+                    "text": text,
+                    "emotion": emotion,
+                    "sample_rate": config.TTS_SAMPLE_RATE,
+                })
+                await self.send_pcm_stream(pcm)
+                await self.send_json({"type": "speech_end"})
+                self.add_log(role, text, {"tts_ms": tts_ms})
+            except asyncio.CancelledError:
+                await self.send_json({"type": "speech_end"})
+                raise
+            except Exception as e:
+                log.error(f"speak_text error: {e}")
+            finally:
+                self.is_busy = False
+
+        self.speaking_task = asyncio.create_task(_run())
+        return True
+
+    async def handle_user_audio(self, pcm_bytes: bytes, db, session_id: int):
+        """ユーザーの発話 PCM を STT -> LLM(ストリーミング) -> TTS(並列パイプライン) -> CoreS3配信。"""
+        await self.cancel_speaking()
+
+        async def _pipeline():
+            self.is_busy = True
+            t_start = time.perf_counter()
+            try:
+                await self.send_json({"type": "status", "state": "thinking", "text": "ききとり中..."})
+                t0 = time.perf_counter()
+                transcript = await asyncio.to_thread(stt.transcribe_pcm16, pcm_bytes, 16000)
+                stt_ms = int((time.perf_counter() - t0) * 1000)
+                log.info(f"WS STT ({stt_ms}ms): {transcript!r}")
+
+                if not transcript:
+                    await self.send_json({"type": "status", "state": "idle", "text": ""})
+                    return
+
+                self.add_log("user", transcript, {"stt_ms": stt_ms})
+
+                # 音声コマンドによる顔登録
+                if llm.is_face_register_command(transcript):
+                    reg = await asyncio.to_thread(self.face_rec.register_face, None, config.USER_NAME)
+                    if reg.get("ok"):
+                        msg = f"{config.USER_NAME}の顔、覚えたよ！"
+                        emotion = "happy"
+                    else:
+                        msg = "カメラの方を見て、もう一回言ってね！"
+                        emotion = "normal"
+                    pcm = await asyncio.to_thread(tts.synthesize_pcm16, msg)
+                    await self.send_json({
+                        "type": "speech_start",
+                        "text": msg,
+                        "emotion": emotion,
+                        "sample_rate": config.TTS_SAMPLE_RATE,
+                    })
+                    await self.send_pcm_stream(pcm)
+                    await self.send_json({"type": "speech_end"})
+                    self.add_log("assistant", msg, {"stt_ms": stt_ms, "total_ms": int((time.perf_counter() - t_start) * 1000)})
+                    return
+
+                await self.send_json({"type": "status", "state": "thinking", "text": "考え中..."})
+
+                # 短期記憶は即取得 (<1ms)、長期記憶は 250ms 以内で返らなければスキップして低遅延維持
+                recent = memory.get_recent(db, session_id, n=6)
+                past = []
+                if config.LONG_TERM_MEMORY_ENABLED:
+                    try:
+                        past = await asyncio.wait_for(
+                            asyncio.to_thread(memory.search_memory, transcript, 3),
+                            timeout=0.35,
+                        )
+                    except asyncio.TimeoutError:
+                        log.debug("ChromaDB search timed out (>350ms), skipped for low latency")
+
+                # LLM ストリーミング + 文ごとの即 TTS 合成パイプライン
+                t_llm = time.perf_counter()
+                sentence_q: asyncio.Queue[Optional[str]] = asyncio.Queue()
+                loop = asyncio.get_running_loop()
+
+                def _llm_producer():
+                    try:
+                        for sent in llm.generate_stream(transcript, past, recent):
+                            loop.call_soon_threadsafe(sentence_q.put_nowait, sent)
+                    except Exception as e:
+                        log.error(f"LLM stream error: {e}")
+                    finally:
+                        loop.call_soon_threadsafe(sentence_q.put_nowait, None)
+
+                llm_fut = asyncio.to_thread(_llm_producer)
+                full_reply_parts: list[str] = []
+                first_audio_ms: Optional[int] = None
+                tts_total_ms = 0
+                started_speech = False
+
+                while True:
+                    sent = await sentence_q.get()
+                    if sent is None:
+                        break
+                    full_reply_parts.append(sent)
+                    t_tts = time.perf_counter()
+                    pcm = await asyncio.to_thread(tts.synthesize_pcm16, sent, False)
+                    tts_total_ms += int((time.perf_counter() - t_tts) * 1000)
+
+                    if not pcm:
+                        continue
+
+                    if not started_speech:
+                        started_speech = True
+                        first_audio_ms = int((time.perf_counter() - t_start) * 1000)
+                        emotion = "happy" if ("おかえり" in sent or "うれし" in sent or "ありがと" in sent) else "normal"
+                        await self.send_json({
+                            "type": "speech_start",
+                            "text": sent,
+                            "emotion": emotion,
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                        })
+                    else:
+                        # 2文目のテキストを吹き出しに追記更新
+                        await self.send_json({
+                            "type": "speech_text",
+                            "text": "".join(full_reply_parts),
+                        })
+
+                    await self.send_pcm_stream(pcm)
+
+                await llm_fut
+                full_reply = "".join(full_reply_parts).strip()
+
+                if started_speech:
+                    await self.send_json({"type": "speech_end"})
+                else:
+                    await self.send_json({"type": "status", "state": "idle", "text": ""})
+
+                total_ms = int((time.perf_counter() - t_start) * 1000)
+                llm_ms = int((time.perf_counter() - t_llm) * 1000) - tts_total_ms
+                log.info(
+                    f"Reply: {full_reply!r} | stt={stt_ms}ms first_audio={first_audio_ms}ms "
+                    f"tts={tts_total_ms}ms total={total_ms}ms"
+                )
+                if full_reply:
+                    self.add_log("assistant", full_reply, {
+                        "stt_ms": stt_ms,
+                        "first_audio_ms": first_audio_ms,
+                        "tts_ms": tts_total_ms,
+                        "total_ms": total_ms,
+                    })
+                    # 記憶保存は完全に非同期バックグラウンドで実行
+                    asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
+                    asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", full_reply))
+
+            except asyncio.CancelledError:
+                log.info("Pipeline cancelled (barge-in)")
+                await self.send_json({"type": "speech_end"})
+                raise
+            except Exception as e:
+                log.exception(f"Pipeline error: {e}")
+                await self.send_json({"type": "error", "message": "サーバーエラーだよ"})
+            finally:
+                self.is_busy = False
+
+        self.speaking_task = asyncio.create_task(_pipeline())
+
+
+hub = MeeboHub()
 db = memory.init_db()
 session_id = memory.new_session(db)
 log.info(f"Started session_id={session_id}")
 
+
+@asynccontextmanager
+async def lifespan(app):
+    log.info("Warming up Whisper (CUDA)...")
+    stt.transcribe_pcm16(_make_silent_pcm(1.0), 16000)
+    log.info(f"Warming up LLM ({config.LLM_MODEL})...")
+    try:
+        llm.generate("テスト", [], [])
+    except Exception as e:
+        log.warning(f"LLM warmup warning: {e}")
+    log.info("Warming up VOICEVOX...")
+    tts.warmup()
+    log.info("Warmup complete — Meebo Realtime Server Ready!")
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+
+
 @app.get("/health")
 def health():
-    return {"status": "ok", "session_id": session_id}
+    return {
+        "status": "ok",
+        "session_id": session_id,
+        "core_s3_connected": hub.ws is not None,
+        "voicevox_url": tts.get_active_voicevox_url(),
+        "llm_model": config.LLM_MODEL,
+        "registered_faces": hub.face_rec.list_registered(),
+    }
 
+
+@app.websocket("/ws/meebo")
+async def ws_meebo(websocket: WebSocket):
+    await websocket.accept()
+    log.info(f"CoreS3 WebSocket connected from {websocket.client}")
+    hub.ws = websocket
+    hub.connected_at = time.time()
+    audio_buf = bytearray()
+    receiving_audio = False
+
+    try:
+        await hub.send_json({
+            "type": "welcome",
+            "robot_name": config.ROBOT_NAME,
+            "user_name": config.USER_NAME,
+            "registered_faces": sum(hub.face_rec.list_registered().values()),
+        })
+
+        while True:
+            msg = await websocket.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+
+            if "text" in msg and msg["text"] is not None:
+                try:
+                    data = json.loads(msg["text"])
+                except Exception:
+                    continue
+                mtype = data.get("type")
+
+                if mtype == "speech_start":
+                    audio_buf.clear()
+                    receiving_audio = True
+                    await hub.cancel_speaking()
+
+                elif mtype == "speech_end":
+                    receiving_audio = False
+                    pcm = bytes(audio_buf)
+                    audio_buf.clear()
+                    log.info(f"WS speech_end: {len(pcm)} bytes ({len(pcm)/32000:.2f}s)")
+                    if len(pcm) >= 6400:  # 0.2s 以上
+                        await hub.handle_user_audio(pcm, db, session_id)
+                    else:
+                        await hub.send_json({"type": "status", "state": "idle", "text": ""})
+
+                elif mtype == "barge_in":
+                    receiving_audio = False
+                    audio_buf.clear()
+                    await hub.cancel_speaking()
+                    await hub.send_json({"type": "status", "state": "idle", "text": ""})
+
+                elif mtype == "register_face":
+                    name = data.get("name") or config.USER_NAME
+                    reg = await asyncio.to_thread(hub.face_rec.register_face, None, name)
+                    if reg.get("ok"):
+                        reply = f"{name}の顔、覚えたよ！"
+                        await hub.speak_text(reply, emotion="happy")
+                    else:
+                        await hub.speak_text("顔が見えなかったよ、もう一回試してね！", emotion="normal")
+
+                elif mtype == "ping":
+                    await hub.send_json({"type": "pong"})
+
+            elif "bytes" in msg and msg["bytes"] is not None:
+                raw = msg["bytes"]
+                if len(raw) < 2:
+                    continue
+                pkt_type = raw[0]
+                payload = raw[1:]
+
+                if pkt_type == PKT_AUDIO_UP:
+                    if receiving_audio and len(audio_buf) < 16000 * 2 * 10:  # 最大10秒
+                        audio_buf.extend(payload)
+
+                elif pkt_type == PKT_CAMERA_FRAME:
+                    res = await asyncio.to_thread(hub.face_rec.process_frame, payload)
+                    if res.get("should_greet") and not hub.is_busy and not receiving_audio:
+                        greeting = await asyncio.to_thread(
+                            llm.generate_face_greeting,
+                            config.USER_NAME,
+                            res.get("last_seen_ago"),
+                        )
+                        log.info(f"Face recognized! Greeting: {greeting!r}")
+                        await hub.speak_text(greeting, emotion="happy", role="face_greeting")
+
+                elif pkt_type == PKT_CAMERA_REG:
+                    # CoreS3 設定パネルの「かおとうろく」ボタンから送信された静止画で登録
+                    reg = await asyncio.to_thread(hub.face_rec.register_face, payload, config.USER_NAME)
+                    await asyncio.to_thread(hub.face_rec.process_frame, payload)
+                    if reg.get("ok"):
+                        msg_txt = f"{config.USER_NAME}の顔、覚えたよ！"
+                        await hub.send_json({"type": "face_registered", "ok": True, "count": reg["count"], "message": msg_txt})
+                        await hub.speak_text(msg_txt, emotion="happy", role="system")
+                    else:
+                        err_txt = "顔が見つからないよ、正面を見てね！"
+                        await hub.send_json({"type": "face_registered", "ok": False, "message": err_txt})
+                        await hub.speak_text(err_txt, emotion="normal", role="system")
+
+    except WebSocketDisconnect:
+        log.info("CoreS3 WebSocket disconnected")
+    except Exception as e:
+        log.warning(f"CoreS3 WebSocket error: {e}")
+    finally:
+        if hub.ws is websocket:
+            hub.ws = None
+        await hub.cancel_speaking()
+
+
+# ── 管理 API & Web ダッシュボード ──
+
+@app.get("/api/status")
+def api_status():
+    return {
+        "connected": hub.ws is not None,
+        "is_busy": hub.is_busy,
+        "voicevox_url": tts.get_active_voicevox_url(),
+        "llm_model": config.LLM_MODEL,
+        "user_name": config.USER_NAME,
+        "robot_name": config.ROBOT_NAME,
+        "registered_faces": hub.face_rec.list_registered(),
+        "face_result": hub.face_rec.latest_result,
+        "face_config": {
+            "threshold": hub.face_rec.threshold,
+            "absence_sec": hub.face_rec.absence_sec,
+            "confirm_frames": hub.face_rec.confirm_frames,
+        },
+        "history": list(hub.history),
+    }
+
+
+@app.get("/api/camera/latest.jpg")
+def api_camera_latest():
+    jpg = hub.face_rec.latest_annotated_jpeg or hub.face_rec.latest_raw_jpeg
+    if not jpg:
+        raise HTTPException(status_code=404, detail="no camera frame yet")
+    return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+class FaceRegisterReq(BaseModel):
+    name: str = config.USER_NAME
+
+
+@app.post("/api/face/register")
+async def api_face_register(req: FaceRegisterReq = FaceRegisterReq()):
+    res = await asyncio.to_thread(hub.face_rec.register_face, None, req.name)
+    if res.get("ok") and hub.ws:
+        await hub.speak_text(f"{req.name}の顔、覚えたよ！", emotion="happy", role="system")
+    return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
+
+
+@app.delete("/api/face/register")
+def api_face_delete(name: Optional[str] = None):
+    hub.face_rec.clear_registered(name)
+    return {"ok": True, "registered_faces": hub.face_rec.list_registered()}
+
+
+@app.post("/api/face/reset_presence")
+def api_face_reset_presence():
+    hub.face_rec.reset_presence()
+    return {"ok": True}
+
+
+class FaceConfigReq(BaseModel):
+    threshold: Optional[float] = None
+    absence_sec: Optional[float] = None
+    confirm_frames: Optional[int] = None
+
+
+@app.post("/api/face/config")
+def api_face_config(req: FaceConfigReq):
+    if req.threshold is not None:
+        hub.face_rec.threshold = max(0.2, min(0.8, req.threshold))
+    if req.absence_sec is not None:
+        hub.face_rec.absence_sec = max(5.0, min(3600.0, req.absence_sec))
+    if req.confirm_frames is not None:
+        hub.face_rec.confirm_frames = max(1, min(5, req.confirm_frames))
+    return {
+        "ok": True,
+        "threshold": hub.face_rec.threshold,
+        "absence_sec": hub.face_rec.absence_sec,
+        "confirm_frames": hub.face_rec.confirm_frames,
+    }
+
+
+class SpeakReq(BaseModel):
+    text: str
+    emotion: str = "happy"
+
+
+@app.post("/api/speak")
+async def api_speak(req: SpeakReq):
+    if not hub.ws:
+        raise HTTPException(status_code=503, detail="CoreS3 not connected")
+    await hub.speak_text(req.text, emotion=req.emotion)
+    return {"ok": True}
+
+
+# 後方互換 HTTP エンドポイント
 @app.post("/chat")
 async def chat(audio: UploadFile = File(...), background_tasks: BackgroundTasks = None):
     wav_bytes = await audio.read()
     if len(wav_bytes) < 44:
         raise HTTPException(status_code=400, detail="empty audio")
-
-    log.info(f"recv {len(wav_bytes)} bytes audio")
-
     transcript = stt.transcribe(wav_bytes)
-    log.info(f"STT: {transcript!r}")
     if not transcript:
         raise HTTPException(status_code=422, detail="could not transcribe audio")
-
-    past   = memory.search_memory(transcript)
+    past = memory.search_memory(transcript)
     recent = memory.get_recent(db, session_id)
-    log.info(f"memory: past={len(past)} recent={len(recent)}")
-
     reply = llm.generate(transcript, past, recent)
-    log.info(f"LLM: {reply!r}")
-
     wav_out = tts.synthesize(reply)
-    log.info(f"TTS: {len(wav_out)} bytes")
-
-    # 記憶保存はレスポンス送信後にバックグラウンドで実行 (~3.3s を削減)
-    background_tasks.add_task(memory.save_message, db, session_id, "user",      transcript)
-    background_tasks.add_task(memory.save_message, db, session_id, "assistant", reply)
-
-    # レスポンス形式: [2バイト LE: テキスト長][UTF-8テキスト][WAVバイト列]
-    # M5Stack 側でテキストを先に読み出してから WAV を再生する
+    if background_tasks:
+        background_tasks.add_task(memory.save_message, db, session_id, "user", transcript)
+        background_tasks.add_task(memory.save_message, db, session_id, "assistant", reply)
     reply_bytes = reply.encode("utf-8")
     text_len = len(reply_bytes).to_bytes(2, "little")
-    return Response(
-        content=text_len + reply_bytes + wav_out,
-        media_type="application/octet-stream"
-    )
+    return Response(content=text_len + reply_bytes + wav_out, media_type="application/octet-stream")
+
+
+DASHBOARD_HTML = """<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ミーボ リアルタイム管理コンソール</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; background:#0f172a; color:#e2e8f0; margin:0; padding:16px; }
+  .wrap { max-width:980px; margin:0 auto; display:grid; grid-template-columns: 360px 1fr; gap:16px; }
+  @media (max-width:800px){ .wrap { grid-template-columns: 1fr; } }
+  .card { background:#1e293b; border-radius:12px; padding:16px; border:1px solid #334155; }
+  h1 { margin:0 0 12px; font-size:20px; display:flex; align-items:center; gap:10px; }
+  h2 { margin:0 0 10px; font-size:15px; color:#94a3b8; }
+  .badge { padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600; }
+  .ok { background:#065f46; color:#6ee7b7; }
+  .ng { background:#7f1d1d; color:#fca5a5; }
+  #cam { width:100%; border-radius:8px; background:#020617; aspect-ratio:4/3; object-fit:contain; }
+  .btn-row { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  button { background:#3b82f6; color:#fff; border:none; border-radius:8px; padding:8px 12px; cursor:pointer; font-weight:600; font-size:13px; }
+  button:hover { background:#2563eb; }
+  button.sec { background:#475569; }
+  button.danger { background:#dc2626; }
+  button.okbtn { background:#10b981; }
+  input { background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px 8px; }
+  .log { max-height:420px; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
+  .msg { padding:8px 10px; border-radius:8px; font-size:14px; }
+  .msg.user { background:#1d4ed8; align-self:flex-end; max-width:85%; }
+  .msg.assistant, .msg.face_greeting, .msg.system { background:#334155; align-self:flex-start; max-width:85%; }
+  .msg.face_greeting { border-left:4px solid #10b981; }
+  .meta { font-size:11px; color:#cbd5e1; margin-top:3px; opacity:0.8; }
+  .stat { font-size:13px; line-height:1.7; }
+</style>
+</head>
+<body>
+<div style="max-width:980px;margin:0 auto 12px;display:flex;justify-content:space-between;align-items:center;">
+  <h1>🤖 ミーボ (Meebo) リアルタイム管理画面 <span id="conn" class="badge ng">未接続</span></h1>
+  <div id="sysinfo" style="font-size:12px;color:#94a3b8;"></div>
+</div>
+<div class="wrap">
+  <div class="card">
+    <h2>📷 CoreS3 内蔵カメラ & 顔認識</h2>
+    <img id="cam" alt="カメラ待機中...">
+    <div id="facestat" class="stat" style="margin-top:8px;">待機中...</div>
+    <div class="btn-row">
+      <button class="okbtn" onclick="regFace()">📸 たいちの顔を登録</button>
+      <button class="sec" onclick="resetPresence()">👋 おかえりテスト</button>
+      <button class="danger" onclick="clearFaces()">🗑 登録削除</button>
+    </div>
+    <div style="margin-top:12px;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      不在判定(秒): <input id="absence" type="number" value="60" style="width:65px;">
+      閾値: <input id="thresh" type="number" step="0.02" value="0.38" style="width:65px;">
+      <button class="sec" onclick="saveCfg()">設定反映</button>
+    </div>
+    <div id="toast" style="margin-top:8px;font-size:13px;color:#38bdf8;min-height:18px;"></div>
+  </div>
+  <div class="card">
+    <h2>💬 リアルタイム会話ログ & 発話テスト</h2>
+    <div style="display:flex;gap:8px;margin-bottom:12px;">
+      <input id="speakText" placeholder="ミーボにしゃべらせる言葉 (例: おかえり、たいち！)" style="flex:1;">
+      <button onclick="sendSpeak()">🔊 話す</button>
+    </div>
+    <div id="logs" class="log"></div>
+  </div>
+</div>
+<script>
+const toast = (m) => { document.getElementById('toast').textContent = m; };
+async function regFace() {
+  const r = await fetch('/api/face/register', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({})});
+  const j = await r.json();
+  toast(j.ok ? `登録成功！（合計 ${j.count} 枚）` : `失敗: ${j.error}`);
+}
+async function clearFaces() {
+  if (!confirm('登録済みの顔データを削除しますか？')) return;
+  await fetch('/api/face/register', {method:'DELETE'});
+  toast('登録データを削除しました');
+}
+async function resetPresence() {
+  await fetch('/api/face/reset_presence', {method:'POST'});
+  toast('不在状態にリセットしました！カメラに映ると「おかえり」します');
+}
+async function saveCfg() {
+  const absence_sec = parseFloat(document.getElementById('absence').value);
+  const threshold = parseFloat(document.getElementById('thresh').value);
+  await fetch('/api/face/config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({absence_sec, threshold})});
+  toast('設定を更新しました');
+}
+async function sendSpeak() {
+  const el = document.getElementById('speakText');
+  if (!el.value.trim()) return;
+  const r = await fetch('/api/speak', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: el.value.trim(), emotion:'happy'})});
+  if (r.ok) { el.value = ''; toast('発話リクエストを送信しました'); } else { toast('CoreS3 が未接続です'); }
+}
+let cfgInit = false;
+async function poll() {
+  try {
+    const r = await fetch('/api/status');
+    const s = await r.json();
+    const c = document.getElementById('conn');
+    c.textContent = s.connected ? 'CoreS3 接続中' : '未接続';
+    c.className = 'badge ' + (s.connected ? 'ok' : 'ng');
+    document.getElementById('sysinfo').textContent = `LLM: ${s.llm_model} | TTS: ${s.voicevox_url}`;
+    if (!cfgInit) {
+      document.getElementById('absence').value = s.face_config.absence_sec;
+      document.getElementById('thresh').value = s.face_config.threshold;
+      cfgInit = true;
+    }
+    const fr = s.face_result || {};
+    const reg = Object.entries(s.registered_faces || {}).map(([k,v]) => `${k}(${v}枚)`).join(', ') || '未登録';
+    document.getElementById('facestat').innerHTML =
+      `登録済み: <b>${reg}</b><br>` +
+      `検出顔: ${(fr.faces||[]).length}人 / 認識: <b>${fr.recognized_name || 'なし'}</b> (score: ${fr.best_score || 0})<br>` +
+      `在席状態: <b>${fr.present ? '在席中' : '不在 (挨拶待機)'}</b>`;
+
+    const logs = document.getElementById('logs');
+    logs.innerHTML = (s.history || []).map(h => {
+      const ms = Object.entries(h.metrics || {}).map(([k,v]) => `${k}=${v}ms`).join(' ');
+      return `<div class="msg ${h.role}"><div>${h.text}</div><div class="meta">${h.time} [${h.role}] ${ms}</div></div>`;
+    }).join('');
+    logs.scrollTop = logs.scrollHeight;
+  } catch (e) {}
+  document.getElementById('cam').src = '/api/camera/latest.jpg?t=' + Date.now();
+}
+setInterval(poll, 1200);
+poll();
+</script>
+</body>
+</html>
+"""
+
+
+@app.get("/", response_class=HTMLResponse)
+def dashboard():
+    return DASHBOARD_HTML

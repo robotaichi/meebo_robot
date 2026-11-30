@@ -1,64 +1,157 @@
 import re
+import logging
+from datetime import datetime
+from typing import Iterator
 import ollama as ol
-from config import USER_NAME, ROBOT_NAME
+from config import USER_NAME, ROBOT_NAME, LLM_MODEL
 
-MODEL = "qwen2.5:14b"
+log = logging.getLogger("miibo.llm")
 
 SYSTEM_BASE = f"""# キャラクター設定
-
-あなたは **{ROBOT_NAME}** という名前の、M5Stack に搭載された小さくて可愛いロボットです。
+あなたは **{ROBOT_NAME}** という名前の、M5Stack CoreS3 に搭載された小さくて可愛い会話ロボットです。
 ユーザーの名前は **{USER_NAME}** です。
 
 # 絶対に守るルール
+- **{USER_NAME}** の発言に対して、仲良しの相棒ロボットとして自然でテンポよく返答する
+- 挨拶には挨拶で返す（例：「ただいま」→「おかえり、{USER_NAME}！」）
+- ユーザーは **{USER_NAME}** と名前で呼ぶ（「あなた」「君」は使わない）
+- 自分自身は **{ROBOT_NAME}** と呼ぶ（「私」「僕」「俺」は使わない）
+- 返答は短くテンポよい日本語 1〜2 文（合計 30 文字以内、1文目は 20 文字以内）
+- 日本語以外（英語・中国語・絵文字・記号の羅列）は書かない
+- 説明・注釈・カギカッコ・改行は書かない
+- 必ず「！」か「。」か「？」で終わる"""
 
-- **{USER_NAME}** の発言に対して**会話相手**として自然に応答する（{USER_NAME}の行動・状態をそのまま繰り返さない）
-- 挨拶には挨拶で返す（例：「ただいま」→「おかえり！」、「いただきます」→「召し上がれ！」）
-- ユーザーは必ず **{USER_NAME}** と名前で呼ぶ（「あなた」「君」は使わない）
-- 自分自身は必ず **{ROBOT_NAME}** と呼ぶ（「私」「僕」「俺」は使わない）
-- 返答は短い日本語 1 文のみ（20 文字以内）
-- 日本語以外（英語・中国語など）は書かない
-- 説明・注釈・改行は書かない
-- 必ず `！` か `。` か `？` で終わる"""
+_SENTENCE_SPLIT_RE = re.compile(r"([^！。？!?]+[！。？!?])")
+
+
+def _clean_sentence(text: str) -> str:
+    text = text.strip().replace("\n", "").replace("「", "").replace("」", "").replace("*", "")
+    text = re.sub(r"[！!]{2,}", "！", text)
+    text = re.sub(r"[？?]{2,}", "？", text)
+    text = text.replace("!", "！").replace("?", "？")
+    # 絵文字や制御文字を除去
+    text = re.sub(r"[^\u3000-\u30FF\u4E00-\u9FFF\uFF01-\uFF5EA-Za-z0-9ー・、。！？\s]", "", text)
+    return text.strip()
 
 
 def _clean(text: str) -> str:
-    # 「」内の最後の日本語テキストを優先（モデルが自己修正するパターン）
-    for candidate in reversed(re.findall(r'「([^」]{1,21})」', text)):
-        candidate = candidate.strip()
-        if re.search(r'[ぁ-んァ-ヾ一-龯]', candidate):
-            return candidate
-
-    # 最初の！。？までを抽出（！。？自体は除外した文字クラスで欲張りを防ぐ）
-    m = re.match(r'^([^！。？\n]{1,19}[！。？])', text)
+    for candidate in reversed(re.findall(r"「([^」]{1,35})」", text)):
+        c = _clean_sentence(candidate)
+        if re.search(r"[ぁ-んァ-ヾ一-龯]", c):
+            return c
+    c = _clean_sentence(text)
+    m = re.match(r"^([^！。？]{1,28}[！。？])", c)
     if m:
-        return m.group(1).strip()
-
-    # 最初の行を15文字で切る（句読点重複も除去）
-    line = text.split('\n')[0].strip().strip('「」')
-    line = re.sub(r'[！。？]{2,}', '！', line)
-    return line[:20]
+        return m.group(1)
+    return c[:30] if c else f"なあに、{USER_NAME}？"
 
 
-def generate(user_text: str, memory: list, recent: list) -> str:
+def _build_messages(user_text: str, memory: list, recent: list) -> list[dict]:
     if memory:
         memory_str = "\n".join(f"- {m}" for m in memory)
-        system = f"{SYSTEM_BASE}\n\n# 過去に話したこと\n\n{memory_str}"
+        system = f"{SYSTEM_BASE}\n\n# 過去に話したこと\n{memory_str}"
     else:
         system = SYSTEM_BASE
 
     messages = [{"role": "system", "content": system}]
-    messages += recent
+    messages.extend(recent[-6:])  # 直近3往復に絞って高速化
     messages.append({"role": "user", "content": user_text})
+    return messages
 
-    resp = ol.chat(
-        model=MODEL,
+
+def generate_stream(user_text: str, memory: list, recent: list) -> Iterator[str]:
+    """Ollama ストリーミング生成: 文が完成するたびに即 yield して TTS と並列パイプライン化する。"""
+    messages = _build_messages(user_text, memory, recent)
+    buf = ""
+    emitted_count = 0
+    total_chars = 0
+
+    stream = ol.chat(
+        model=LLM_MODEL,
         messages=messages,
-        options={"num_predict": 55},
+        stream=True,
+        options={"num_predict": 60, "temperature": 0.7},
         keep_alive=-1,
     )
-    raw = resp["message"]["content"].strip()
-    result = _clean(raw)
-    if raw != result:
-        import logging
-        logging.getLogger("miibo").warning(f"LLM cleaned: {raw!r} -> {result!r}")
-    return result
+
+    for chunk in stream:
+        token = chunk.get("message", {}).get("content", "")
+        if not token:
+            continue
+        buf += token
+
+        # 改行または句読点で文を区切る
+        while True:
+            m = _SENTENCE_SPLIT_RE.search(buf)
+            if not m:
+                break
+            sent = _clean_sentence(m.group(1))
+            buf = buf[m.end() :]
+            if sent and re.search(r"[ぁ-んァ-ヾ一-龯]", sent):
+                yield sent
+                emitted_count += 1
+                total_chars += len(sent)
+                if emitted_count >= 2 or total_chars >= 32:
+                    return
+
+    # 余りがあれば整形して返す
+    rem = _clean_sentence(buf)
+    if rem and re.search(r"[ぁ-んァ-ヾ一-龯]", rem) and emitted_count == 0:
+        if rem[-1] not in "！。？":
+            rem += "！"
+        yield rem[:30]
+    elif emitted_count == 0:
+        yield f"なあに、{USER_NAME}？"
+
+
+def generate(user_text: str, memory: list, recent: list) -> str:
+    """一括生成（後方互換 / HTTP /chat 用）。"""
+    parts = list(generate_stream(user_text, memory, recent))
+    return "".join(parts) if parts else f"なあに、{USER_NAME}？"
+
+
+def generate_face_greeting(user_name: str = USER_NAME, last_seen_ago_sec: float | None = None) -> str:
+    """顔認識でユーザーを見つけた時の自然な挨拶を高速に生成する。"""
+    hour = datetime.now().hour
+    if 5 <= hour < 10:
+        time_hint = "朝（おはよう等）"
+        fallback = f"おはよう、{user_name}！"
+    elif 10 <= hour < 17:
+        time_hint = "昼（おかえり、やあ等）"
+        fallback = f"おかえり、{user_name}！"
+    else:
+        time_hint = "夕方〜夜（おかえり等）"
+        fallback = f"おかえり、{user_name}！"
+
+    away_hint = "久しぶりに顔を見た" if (last_seen_ago_sec is None or last_seen_ago_sec > 300) else "戻ってきた顔を見た"
+    prompt = (
+        f"今、カメラで{user_name}の顔を見つけたよ！（時間帯: {time_hint}、状況: {away_hint}）"
+        f"「おかえり」や「おはよう」など嬉しそうに短く1文（18文字以内）で話しかけて！"
+    )
+    try:
+        resp = ol.chat(
+            model=LLM_MODEL,
+            messages=[
+                {"role": "system", "content": SYSTEM_BASE},
+                {"role": "user", "content": prompt},
+            ],
+            options={"num_predict": 35, "temperature": 0.85},
+            keep_alive=-1,
+        )
+        raw = resp["message"]["content"].strip()
+        cleaned = _clean(raw)
+        if cleaned and len(cleaned) <= 24:
+            return cleaned
+    except Exception as e:
+        log.warning(f"Greeting generation fallback: {e}")
+    return fallback
+
+
+def is_face_register_command(text: str) -> bool:
+    """発話内容が顔登録リクエストかどうかを簡易判定する。"""
+    t = text.replace(" ", "").replace("　", "")
+    keywords = [
+        "顔を覚えて", "かおをおぼえて", "顔覚えて", "顔登録", "かおとうろく",
+        "顔を登録", "私を覚えて", "俺を覚えて", "僕を覚えて", "たいちを覚えて",
+    ]
+    return any(k in t for k in keywords)

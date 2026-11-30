@@ -1,7 +1,11 @@
 fastapi
 uvicorn[standard]
+websockets
 faster-whisper
 chromadb
 ollama
 httpx
 python-multipart
+numpy
+opencv-python-headless
+pillow

@@ -1,0 +1,21 @@
+// camera.h — M5Stack CoreS3 内蔵カメラ (GC0308) ドライバ
+#pragma once
+
+#include "esp_err.h"
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// カメラ初期化 (board_i2c_init / board_power_on の後に呼ぶこと)
+esp_err_t camera_module_init(void);
+
+// カメラが利用可能か
+bool camera_module_is_ready(void);
+
+// 現在の解像度と JPEG/RAW のキャプチャを取得して JPEG バッファに格納
+// out_buf は呼び出し側で free() すること
+// 戻り値: ESP_OK で成功
+esp_err_t camera_capture_jpeg(uint8_t **out_buf, size_t *out_len, uint8_t quality);
+
+// I2C バススキャン (診断ログ出力)
+void camera_i2c_scan(void);
