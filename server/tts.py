@@ -1,10 +1,42 @@
 import logging
+import re
 import time
 from collections import OrderedDict
 import httpx
 from config import VOICEVOX_URLS, SPEAKER_ID, SPEECH_SPEED, TTS_SAMPLE_RATE
 
 log = logging.getLogger("miibo.tts")
+
+# OpenJTalk (VOICEVOX 内蔵辞書) の漢字誤読・記号誤読・アーティスト名読みを合成直前に補正する
+# （LCD 吹き出しの表示文字は元の自然な漢字・英字のまま保持される）
+_KON_COMPOUND_NEXT = "日度回週月年朝晩夜後期季春夏秋冬世生般昔次"
+_IMA_RE = re.compile(rf"今(?![{_KON_COMPOUND_NEXT}])")
+
+_TTS_REPLACEMENTS: list[tuple[re.Pattern, str]] = [
+    # 「長押し」が「ナゲシシ」と誤読される問題 & 前の助詞「を」と繋がって「をなが／おし」になる問題を防止
+    (re.compile(r"([をにでへ、,])?長押し"), lambda m: (m.group(1) or "") + ("、" if (m.group(1) and m.group(1) not in "、,") else "") + "ながおし"),
+    # 「6.3℃」が「ロクテンサンドシイ」と読まれる問題を防止
+    (re.compile(r"℃|°C"), "ど"),
+    # アーティスト名・英語表記を正しい日本語読みへ
+    (re.compile(r"SixTONES", re.IGNORECASE), "ストーンズ"),
+    (re.compile(r"Snow\s*Man", re.IGNORECASE), "スノーマン"),
+    (re.compile(r"YOASOBI", re.IGNORECASE), "ヨアソビ"),
+    (re.compile(r"Mrs\.?\s*GREEN\s*APPLE", re.IGNORECASE), "ミセスグリーンアップル"),
+    (re.compile(r"King\s*&\s*Prince", re.IGNORECASE), "キングアンドプリンス"),
+    (re.compile(r"\bAdo\b"), "アド"),
+    (re.compile(r"Imitation\s*Rain", re.IGNORECASE), "イミテーションレイン"),
+    (re.compile(r"Wi-?Fi", re.IGNORECASE), "ワイファイ"),
+    # 単独の「今」(今ミーボ / 今の / 今充電 / 今外は 等) が「コン」と誤読されるのを防止
+    (_IMA_RE, "いま"),
+]
+
+
+def normalize_for_tts(text: str) -> str:
+    """VOICEVOX の誤読を防ぐ読み補正を適用する。"""
+    s = text
+    for pat, repl in _TTS_REPLACEMENTS:
+        s = pat.sub(repl, s)
+    return s
 
 # 持続接続クライアント (TCP ハンドシェイク省略でレイテンシ削減)
 _client = httpx.Client(timeout=15.0)
@@ -38,11 +70,12 @@ def get_active_voicevox_url() -> str:
 
 
 def synthesize(text: str) -> bytes:
-    """テキストから 16kHz モノラル WAV バイト列を生成する。"""
+    """テキストから 24kHz モノラル WAV バイト列を生成する（OpenJTalk 誤読補正付き）。"""
     url = get_active_voicevox_url()
+    spoken = normalize_for_tts(text)
     q = _client.post(
         f"{url}/audio_query",
-        params={"text": text, "speaker": SPEAKER_ID},
+        params={"text": spoken, "speaker": SPEAKER_ID},
         timeout=10.0,
     ).json()
     q["speedScale"] = SPEECH_SPEED

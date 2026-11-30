@@ -300,6 +300,20 @@ git checkout <タグ名>
   - v3.1 へ戻す: `git checkout release/v3.1-exact-melody-artists`
   - v3.0 へ戻す: `git checkout release/v3.0-petting-sleep-celebrate`
 
+### [Release v3.2] 2026-12-01 06:58 — VOICEVOX 誤読修正（「今」→「こん」/「長押し」→「なげしし」/「℃」/ SixTONES 等）
+- **Git タグ**: `release/v3.2-tts-pronunciation-fix`
+- **変更ファイル**:
+  - `server/tts.py`: VOICEVOX (OpenJTalk) への送信直前に読みを補正する `normalize_for_tts()` を追加（LCD 吹き出しの漢字表記は維持したまま発声のみ正確に補正）
+    - 単独の「今」（「今ミーボ」「今の」「今充電」等）が「コン」と誤読される問題を「いま」へ補正（「今日」「今度」「今週」「今朝」「今夜」等の複合語は維持）
+    - 「長押し」が「ナゲシシ」と誤読される問題を「ながおし」へ補正
+    - 「℃」が「ドシー」と読まれる問題を「ど」へ補正、`SixTONES`→「ストーンズ」等の英語アーティスト名読みを追加
+- **検証結果**:
+  - VOICEVOX `/audio_query` 読み確認: 「今ミーボの気分は38！」→`イ'マ/ミ'イボノ…`、「画面を長押ししてね！」→`ガメンオ'、ナ'ガ/オシ_シテネ'`、「6.3℃」→`ロ'_クテン/サン'ド`、「SixTONES」→`_スト'オンズ` すべて正確な読みを確認
+- **ロールバック方法**:
+  - v3.2 へ戻す: `git checkout release/v3.2-tts-pronunciation-fix`
+  - v3.1 へ戻す: `git checkout release/v3.1-exact-melody-artists`
+
+
 
 
 
