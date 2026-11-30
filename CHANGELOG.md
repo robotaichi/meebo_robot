@@ -257,6 +257,32 @@ git checkout <タグ名>
   - v2.9 へ戻す: `git checkout release/v2.9-sheets-control-stt-repair`
   - v2.8 へ戻す: `git checkout release/v2.8-voiceid-mood-scenes`
 
+### [Release v3.0] 2026-12-01 01:07 — 可愛い笑顔改修＆通常顔自動復帰 / 本物の童謡レパートリー拡充 / おやすみモード / 未知の声自動質問＆登録 / お祝いクラッカー演出 / なでなで＆手のアイコン（タッチ録音廃止）
+- **Git タグ**: `release/v3.0-petting-sleep-celebrate`
+- **変更ファイル**:
+  - `firmware/main/display.h`, `firmware/main/display.c`:
+    - 笑顔の目を太く丸みのあるふっくらアーチ（丸端キャップ付き）＋小さめ可愛いニコ口へ全面刷新
+    - **おやすみモード演出** `display_draw_sleeping()`（すやすや閉じた目 `⌣ ⌣`＋ゆっくり上下する寝息口＋浮かぶ `Z z z`）を実装
+    - **お祝い演出** `DISPLAY_SCENE_CELEBRATE`（左右コーナーから飛び出すクラッカー🎉＋カラフル紙テープ＋紙吹雪＋キラキラ星）を実装
+    - **なでなで演出** `display_draw_petting()`（タッチ座標に追従する可愛い手のアイコン＋照れ笑顔＋左右に浮かぶピンクのハート `♥`）を実装
+  - `firmware/main/main.c`, `firmware/main/settings.h`, `firmware/main/settings.c`, `firmware/main/realtime.h`, `firmware/main/realtime.c`:
+    - **タッチによる音声録音を廃止**し、画面タッチ＆なで動作をすべて「なでなで」へ変更（手のアイコン表示＋喜ぶ反応＆サーバー通知）
+    - 笑顔などの表情が残り続けないよう、発話終了・なで終了後約 3.2 秒で自動的に通常のまばたき顔へ戻るよう修正
+    - **おやすみモード**を実装（音声「おやすみモード」「仕事するから静かにして」／設定パネル／スプレッドシート／管理画面から ON、おやすみ中はマイク＆カメラ送信を完全停止し声に一切反応しない。1.2秒長押し・設定パネル・スプレッドシートから起床）
+  - `server/singer.py`, `server/llm.py`:
+    - 実在する定番童謡 11 曲（きらきら星・かえるのうた・チューリップ・ドレミの歌・ちょうちょう・むすんでひらいて・ぞうさん・どんぐりころころ・ハッピーバースデー・ジングルベル・たなばたさま）を本物の歌詞＆本物のメロディへ拡充＋リスト外の現存曲は本物の歌詞優先で歌唱、オリジナルテーマなら即興ソング
+    - 「あなたは誰？」への返答から名前を抽出する `extract_person_name()` を追加
+  - `server/voice_id.py`, `server/mood_scene.py`, `server/main.py`, `server/gas/Code.gs`:
+    - 登録済みと違う声だと判断した場合、ミーボから「はじめましての声だね！あなたは誰？お名前教えて！」と尋ね、返答された名前で最初＋返答の 2 サンプル声紋を自動登録
+    - お祝い (`celebrate`) 演出・おやすみモード (`ON`/`OFF`) を会話文脈・Web 管理画面・Google スプレッドシート `🤖 ミーボ操作` メニューへ統合
+- **実機検証結果**:
+  - CoreS3 v3.0 ファームウェアビルド・書き込み（0エラー・0警告）・ライブ接続・Google スプレッドシート GASv2 同期確認
+  - 童謡 4 曲・おやすみコマンド判定・お祝いクラッカー演出・通常顔復帰 (`display_mood: normal`)・名前抽出テスト全問合格
+- **ロールバック方法**:
+  - v3.0 へ戻す: `git checkout release/v3.0-petting-sleep-celebrate`
+  - v2.9 へ戻す: `git checkout release/v2.9-sheets-control-stt-repair`
+
+
 
 
 

@@ -13,6 +13,7 @@ typedef enum {
     RT_EVENT_SPEECH_START,  // 発話開始 (text, happy, mood, scene あり)
     RT_EVENT_SPEECH_TEXT,   // 2文目以降のテキスト更新
     RT_EVENT_EXPRESSION,    // 気分・イベント演出シーンの即時更新
+    RT_EVENT_SLEEP,         // おやすみモード切替 (happy=true でおやすみ開始, false で起床)
     RT_EVENT_IDLE,          // 空発話・非音声キャンセルで即 IDLE 復帰
     RT_EVENT_ERROR,         // エラー表示
 } rt_event_type_t;
@@ -58,3 +59,7 @@ bool realtime_poll_event(rt_event_t *out_ev);
 // 現在スピーカーで再生中か / 最後に再生終了した時刻 (ms)
 bool    realtime_is_speaking(void);
 int64_t realtime_last_speak_end_ms(void);
+
+// なでなで通知 & おやすみモード状態通知
+void realtime_send_petted(void);
+void realtime_send_sleep_state(bool sleeping);

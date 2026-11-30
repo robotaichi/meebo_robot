@@ -7,5 +7,7 @@ void settings_open(spi_device_handle_t spi);
 void settings_close(spi_device_handle_t spi);
 bool settings_is_open(void);
 bool settings_get_handsfree(void);
+bool settings_get_sleep(void);
+void settings_set_sleep(bool sleeping);
 void settings_handle_touch(spi_device_handle_t spi, int tx, int ty,
                            bool touched, bool was_touched);

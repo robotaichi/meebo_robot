@@ -151,6 +151,9 @@ class VoiceIdentifier:
         self.threshold = threshold
         self.profiles: dict[str, list[np.ndarray]] = {}
         self.last_embedding: Optional[np.ndarray] = None
+        self.pending_unknown_embedding: Optional[np.ndarray] = None
+        self.awaiting_name_until: float = 0.0
+        self.last_asked_unknown_ts: float = 0.0
         self.last_result: dict = {
             "speaker": config.USER_NAME,
             "recognized": False,
@@ -275,19 +278,19 @@ class VoiceIdentifier:
         best_score = scores[best_name]
         recognized = best_score >= self.threshold
 
-        # 登録話者が 1 人だけのときは少し寛容に、複数人いるときは閾値で厳密に切り替え
+        # 登録話者が 1 人以上いて誰とも似ていない場合: 未知の話者として名前を尋ねる対象にする
         if recognized:
             active_speaker = best_name
-        elif len(profiles_snap) == 1:
-            active_speaker = config.USER_NAME
+            is_unknown = False
         else:
-            # 複数登録されていて誰にも似ていない未知の声
             active_speaker = "おともだち"
+            is_unknown = True
 
         res = {
             "speaker": active_speaker,
             "best_candidate": best_name,
             "recognized": recognized,
+            "is_unknown": is_unknown,
             "score": best_score,
             "scores": scores,
             "ms": elapsed_ms,
@@ -297,6 +300,65 @@ class VoiceIdentifier:
         self.last_result = res
         log.info(f"VoiceID ({elapsed_ms}ms): speaker={active_speaker} recognized={recognized} scores={scores}")
         return res
+
+    def begin_ask_unknown_name(self):
+        """未知の声に対して「あなたは誰？」と尋ねた状態を記録する（45秒間有効）。"""
+        now = time.time()
+        with self._lock:
+            self.pending_unknown_embedding = self.last_embedding
+            self.awaiting_name_until = now + 45.0
+            self.last_asked_unknown_ts = now
+
+    def is_awaiting_name(self) -> bool:
+        with self._lock:
+            return self.pending_unknown_embedding is not None and time.time() < self.awaiting_name_until
+
+    def can_ask_unknown_now(self) -> bool:
+        """連続で「あなたは誰？」と聞き続けないよう 20 秒のクールダウンを設ける。"""
+        with self._lock:
+            return (time.time() - self.last_asked_unknown_ts) >= 20.0
+
+    def cancel_awaiting_name(self):
+        with self._lock:
+            self.pending_unknown_embedding = None
+            self.awaiting_name_until = 0.0
+
+    def register_pending_speaker(self, name: str, current_pcm16: Optional[bytes] = None, sr: int = 16000) -> dict:
+        """「あなたは誰？」への返答で名前を言われたら、最初の声＋今の声の2サンプルをまとめて自動登録！"""
+        name = (name or "").strip()
+        if not name:
+            return {"ok": False, "error": "名前が空です"}
+        with self._lock:
+            first_emb = self.pending_unknown_embedding
+            self.pending_unknown_embedding = None
+            self.awaiting_name_until = 0.0
+
+        second_emb = self.extract_embedding(current_pcm16, sr=sr) if current_pcm16 else self.last_embedding
+        added = 0
+        with self._lock:
+            vecs = self.profiles.setdefault(name, [])
+            if first_emb is not None:
+                vecs.append(first_emb)
+                added += 1
+            if second_emb is not None:
+                vecs.append(second_emb)
+                added += 1
+            if len(vecs) > MAX_SAMPLES_PER_SPEAKER:
+                self.profiles[name] = vecs[-MAX_SAMPLES_PER_SPEAKER:]
+            count = len(self.profiles[name])
+        if added == 0:
+            return {"ok": False, "error": "声紋サンプルが取得できませんでした"}
+        self._save_profiles()
+        self.last_result = {
+            "speaker": name,
+            "recognized": True,
+            "is_unknown": False,
+            "score": 1.0,
+            "scores": {name: 1.0},
+            "updated_at": time.time(),
+        }
+        log.info(f"Auto-registered unknown speaker as {name!r} (+{added}, total={count})")
+        return {"ok": True, "name": name, "count": count, "profiles": self.list_profiles()}
 
     def register_speaker(self, name: str, pcm16_bytes: Optional[bytes] = None, sr: int = 16000) -> dict:
         """直前の発話声紋（または指定 PCM）を指定した名前で登録・追記する。"""

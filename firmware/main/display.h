@@ -91,6 +91,7 @@ typedef enum {
     DISPLAY_SCENE_SUNNY,      // 快晴: 太陽＋空を飛ぶ鳥
     DISPLAY_SCENE_RAIN,       // 雨: 傘＋ザーザー降る雨
     DISPLAY_SCENE_TYPHOON,    // 台風: ビュービュー強風＋渦巻き目(@_@)
+    DISPLAY_SCENE_CELEBRATE,  // お祝い: 左右クラッカー＋紙吹雪＋キラキラ星
 } display_scene_t;
 
 // 気分アニメーション描画（IDLE/発話時の目・口・涙・💢を描画、mouth_busy=true時は口パクを優先）
@@ -100,6 +101,14 @@ void display_clear_mood(spi_device_handle_t spi);
 // 特別イベント・天気・時間帯シーンの背景＆演出アニメーション描画
 void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t now_ms);
 void display_clear_scene(spi_device_handle_t spi);
+
+// おやすみモードアニメーション (すやすや閉じた目 + ゆったり呼吸口 + 浮かぶ Zzz)
+void display_draw_sleeping(spi_device_handle_t spi, int64_t now_ms);
+void display_clear_sleeping(spi_device_handle_t spi);
+
+// なでなで演出 (タッチ位置に可愛い手のアイコン + 照れ笑顔 + 浮かぶハート ♥)
+void display_draw_petting(spi_device_handle_t spi, int tx, int ty, int64_t now_ms);
+void display_clear_petting(spi_device_handle_t spi);
 
 // 拡大した UTF-8 文字列描画 (1バイト/3バイト日本語混在)
 void display_draw_string_utf8_scaled(spi_device_handle_t spi, int x, int y, const char *str, int scale, uint16_t color, uint16_t bg_color);

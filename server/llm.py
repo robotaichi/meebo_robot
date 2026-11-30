@@ -143,28 +143,63 @@ def generate_stream(user_text: str, memory: list, recent: list, live_context: st
 
 
 def generate_improv_lyric(theme: str) -> str:
-    """テーマに合わせた短いひらがな即興ソングの歌詞を生成する。"""
+    """
+    曲名・テーマに応じた歌唱用ひらがな歌詞を生成する。
+    現存する実在の童謡・歌であれば実際の有名な1番の歌い出しを忠実にひらがなで返し、
+    存在しないオリジナルテーマ（「ラーメン」等）の場合のみ可愛いオリジナル歌詞を作る。
+    """
     prompt = (
-        f"「{theme}」をテーマにした、可愛い子供向けソングの短い歌詞をひらがなだけで 16文字くらいで作って！"
-        f"記号や改行や説明は一切書かず、歌詞のひらがなだけ出力して。"
+        f"「{theme}」の歌を歌いたいです。\n"
+        f"- もし「{theme}」が実在する有名な日本の童謡・唱歌・定番曲なら、創作せず**実際の本物の歌詞の歌い出し**をひらがなだけで 24 文字くらい出力して。\n"
+        f"- 実在しないオリジナルテーマなら、可愛いオリジナルソングの歌詞をひらがなだけで 18 文字くらい作って。\n"
+        f"記号・改行・説明・タイトルは一切書かず、歌詞のひらがなだけ1行で出力して。"
     )
     try:
         resp = ol.chat(
             model=LLM_MODEL,
             messages=[
-                {"role": "system", "content": "あなたは可愛い歌の作詞家です。ひらがなだけで短い歌詞を1行出力します。"},
+                {"role": "system", "content": "あなたは日本の童謡と歌に詳しい作詞家です。実在する曲なら正確な本物の歌詞を、創作テーマなら可愛いオリジナル歌詞をひらがなだけで1行出力します。"},
                 {"role": "user", "content": prompt},
             ],
-            options={"num_ctx": 1024, "num_predict": 40, "temperature": 0.9},
+            options={"num_ctx": 1024, "num_predict": 55, "temperature": 0.35},
             keep_alive=-1,
         )
         raw = resp["message"]["content"].strip()
         hira = "".join(re.findall(r"[ぁ-んー]", raw))
         if len(hira) >= 6:
-            return hira[:20]
+            return hira[:28]
     except Exception as e:
-        log.warning(f"Improv lyric generation failed: {e}")
+        log.warning(f"Song lyric generation failed: {e}")
     return f"{theme}だいすき たのしいな"
+
+
+def extract_person_name(reply_text: str) -> str | None:
+    """「あなたは誰？」に対する返答から人の呼び名だけを正確に抽出する。"""
+    t = (reply_text or "").strip()
+    if not t:
+        return None
+    try:
+        resp = ol.chat(
+            model=LLM_MODEL,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "ユーザーの発言から、その人の名前・呼び名（例: たいち、お母さん、ゆうき、パパ）だけを1語で出力してください。"
+                        "名前が含まれていない場合や質問の場合は NONE とだけ出力してください。"
+                    ),
+                },
+                {"role": "user", "content": f"発言: {t}\n呼び名:"},
+            ],
+            options={"num_ctx": 512, "num_predict": 16, "temperature": 0.0},
+            keep_alive=-1,
+        )
+        ans = resp["message"]["content"].strip().splitlines()[0].strip("「」『』。、！？!? ")
+        if ans and ans.upper() != "NONE" and 1 <= len(ans) <= 10:
+            return ans
+    except Exception as e:
+        log.warning(f"Name extraction failed: {e}")
+    return None
 
 
 def generate(user_text: str, memory: list, recent: list, live_context: str = "", user_name: str = USER_NAME) -> str:

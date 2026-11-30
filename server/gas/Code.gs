@@ -146,12 +146,16 @@ function onOpen() {
     .addItem('🔊 ミーボにしゃべらせる...', 'menuSpeak_')
     .addItem('🎵 口笛を吹かせる', 'menuWhistle_')
     .addSeparator()
+    .addItem('💤 おやすみモード ON（反応停止）', 'menuSleepOn_')
+    .addItem('☀️ おやすみ解除（起こす）', 'menuSleepOff_')
+    .addSeparator()
     .addSubMenu(ui.createMenu('🎭 気分を変える')
       .addItem('😊 ごきげん（笑顔）', 'menuMoodHappy_')
       .addItem('😢 悲しい（泣く）', 'menuMoodSad_')
       .addItem('😠 怒る（プンプン）', 'menuMoodAngry_')
       .addItem('😐 ふつうに戻す', 'menuMoodNormal_'))
     .addSubMenu(ui.createMenu('✨ イベント・天気演出')
+      .addItem('🎉 お祝い（クラッカー＆紙吹雪）', 'menuSceneCelebrate_')
       .addItem('🎂 誕生日', 'menuSceneBirthday_')
       .addItem('🎄 クリスマス', 'menuSceneChristmas_')
       .addItem('🎋 七夕', 'menuSceneTanabata_')
@@ -184,10 +188,13 @@ function menuSpeak_() {
   }
 }
 function menuWhistle_()        { enqueueCommand_('気分変更', 'whistle'); }
+function menuSleepOn_()        { enqueueCommand_('おやすみモード', 'ON'); }
+function menuSleepOff_()       { enqueueCommand_('おやすみモード', 'OFF'); }
 function menuMoodHappy_()      { enqueueCommand_('気分変更', 'happy'); }
 function menuMoodSad_()        { enqueueCommand_('気分変更', 'sad'); }
 function menuMoodAngry_()      { enqueueCommand_('気分変更', 'angry'); }
 function menuMoodNormal_()     { enqueueCommand_('気分変更', 'normal'); }
+function menuSceneCelebrate_() { enqueueCommand_('イベント演出', 'celebrate'); }
 function menuSceneBirthday_()  { enqueueCommand_('イベント演出', 'birthday'); }
 function menuSceneChristmas_() { enqueueCommand_('イベント演出', 'christmas'); }
 function menuSceneTanabata_()  { enqueueCommand_('イベント演出', 'tanabata'); }

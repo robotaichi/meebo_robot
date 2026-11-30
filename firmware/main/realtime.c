@@ -219,6 +219,7 @@ static int parse_scene_str(const char *s)
     if (strcmp(s, "sunny") == 0)     return 5;
     if (strcmp(s, "rain") == 0)      return 6;
     if (strcmp(s, "typhoon") == 0)   return 7;
+    if (strcmp(s, "celebrate") == 0) return 8;
     return 0;
 }
 
@@ -342,9 +343,14 @@ static void handle_server_json(const char *json_str)
         cJSON *du = cJSON_GetObjectItem(root, "duration_ms");
         int mood_v = (md && cJSON_IsString(md)) ? parse_mood_str(md->valuestring) : -1;
         int scene_v = (sc && cJSON_IsString(sc)) ? parse_scene_str(sc->valuestring) : -1;
-        int dur = (du && cJSON_IsNumber(du) && du->valueint > 0) ? du->valueint : 13000;
+        int dur = (du && cJSON_IsNumber(du) && du->valueint > 0) ? du->valueint : 12000;
         ESP_LOGI(TAG, "expression: mood=%d scene=%d dur=%d", mood_v, scene_v, dur);
         push_event_ex(RT_EVENT_EXPRESSION, "", false, mood_v, scene_v, dur);
+    } else if (strcmp(t, "sleep") == 0) {
+        cJSON *sl = cJSON_GetObjectItem(root, "sleeping");
+        bool is_sl = (sl && cJSON_IsBool(sl) && cJSON_IsTrue(sl));
+        ESP_LOGI(TAG, "Server sleep command -> %d", is_sl);
+        push_event(RT_EVENT_SLEEP, "", is_sl);
     } else if (strcmp(t, "speech_text") == 0) {
         cJSON *tx = cJSON_GetObjectItem(root, "text");
         if (tx && cJSON_IsString(tx)) {
@@ -498,6 +504,7 @@ static void send_device_telemetry(void)
     cJSON_AddStringToObject(root, "mode", s_using_remote ? "WSS" : "LAN");
     cJSON_AddNumberToObject(root, "volume", audio_get_volume());
     cJSON_AddBoolToObject(root, "handsfree", settings_get_handsfree());
+    cJSON_AddBoolToObject(root, "sleeping", settings_get_sleep());
     cJSON_AddNumberToObject(root, "free_psram_kb",
                             (int)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 
@@ -926,4 +933,15 @@ bool realtime_is_speaking(void)
 int64_t realtime_last_speak_end_ms(void)
 {
     return s_last_speak_end_ms;
+}
+
+void realtime_send_petted(void)
+{
+    ws_send_text_safe("{\"type\":\"petted\"}");
+}
+
+void realtime_send_sleep_state(bool sleeping)
+{
+    ws_send_text_safe(sleeping ? "{\"type\":\"sleep\",\"sleeping\":true}"
+                               : "{\"type\":\"sleep\",\"sleeping\":false}");
 }

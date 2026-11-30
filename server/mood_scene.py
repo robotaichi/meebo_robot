@@ -62,16 +62,31 @@ _HAPPY_WORDS = (
 # ── 会話文脈イベント・シーン判定キーワード ──
 
 _SCENE_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("celebrate", ("お祝い", "おいわい", "祝って", "いわって", "クラッカー", "乾杯", "かんぱい", "合格", "優勝", "記念日", "おめでとう")),
     ("birthday", ("誕生日", "たんじょうび", "バースデー", "ハッピーバースデー", "歳になった", "才になった")),
     ("christmas", ("クリスマス", "サンタ", "トナカイ", "メリークリスマス", "クリスマスツリー", "イブ")),
     ("tanabata", ("七夕", "たなばた", "織姫", "おりひめ", "彦星", "ひこぼし", "天の川", "あまのがわ", "短冊", "たんざく")),
     ("typhoon", ("台風", "たいふう", "暴風", "嵐", "あらし", "ビュービュー", "強風", "目が回る", "めがまわる", "目がまわ")),
     ("rain", ("雨", "あめ", "ザーザー", "ざーざー", "傘", "かさ", "どしゃ降り", "梅雨", "にわか雨", "霧雨")),
     ("sunny", ("快晴", "かいせい", "いい天気", "晴天", "青空", "あおぞら", "晴れ", "はれ", "ぽかぽか", "ピクニック", "鳥が飛")),
-    ("night", ("夜空", "よぞら", "おやすみ", "星空", "ほしぞら", "三日月", "満月", "お月様", "こんばんは", "夜だね", "ねむい", "眠い", "星がきれい")),
+    ("night", ("夜空", "よぞら", "星空", "ほしぞら", "三日月", "満月", "お月様", "こんばんは", "夜だね", "ねむい", "眠い", "星がきれい")),
 ]
 
 _WEATHER_TALK_WORDS = ("天気", "てんき", "気温", "外", "空", "そら")
+
+_SLEEP_COMMANDS = (
+    "おやすみモード", "お休みモード", "ねんねモード", "スリープモード",
+    "寝てて", "ねてて", "ねんねして", "眠ってて", "おやすみなさい",
+    "仕事するから静かにして", "在宅勤務", "会議だから静かにして", "静かにしてて", "おやすみ",
+)
+
+
+def is_sleep_command(text: str) -> bool:
+    t = (text or "").strip().replace(" ", "").replace("　", "")
+    # 「おやすみモード」や「おやすみ」などの睡眠コマンドを検出（「おやすみって何」等の質問は除外）
+    if "?" in t or "？" in t:
+        return False
+    return any(k in t for k in _SLEEP_COMMANDS)
 
 
 class MoodSceneManager:
@@ -161,14 +176,31 @@ class MoodSceneManager:
             cur_reason = self.reason
 
         scene = self.detect_scene(text, current_weather=current_weather)
+        # 誕生日＋お祝い同時言及は誕生日優先（「お祝いして！」単独なら celebrate クラッカー演出）
+        if scene == "celebrate" and any(k in text for k in ("誕生日", "たんじょうび", "バースデー")):
+            scene = "birthday"
         if scene != "none":
             with self._lock:
                 self.active_scene = scene
-                self.scene_until_ts = now + 13.0
+                self.scene_until_ts = now + 12.0
 
-        log.info(f"Mood/Scene: mood={cur_mood} (score={cur_score}, {cur_reason}) scene={scene} whistle={should_whistle}")
+        # 画面の表情 (display_mood):
+        # 通常の返答でずっと笑顔のままにならないよう、嬉しい・褒められた・お祝い発話のときだけ笑顔を出し、
+        # 普通の会話のときは通常顔 (normal) に戻す（悲しい・怒りはそのまま表情に出す）
+        if cur_mood in ("sad", "angry"):
+            display_mood = cur_mood
+        elif has_happy or scene in ("celebrate", "birthday", "christmas"):
+            display_mood = "happy"
+        else:
+            display_mood = "normal"
+
+        log.info(
+            f"Mood/Scene: mood={cur_mood} (score={cur_score}, display={display_mood}, {cur_reason}) "
+            f"scene={scene} whistle={should_whistle}"
+        )
         return {
             "mood": cur_mood,
+            "display_mood": display_mood,
             "score": cur_score,
             "scene": scene,
             "should_whistle": should_whistle,
@@ -217,9 +249,19 @@ class MoodSceneManager:
                 self.score = {"happy": 75, "normal": 15, "sad": -50, "angry": -55}[mood]
                 self.reason = f"手動テスト ({mood})"
                 self.last_update_ts = now
-            if scene in ("none", "birthday", "christmas", "tanabata", "night", "sunny", "rain", "typhoon"):
+            if scene in ("none", "birthday", "christmas", "tanabata", "night", "sunny", "rain", "typhoon", "celebrate"):
                 self.active_scene = scene
-                self.scene_until_ts = now + (13.0 if scene != "none" else 0.0)
+                self.scene_until_ts = now + (12.0 if scene != "none" else 0.0)
+
+    def on_petted(self) -> dict:
+        """なでなで（画面タッチ）されたときに気分を上げてごきげんにする。"""
+        now = time.time()
+        with self._lock:
+            self.score = min(100, max(self.score, 20) + 22)
+            self.mood = "happy"
+            self.reason = "なでなでされて嬉しい"
+            self.last_update_ts = now
+            return {"mood": self.mood, "score": self.score, "reason": self.reason}
 
     def build_mood_prompt(self) -> str:
         with self._lock:

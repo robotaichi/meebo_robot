@@ -1281,13 +1281,11 @@ static void draw_mood_eyes_happy(spi_device_handle_t spi, int box_cx, int box_cy
     int cx = THINK_EYE_W / 2;
     int cy = THINK_EYE_H / 2 + 4 + bounce_y;
 
-    // ニコニコ三日月アーチ目 (⌒)
-    for (int dx = -20; dx <= 20; dx++) {
-        float u = (float)dx / 20.0f;
-        int dy = (int)roundf(-14.0f * (1.0f - u * u));
-        for (int th = -3; th <= 2; th++) {
-            canvas_px(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + dx, cy + dy + th, fg_be);
-        }
+    // ふっくら丸みのある可愛い笑顔目 (太さ6px・ゆるやかアーチ8px・丸い端キャップ)
+    for (int dx = -15; dx <= 15; dx++) {
+        float u = (float)dx / 15.0f;
+        int dy = (int)roundf(-8.0f * (1.0f - u * u));
+        canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + dx, cy + dy, 3, fg_be);
     }
     spi_blit(spi, box_cx - THINK_EYE_W / 2, box_cy - THINK_EYE_H / 2,
              THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
@@ -1427,13 +1425,11 @@ static void draw_mood_mouth(spi_device_handle_t spi, display_mood_t mood, int64_
     int cy = THINK_MOUTH_H / 2;
 
     if (mood == DISPLAY_MOOD_HAPPY) {
-        // ニコッと笑顔の口
-        for (int dx = -19; dx <= 19; dx++) {
-            float u = (float)dx / 19.0f;
-            int dy = (int)roundf(7.0f * (1.0f - u * u)) - 3;
-            for (int th = -2; th <= 1; th++) {
-                canvas_px(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx + dx, cy + dy + th, fg_be);
-            }
+        // さりげなくて可愛い小さめニコッと口 (丸い端キャップ付き)
+        for (int dx = -13; dx <= 13; dx++) {
+            float u = (float)dx / 13.0f;
+            int dy = (int)roundf(5.0f * (1.0f - u * u)) - 2;
+            canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx + dx, cy + dy, 2, fg_be);
         }
     } else if (mood == DISPLAY_MOOD_SAD) {
         // しょんぼり震えるへの字口 (∩)
@@ -1710,6 +1706,33 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
             int ly = 12 + i * 11 + (int)(sinf((float)(tick + i * 4) * 0.4f) * 6.0f);
             SKY_CIRC(lx, ly, 3, (i % 2 == 0) ? c_lime : c_orange);
         }
+    } else if (scene == DISPLAY_SCENE_CELEBRATE) {
+        // お祝いシーン: 空いっぱいに弾けるクラッカーテープ＋紙吹雪＋キラキラ星！
+        static const uint16_t cel_cols[6] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xFD20, 0xF800 };
+        // 左右から中央上部へ飛び出すカラフル紙テープ
+        for (int i = 0; i < 6; i++) {
+            int prog = (tick * 3 + i * 11) % 36;
+            int lx = 12 + prog * 3;
+            int ly = 48 - (prog * 12) / 10 + (int)(sinf((float)(prog + i) * 0.4f) * 4.0f);
+            SKY_LINE(lx, ly, lx - 10, ly + 6, 2, to_be565(cel_cols[i % 6]));
+            int rx = 234 - prog * 3;
+            int ry = 48 - (prog * 12) / 10 + (int)(cosf((float)(prog + i) * 0.4f) * 4.0f);
+            SKY_LINE(rx, ry, rx + 10, ry + 6, 2, to_be565(cel_cols[(i + 2) % 6]));
+        }
+        // 舞い散る紙吹雪
+        for (int i = 0; i < 20; i++) {
+            int cx = (i * 13 + (int)(sinf((float)(tick + i * 3) * 0.22f) * 8.0f)) % 240;
+            if (cx < 4) cx += 240;
+            int cy = (tick * (1 + (i % 2)) + i * 17) % 54;
+            SKY_RECT(cx, cy, 5, 3, to_be565(cel_cols[i % 6]));
+        }
+        // キラキラ星
+        static const int cstars[4][2] = {{64,16},{122,12},{168,22},{206,14}};
+        for (int i = 0; i < 4; i++) {
+            int r = ((tick / 3 + i) % 2 == 0) ? 5 : 2;
+            SKY_LINE(cstars[i][0] - r, cstars[i][1], cstars[i][0] + r, cstars[i][1], 1, c_gold);
+            SKY_LINE(cstars[i][0], cstars[i][1] - r, cstars[i][0], cstars[i][1] + r, 1, c_gold);
+        }
     }
     (void)c_purple;
 
@@ -1775,6 +1798,33 @@ static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, b
             int sx = is_left ? 22 : 28;
             canvas_line(s_think_eye_canvas, cw, ch, sx - r, 20, sx + r, 20, 1, c_gold);
             canvas_line(s_think_eye_canvas, cw, ch, sx, 20 - r, sx, 20 + r, 1, c_gold);
+        } else if (scene == DISPLAY_SCENE_CELEBRATE) {
+            static const uint16_t cel_cols[5] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xF800 };
+            if (part == 1) {
+                // 下段にパーティー用クラッカー本体 (🎉 三角コーン) を描画！
+                uint16_t c_red = to_be565(0xF800);
+                for (int k = 0; k < 22; k++) {
+                    int w_cone = (k * 16) / 22 + 2;
+                    int px = is_left ? (8 + k) : (cw - 8 - k - w_cone);
+                    int py = 42 - k;
+                    uint16_t col = ((k / 4) % 2 == 0) ? c_gold : c_red;
+                    canvas_rect(s_think_eye_canvas, cw, ch, px, py, w_cone, 2, col);
+                }
+                // 飛び出す火花
+                int burst = (tick % 10);
+                for (int j = 0; j < 4; j++) {
+                    int fx = is_left ? (26 + burst * 2 + j * 3) : (cw - 26 - burst * 2 - j * 3);
+                    int fy = 18 - burst - j * 3;
+                    canvas_circle(s_think_eye_canvas, cw, ch, fx, fy, 2, to_be565(cel_cols[j % 5]));
+                }
+            } else {
+                // 上段に舞い落ちる紙吹雪
+                for (int i = 0; i < 6; i++) {
+                    int cx = 6 + ((i * 9 + (int)(sinf((float)(tick + i * 3) * 0.25f) * 5.0f)) % (cw - 12));
+                    int cy = (tick * 2 + i * 11 + (is_left ? 0 : 7)) % ch;
+                    canvas_rect(s_think_eye_canvas, cw, ch, cx, cy, 4, 3, to_be565(cel_cols[i % 5]));
+                }
+            }
         }
 
         spi_blit(spi, x_off, y_base, cw, ch, s_think_eye_canvas);
@@ -1969,6 +2019,211 @@ void display_clear_listening(spi_device_handle_t spi)
     draw_cheeks(spi);
     display_draw_eyes(spi, 100);
     display_draw_mouth(spi, false);
+    lcd_unlock();
+}
+
+// ══════════════════════════════════════════════════════════════
+//  おやすみモードアニメーション (すやすや閉じた目 + 呼吸口 + 浮かぶ Zzz)
+// ══════════════════════════════════════════════════════════════
+
+static bool    s_sleep_active  = false;
+static int64_t s_sleep_last_ms = 0;
+
+static void draw_sleep_eye(spi_device_handle_t spi, int box_cx, int box_cy, int breath_y)
+{
+    uint16_t fg_be = to_be565(0xCE79); // やさしい眠りのオフホワイト
+    memset(s_think_eye_canvas, 0, sizeof(s_think_eye_canvas));
+    int cx = THINK_EYE_W / 2;
+    int cy = THINK_EYE_H / 2 + breath_y;
+
+    // すやすや下向き弧 (⌣)
+    for (int dx = -15; dx <= 15; dx++) {
+        float u = (float)dx / 15.0f;
+        int dy = (int)roundf(7.0f * (1.0f - u * u)) - 2;
+        canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + dx, cy + dy, 2, fg_be);
+    }
+    spi_blit(spi, box_cx - THINK_EYE_W / 2, box_cy - THINK_EYE_H / 2,
+             THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
+}
+
+static void draw_canvas_z(uint16_t *buf, int cw, int ch, int x, int y, int sz, uint16_t col_be)
+{
+    canvas_line(buf, cw, ch, x, y, x + sz, y, 2, col_be);
+    canvas_line(buf, cw, ch, x + sz, y, x, y + sz, 2, col_be);
+    canvas_line(buf, cw, ch, x, y + sz, x + sz, y + sz, 2, col_be);
+}
+
+void display_draw_sleeping(spi_device_handle_t spi, int64_t now_ms)
+{
+    if (s_sleep_active && (now_ms - s_sleep_last_ms) < 80) return;
+    s_sleep_last_ms = now_ms;
+
+    lcd_lock();
+    if (!s_sleep_active) {
+        s_sleep_active = true;
+        display_fill_rect_internal(spi, 0, 0, 246, 56, COLOR_BLACK);
+        display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+        display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
+        draw_cheeks(spi);
+    }
+
+    // ゆったり 3.2 秒周期の寝息
+    float ph = (float)(now_ms % 3200) / 3200.0f * 2.0f * (float)M_PI;
+    int breath_y = (int)roundf(sinf(ph) * 2.0f);
+
+    draw_sleep_eye(spi, EYE_L_X, EYE_Y, breath_y);
+    draw_sleep_eye(spi, EYE_R_X, EYE_Y, breath_y);
+
+    // すやすや小さな丸口 (寝息でぷくっと伸縮)
+    memset(s_think_mouth_canvas, 0, sizeof(s_think_mouth_canvas));
+    int r_m = 3 + ((sinf(ph) > 0.25f) ? 2 : 0);
+    canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H,
+                  THINK_MOUTH_W / 2, THINK_MOUTH_H / 2 + breath_y / 2, r_m, to_be565(0xCE79));
+    spi_blit(spi, MOUTH_CX - THINK_MOUTH_W / 2, MOUTH_Y - THINK_MOUTH_H / 2,
+             THINK_MOUTH_W, THINK_MOUTH_H, s_think_mouth_canvas);
+
+    // 浮かび上がる「Z z z」(x=176..245, y=6..55 — WiFiアイコンに一切触れない!)
+    const int cw = 70, ch = 50;
+    memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
+    int tick = (int)(now_ms / 80);
+    int rise1 = (tick % 36);
+    int rise2 = ((tick + 12) % 36);
+    int rise3 = ((tick + 24) % 36);
+    draw_canvas_z(s_think_eye_canvas, cw, ch, 8 + rise1 / 3, 40 - rise1, 6, to_be565(0x5E7F));
+    draw_canvas_z(s_think_eye_canvas, cw, ch, 26 + rise2 / 3, 40 - rise2, 8, to_be565(0x07FF));
+    draw_canvas_z(s_think_eye_canvas, cw, ch, 44 + rise3 / 4, 40 - rise3, 10, to_be565(0xFFE0));
+    spi_blit(spi, 176, 6, cw, ch, s_think_eye_canvas);
+
+    lcd_unlock();
+}
+
+void display_clear_sleeping(spi_device_handle_t spi)
+{
+    if (!s_sleep_active) return;
+    s_sleep_active = false;
+    lcd_lock();
+    display_fill_rect_internal(spi, 176, 6, 70, 50, COLOR_BLACK);
+    display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+    display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
+    draw_cheeks(spi);
+    display_draw_eyes(spi, 100);
+    display_draw_mouth(spi, false);
+    lcd_unlock();
+}
+
+// ══════════════════════════════════════════════════════════════
+//  なでなで演出 (タッチ位置に可愛い手のアイコン + 照れ笑顔 + ハート ♥)
+// ══════════════════════════════════════════════════════════════
+
+static bool    s_pet_active   = false;
+static int     s_pet_prev_hx  = -1;
+static int     s_pet_prev_hy  = -1;
+static int64_t s_pet_last_ms  = 0;
+
+#define HAND_W 28
+#define HAND_H 30
+
+static void draw_heart_canvas(uint16_t *buf, int cw, int ch, int cx, int cy, int r, uint16_t col_be)
+{
+    canvas_circle(buf, cw, ch, cx - r / 2, cy - r / 3, r / 2 + 1, col_be);
+    canvas_circle(buf, cw, ch, cx + r / 2, cy - r / 3, r / 2 + 1, col_be);
+    for (int dy = 0; dy <= r; dy++) {
+        int half = r - dy;
+        canvas_rect(buf, cw, ch, cx - half, cy + dy, half * 2 + 1, 1, col_be);
+    }
+}
+
+static void draw_hand_at(spi_device_handle_t spi, int hx, int hy)
+{
+    // 画面内に収めつつ、右上ステータスアイコン (x>=248, y<=24) は避ける
+    if (hx < 0) hx = 0;
+    if (hx > LCD_WIDTH - HAND_W) hx = LCD_WIDTH - HAND_W;
+    if (hy < 0) hy = 0;
+    if (hy > LCD_HEIGHT - HAND_H) hy = LCD_HEIGHT - HAND_H;
+    if (hx + HAND_W > 246 && hy < 24) hy = 24;
+
+    uint16_t c_skin = to_be565(0xFDB5); // あたたかい肌色/ピーチ
+    uint16_t c_edge = to_be565(COLOR_WHITE);
+    uint16_t c_blush = to_be565(0xFB56);
+    memset(s_think_eye_canvas, 0, (size_t)(HAND_W * HAND_H) * 2);
+
+    // 4本の可愛い指 (丸み付き)
+    static const int fx[4] = { 7, 12, 17, 22 };
+    static const int fy[4] = { 5, 3, 4, 7 };
+    static const int fh[4] = { 10, 12, 11, 9 };
+    for (int i = 0; i < 4; i++) {
+        canvas_rect(s_think_eye_canvas, HAND_W, HAND_H, fx[i] - 2, fy[i], 5, fh[i], c_edge);
+        canvas_rect(s_think_eye_canvas, HAND_W, HAND_H, fx[i] - 1, fy[i] + 1, 3, fh[i] - 1, c_skin);
+    }
+    // 親指 (左側)
+    canvas_line(s_think_eye_canvas, HAND_W, HAND_H, 2, 15, 7, 19, 4, c_edge);
+    canvas_line(s_think_eye_canvas, HAND_W, HAND_H, 3, 16, 7, 19, 2, c_skin);
+    // 手のひら (ふっくら丸い)
+    canvas_circle(s_think_eye_canvas, HAND_W, HAND_H, 14, 19, 9, c_edge);
+    canvas_circle(s_think_eye_canvas, HAND_W, HAND_H, 14, 19, 7, c_skin);
+    // 手のひら中央に小さなピンクハート
+    canvas_circle(s_think_eye_canvas, HAND_W, HAND_H, 14, 20, 2, c_blush);
+
+    spi_blit(spi, hx, hy, HAND_W, HAND_H, s_think_eye_canvas);
+    s_pet_prev_hx = hx;
+    s_pet_prev_hy = hy;
+}
+
+void display_draw_petting(spi_device_handle_t spi, int tx, int ty, int64_t now_ms)
+{
+    int hx = tx - HAND_W / 2;
+    int hy = ty - HAND_H / 2;
+    if (s_pet_active && abs(hx - s_pet_prev_hx) < 3 && abs(hy - s_pet_prev_hy) < 3 &&
+        (now_ms - s_pet_last_ms) < 45) {
+        return;
+    }
+    s_pet_last_ms = now_ms;
+
+    lcd_lock();
+
+    // 前の手アイコン位置を綺麗に消去
+    if (s_pet_active && s_pet_prev_hx >= 0) {
+        display_fill_rect_internal(spi, s_pet_prev_hx, s_pet_prev_hy, HAND_W, HAND_H, COLOR_BLACK);
+    }
+    s_pet_active = true;
+
+    // 照れて喜ぶ可愛い笑顔 (頬 + 笑顔目 + 小さめニコ口) を描画
+    draw_cheeks(spi);
+    int bounce = (int)(sinf((float)(now_ms % 600) / 600.0f * 2.0f * (float)M_PI) * 2.0f);
+    draw_mood_eyes_happy(spi, EYE_L_X, EYE_Y, bounce);
+    draw_mood_eyes_happy(spi, EYE_R_X, EYE_Y, bounce);
+    draw_mood_mouth(spi, DISPLAY_MOOD_HAPPY, now_ms);
+
+    // 左右マージンに浮かぶピンクのハート ♥
+    const int cw = 42, ch = 64;
+    int rise = (int)((now_ms / 32) % 44);
+    uint16_t c_heart = to_be565(0xFB56);
+    uint16_t c_heart2 = to_be565(0xF81F);
+    memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
+    draw_heart_canvas(s_think_eye_canvas, cw, ch, 18, 52 - rise, 6, c_heart);
+    draw_heart_canvas(s_think_eye_canvas, cw, ch, 30, 52 - ((rise + 22) % 44), 4, c_heart2);
+    spi_blit(spi, 8, 62, cw, ch, s_think_eye_canvas);
+    spi_blit(spi, 270, 62, cw, ch, s_think_eye_canvas);
+
+    // タッチ位置に可愛い手のアイコンを重ね描画
+    draw_hand_at(spi, hx, hy);
+
+    lcd_unlock();
+}
+
+void display_clear_petting(spi_device_handle_t spi)
+{
+    if (!s_pet_active) return;
+    s_pet_active = false;
+    lcd_lock();
+    if (s_pet_prev_hx >= 0) {
+        display_fill_rect_internal(spi, s_pet_prev_hx, s_pet_prev_hy, HAND_W, HAND_H, COLOR_BLACK);
+    }
+    s_pet_prev_hx = -1;
+    s_pet_prev_hy = -1;
+    display_fill_rect_internal(spi, 8, 62, 42, 64, COLOR_BLACK);
+    display_fill_rect_internal(spi, 270, 62, 42, 64, COLOR_BLACK);
+    draw_cheeks(spi);
     lcd_unlock();
 }
 

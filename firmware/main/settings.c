@@ -18,6 +18,7 @@ static const char *TAG = "settings";
 static bool s_open          = false;
 static int  s_volume        = 70;
 static bool s_handsfree     = (DEFAULT_HANDSFREE_ENABLED != 0);
+static bool s_sleeping      = false;
 static int  s_active_slider = -1;
 
 #define VOLUME_MIN 10   // 0%事故防止の下限
@@ -30,40 +31,47 @@ static int  s_active_slider = -1;
 #define COL_CYAN      0x07FFu
 #define COL_GREEN     0x05E0u
 #define COL_BLUE      0x1B9Fu
+#define COL_PURPLE    0x781Fu
 #define COL_RED       0xF800u
 #define COL_DIVIDER   0x2104u
 
-// ── レイアウト定数 ──
-#define TITLE_H        34
-#define CLOSE_X        282
-#define CLOSE_Y        4
+// ── レイアウト定数 (4ボタンがすっきり収まる配置) ──
+#define TITLE_H        30
+#define CLOSE_X        284
+#define CLOSE_Y        3
 #define CLOSE_W        32
-#define CLOSE_H        26
+#define CLOSE_H        24
 
 #define SLIDER_X       22
 #define SLIDER_W       276
 #define SLIDER_TRACK_H 6
-#define SLIDER_THUMB_R 9
-#define VOL_LABEL_Y    (TITLE_H + 6)       // 40
-#define VOL_SLIDER_CY  (VOL_LABEL_Y + 34)  // 74
+#define SLIDER_THUMB_R 8
+#define VOL_LABEL_Y    (TITLE_H + 5)       // 35
+#define VOL_SLIDER_CY  (VOL_LABEL_Y + 26)  // 61
 
 // ボタン行1: 自動会話 (ハンズフリー VAD) ON/OFF
-#define HF_BTN_X       20
-#define HF_BTN_Y       102
-#define HF_BTN_W       280
-#define HF_BTN_H       38
+#define HF_BTN_X       18
+#define HF_BTN_Y       80
+#define HF_BTN_W       284
+#define HF_BTN_H       34
 
-// ボタン行2: 顔登録
-#define FACE_BTN_X     20
-#define FACE_BTN_Y     148
-#define FACE_BTN_W     280
-#define FACE_BTN_H     38
+// ボタン行2: おやすみモード ON/OFF (在宅勤務など声に反応しないモード)
+#define SLEEP_BTN_X    18
+#define SLEEP_BTN_Y    119
+#define SLEEP_BTN_W    284
+#define SLEEP_BTN_H    34
 
-// ボタン行3: 接続モード切替 (自動 / おでかけWSSテスト)
-#define NET_BTN_X      20
-#define NET_BTN_Y      194
-#define NET_BTN_W      280
-#define NET_BTN_H      38
+// ボタン行3: 顔登録
+#define FACE_BTN_X     18
+#define FACE_BTN_Y     158
+#define FACE_BTN_W     284
+#define FACE_BTN_H     34
+
+// ボタン行4: 接続モード切替 (自動 / おでかけWSSテスト)
+#define NET_BTN_X      18
+#define NET_BTN_Y      197
+#define NET_BTN_W      284
+#define NET_BTN_H      34
 
 // ── NVS ──
 #define NVS_NS     "meebo_cfg"
@@ -129,13 +137,21 @@ static void draw_handsfree_btn(spi_device_handle_t spi)
     uint16_t bg = s_handsfree ? COL_GREEN : COL_DIM;
     display_fill_rect(spi, HF_BTN_X, HF_BTN_Y, HF_BTN_W, HF_BTN_H, bg);
     const char *label = s_handsfree ? "自動会話: ON" : "自動会話: OFF";
-    draw_label(spi, HF_BTN_X + 36, HF_BTN_Y + 11, label, COL_WHITE, bg);
+    draw_label(spi, HF_BTN_X + 36, HF_BTN_Y + 9, label, COL_WHITE, bg);
+}
+
+static void draw_sleep_btn(spi_device_handle_t spi)
+{
+    uint16_t bg = s_sleeping ? COL_PURPLE : COL_DIM;
+    display_fill_rect(spi, SLEEP_BTN_X, SLEEP_BTN_Y, SLEEP_BTN_W, SLEEP_BTN_H, bg);
+    const char *label = s_sleeping ? "おやすみ: ON" : "おやすみ: OFF";
+    draw_label(spi, SLEEP_BTN_X + 36, SLEEP_BTN_Y + 9, label, COL_WHITE, bg);
 }
 
 static void draw_face_reg_btn(spi_device_handle_t spi)
 {
     display_fill_rect(spi, FACE_BTN_X, FACE_BTN_Y, FACE_BTN_W, FACE_BTN_H, COL_BLUE);
-    draw_label(spi, FACE_BTN_X + 68, FACE_BTN_Y + 11, "顔を登録する", COL_WHITE, COL_BLUE);
+    draw_label(spi, FACE_BTN_X + 68, FACE_BTN_Y + 9, "顔を登録する", COL_WHITE, COL_BLUE);
 }
 
 static void draw_net_mode_btn(spi_device_handle_t spi)
@@ -145,19 +161,20 @@ static void draw_net_mode_btn(spi_device_handle_t spi)
     uint16_t bg = force ? 0x9813u : COL_DIM;
     display_fill_rect(spi, NET_BTN_X, NET_BTN_Y, NET_BTN_W, NET_BTN_H, bg);
     const char *label = force ? "WSS: ON" : (has_r ? "WSS: AUTO" : "WSS: N/A");
-    draw_label(spi, NET_BTN_X + 60, NET_BTN_Y + 11, label, COL_WHITE, bg);
+    draw_label(spi, NET_BTN_X + 60, NET_BTN_Y + 9, label, COL_WHITE, bg);
 }
 
 static void draw_panel(spi_device_handle_t spi)
 {
     display_fill_rect(spi, 0, 0, 320, TITLE_H, COL_TITLE_BG);
     display_fill_rect(spi, CLOSE_X, CLOSE_Y, CLOSE_W, CLOSE_H, COL_RED);
-    draw_label(spi, CLOSE_X + 8, 9, "X", COL_WHITE, COL_RED);
-    draw_label(spi, 128, 9, "設定", COL_WHITE, COL_TITLE_BG);
+    draw_label(spi, CLOSE_X + 8, 7, "X", COL_WHITE, COL_RED);
+    draw_label(spi, 128, 7, "設定", COL_WHITE, COL_TITLE_BG);
     display_fill_rect(spi, 0, TITLE_H, 320, 2, COL_DIVIDER);
     display_fill_rect(spi, 0, TITLE_H + 2, 320, 240 - (TITLE_H + 2), COL_PANEL_BG);
     draw_volume_slider(spi, s_volume);
     draw_handsfree_btn(spi);
+    draw_sleep_btn(spi);
     draw_face_reg_btn(spi);
     draw_net_mode_btn(spi);
 }
@@ -173,6 +190,16 @@ void settings_init(void)
 
 bool settings_is_open(void) { return s_open; }
 bool settings_get_handsfree(void) { return s_handsfree; }
+bool settings_get_sleep(void) { return s_sleeping; }
+
+void settings_set_sleep(bool sleeping)
+{
+    if (s_sleeping != sleeping) {
+        s_sleeping = sleeping;
+        realtime_send_sleep_state(s_sleeping);
+        ESP_LOGI(TAG, "Sleep mode -> %d", s_sleeping);
+    }
+}
 
 void settings_open(spi_device_handle_t spi)
 {
@@ -225,6 +252,14 @@ void settings_handle_touch(spi_device_handle_t spi, int tx, int ty,
             draw_handsfree_btn(spi);
             nvs_save();
             ESP_LOGI(TAG, "Handsfree toggled -> %d", s_handsfree);
+        }
+        // おやすみモード ON/OFF トグル
+        else if (tx >= SLEEP_BTN_X && tx <= SLEEP_BTN_X + SLEEP_BTN_W &&
+                 ty >= SLEEP_BTN_Y && ty <= SLEEP_BTN_Y + SLEEP_BTN_H) {
+            s_sleeping = !s_sleeping;
+            draw_sleep_btn(spi);
+            realtime_send_sleep_state(s_sleeping);
+            ESP_LOGI(TAG, "Sleep mode toggled -> %d", s_sleeping);
         }
         // 顔登録ボタン
         else if (tx >= FACE_BTN_X && tx <= FACE_BTN_X + FACE_BTN_W &&

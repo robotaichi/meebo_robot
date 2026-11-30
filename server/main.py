@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import logging
+import random
 import struct
 import time
 import wave
@@ -25,7 +26,7 @@ from vad_engine import RealtimeSpeechDetector
 from sheets_memory import sheets_memory
 from context_info import context_info
 from voice_id import voice_id, extract_voice_register_name
-from mood_scene import mood_scene
+from mood_scene import mood_scene, is_sleep_command
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("miibo.server")
@@ -60,6 +61,7 @@ class MeeboHub:
         self.face_rec = FaceRecognizer()
         self.vad = RealtimeSpeechDetector()
         self.auto_repair_stt: bool = True
+        self.sleeping: bool = False
 
     def add_log(self, role: str, text: str, metrics: dict | None = None):
         self.history.append({
@@ -210,7 +212,50 @@ class MeeboHub:
 
                 self.add_log("user", transcript, {"stt_ms": stt_ms, "speaker": active_user})
 
-                # 音声コマンドによる声紋・呼び名登録 (例:「私はお母さんだよ」「〇〇って呼んで」「〇〇の声を覚えて」)
+                # 1. おやすみモード音声コマンド（「おやすみモード」「仕事するから静かにして」等）
+                if is_sleep_command(transcript):
+                    msg = f"おやすみ、{active_user}！起きるときは画面を長押ししてね！"
+                    pcm = await asyncio.to_thread(tts.synthesize_pcm16, msg)
+                    await self.send_json({
+                        "type": "speech_start",
+                        "text": msg,
+                        "emotion": "normal",
+                        "mood": "normal",
+                        "sample_rate": config.TTS_SAMPLE_RATE,
+                    })
+                    await self.send_pcm_stream(pcm)
+                    await self.send_json({"type": "speech_end"})
+                    self.sleeping = True
+                    await self.send_json({"type": "sleep", "sleeping": True})
+                    self.add_log("assistant", msg, {"stt_ms": stt_ms, "sleep": True})
+                    asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, msg, active_user))
+                    return
+
+                # 2. 「あなたは誰？」に対する返答 → 名前を抽出して自動記憶＆2サンプル声紋登録！
+                if voice_id.is_awaiting_name():
+                    replied_name = extract_voice_register_name(transcript) or await asyncio.to_thread(
+                        llm.extract_person_name, transcript
+                    )
+                    if replied_name:
+                        vreg = await asyncio.to_thread(voice_id.register_pending_speaker, replied_name, pcm_bytes, 16000)
+                        if vreg.get("ok"):
+                            msg = f"{replied_name}なんだね！声、しっかり覚えたよ！よろしくね、{replied_name}！"
+                            pcm = await asyncio.to_thread(tts.synthesize_pcm16, msg)
+                            await self.send_json({
+                                "type": "speech_start",
+                                "text": msg,
+                                "emotion": "happy",
+                                "mood": "happy",
+                                "sample_rate": config.TTS_SAMPLE_RATE,
+                            })
+                            await self.send_pcm_stream(pcm)
+                            await self.send_json({"type": "speech_end"})
+                            self.add_log("assistant", msg, {"stt_ms": stt_ms, "voice_registered": replied_name})
+                            asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, msg, replied_name))
+                            return
+                    voice_id.cancel_awaiting_name()
+
+                # 3. 明示的な音声コマンドによる声紋・呼び名登録 (例:「私はお母さんだよ」「〇〇って呼んで」「〇〇の声を覚えて」)
                 reg_voice_name = extract_voice_register_name(transcript)
                 if reg_voice_name:
                     vreg = await asyncio.to_thread(voice_id.register_speaker, reg_voice_name, pcm_bytes, 16000)
@@ -228,8 +273,26 @@ class MeeboHub:
                         await self.send_pcm_stream(pcm)
                         await self.send_json({"type": "speech_end"})
                         self.add_log("assistant", msg, {"stt_ms": stt_ms, "total_ms": int((time.perf_counter() - t_start) * 1000)})
-                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, msg, active_user))
+                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, msg, reg_voice_name))
                         return
+
+                # 4. 登録済みと違う声だと判断した場合 → 「あなたは誰？」と尋ねて自動登録フローへ！
+                if vid_res.get("is_unknown") and voice_id.can_ask_unknown_now():
+                    voice_id.begin_ask_unknown_name()
+                    ask_msg = "あれ、はじめましての声だね！あなたは誰？お名前教えて！"
+                    pcm = await asyncio.to_thread(tts.synthesize_pcm16, ask_msg)
+                    await self.send_json({
+                        "type": "speech_start",
+                        "text": ask_msg,
+                        "emotion": "normal",
+                        "mood": "normal",
+                        "sample_rate": config.TTS_SAMPLE_RATE,
+                    })
+                    await self.send_pcm_stream(pcm)
+                    await self.send_json({"type": "speech_end"})
+                    self.add_log("assistant", ask_msg, {"stt_ms": stt_ms, "ask_unknown": True})
+                    asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, ask_msg, "はじめまして"))
+                    return
 
                 # 音声コマンドによる顔登録
                 if llm.is_face_register_command(transcript):
@@ -256,6 +319,7 @@ class MeeboHub:
                 # 会話内容から気分(Mood)を更新し、文脈に応じたイベント・天気・時間帯演出(Scene)を判定
                 ms_res = mood_scene.analyze_user_turn(transcript, current_weather=context_info.get_weather())
                 cur_mood = ms_res["mood"]
+                display_mood = ms_res.get("display_mood", "normal")
                 cur_scene = ms_res["scene"]
                 should_whistle = ms_res["should_whistle"]
 
@@ -368,12 +432,12 @@ class MeeboHub:
                         first_audio_ms = int((time.perf_counter() - t_start) * 1000)
                         if cur_scene == "none":
                             cur_scene = mood_scene.detect_scene(sent, current_weather=context_info.get_weather())
-                        emotion = "happy" if (cur_mood == "happy" or "おかえり" in sent or "うれし" in sent or "ありがと" in sent) else "normal"
+                        emotion = "happy" if (display_mood == "happy" or "おかえり" in sent or "うれし" in sent or "ありがと" in sent) else "normal"
                         await self.send_json({
                             "type": "speech_start",
                             "text": sent,
                             "emotion": emotion,
-                            "mood": cur_mood,
+                            "mood": display_mood,
                             "scene": cur_scene,
                             "sample_rate": config.TTS_SAMPLE_RATE,
                         })
@@ -502,7 +566,7 @@ def _build_sheets_status_rows() -> list[tuple[str, str]]:
     speaker_str = f"{lr.get('speaker', config.USER_NAME)} (score: {lr.get('score', 0)})"
 
     return [
-        ("CoreS3 接続状態", "接続中" if hub.ws is not None else "未接続"),
+        ("CoreS3 接続状態", ("おやすみ中 💤" if hub.sleeping else "接続中") if hub.ws is not None else "未接続"),
         ("バッテリー残量", bat_str),
         ("Wi-Fi 接続", wifi_str),
         ("本体設定", vol_str),
@@ -565,6 +629,14 @@ async def _execute_sheets_commands(commands: list[dict]):
                 msg = f"顔登録({res.get('count')}枚)" if ok else str(res.get("error"))
                 if ok and hub.ws:
                     await hub.speak_text(f"{param or config.USER_NAME}の顔、覚えたよ！", emotion="happy", mood="happy", role="system")
+            elif cmd in ("おやすみモード", "sleep"):
+                want_sleep = param.upper() in ("ON", "TRUE", "1", "有効", "開始", "")
+                hub.sleeping = want_sleep
+                if hub.ws:
+                    await hub.send_json({"type": "sleep", "sleeping": want_sleep})
+                    if not want_sleep:
+                        await hub.speak_text("ふぁ〜、よく寝たよ！おはよう！", emotion="happy", mood="happy", role="system")
+                msg = "おやすみON" if want_sleep else "おやすみ解除"
             elif cmd in ("おかえりテスト", "reset_presence"):
                 hub.face_rec.reset_presence()
                 msg = "不在状態にリセット"
@@ -734,6 +806,27 @@ async def ws_meebo(websocket: WebSocket):
 
                 elif mtype == "telemetry":
                     context_info.update_telemetry(data)
+                    if "sleeping" in data:
+                        hub.sleeping = bool(data.get("sleeping"))
+
+                elif mtype == "sleep":
+                    was_sleeping = hub.sleeping
+                    hub.sleeping = bool(data.get("sleeping"))
+                    log.info(f"CoreS3 sleep state changed: {was_sleeping} -> {hub.sleeping}")
+                    if was_sleeping and not hub.sleeping and not hub.is_busy:
+                        await hub.speak_text("ふぁ〜、よく寝たよ！おはよう！", emotion="happy", mood="happy", role="system")
+
+                elif mtype == "petted":
+                    if not hub.sleeping and not hub.is_busy:
+                        mood_scene.on_petted()
+                        who = (voice_id.last_result or {}).get("speaker") or config.USER_NAME
+                        pet_lines = [
+                            f"えへへ、なでなで気持ちいいよ、{who}！",
+                            f"わぁい、なでてくれてありがとう、{who}！",
+                            "くすぐったいよ〜、えへへ！",
+                            f"なでなで大好きだよ、{who}！",
+                        ]
+                        await hub.speak_text(random.choice(pet_lines), emotion="happy", mood="happy", role="assistant")
 
                 elif mtype == "ping":
                     await hub.send_json({"type": "pong"})
@@ -750,8 +843,8 @@ async def ws_meebo(websocket: WebSocket):
                         audio_buf.extend(payload)
 
                 elif pkt_type == PKT_AUDIO_STREAM:
-                    # Silero VAD v6 による人間音声専用リアルタイム自動聞き取り (騒音完全除外)
-                    if hub.is_busy or receiving_audio or (time.time() - hub.last_speak_end_ts) < 0.75:
+                    # おやすみモード中は声に一切反応しない！
+                    if hub.sleeping or hub.is_busy or receiving_audio or (time.time() - hub.last_speak_end_ts) < 0.75:
                         continue
                     vad_events = hub.vad.process_pcm16(payload)
                     for ev_name, ev_pcm in vad_events:
@@ -764,6 +857,8 @@ async def ws_meebo(websocket: WebSocket):
                             break
 
                 elif pkt_type == PKT_CAMERA_FRAME:
+                    if hub.sleeping:
+                        continue
                     res = await asyncio.to_thread(hub.face_rec.process_frame, payload)
                     if res.get("should_greet") and not hub.is_busy and not receiving_audio:
                         greeting = await asyncio.to_thread(
@@ -805,6 +900,7 @@ def api_status():
     return {
         "connected": hub.ws is not None,
         "is_busy": hub.is_busy,
+        "sleeping": hub.sleeping,
         "voicevox_url": tts.get_active_voicevox_url(),
         "llm_model": config.LLM_MODEL,
         "user_name": config.USER_NAME,
@@ -973,6 +1069,20 @@ def api_voice_delete(name: Optional[str] = None):
     return {"ok": True, "profiles": voice_id.list_profiles()}
 
 
+class SleepReq(BaseModel):
+    sleeping: bool
+
+
+@app.post("/api/sleep")
+async def api_sleep(req: SleepReq):
+    hub.sleeping = req.sleeping
+    if hub.ws:
+        await hub.send_json({"type": "sleep", "sleeping": req.sleeping})
+        if not req.sleeping:
+            await hub.speak_text("ふぁ〜、よく寝たよ！おはよう！", emotion="happy", mood="happy", role="system")
+    return {"ok": True, "sleeping": hub.sleeping}
+
+
 class ExpressionReq(BaseModel):
     mood: Optional[str] = None
     scene: Optional[str] = None
@@ -1136,9 +1246,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <button class="sec" onclick="sendExpr({mood:'sad'})">😢 泣く</button>
       <button class="danger" onclick="sendExpr({mood:'angry'})">😠 怒る</button>
       <button onclick="sendExpr({whistle:true})">🎵 口笛</button>
+      <button class="sec" onclick="setSleep(true)">💤 おやすみ</button>
+      <button class="okbtn" onclick="setSleep(false)">☀️ 起こす</button>
       <button class="sec" onclick="sendExpr({mood:'normal',scene:'none'})">✖ リセット</button>
     </div>
     <div class="btn-row">
+      <button class="okbtn" onclick="sendExpr({mood:'happy',scene:'celebrate'})">🎉 お祝い</button>
       <button class="sec" onclick="sendExpr({scene:'birthday'})">🎂 誕生日</button>
       <button class="sec" onclick="sendExpr({scene:'christmas'})">🎄 クリスマス</button>
       <button class="sec" onclick="sendExpr({scene:'tanabata'})">🎋 七夕</button>
@@ -1198,6 +1311,10 @@ async function clearVoice() {
 async function sendExpr(body) {
   await fetch('/api/expression', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
   toast('アニメーション演出を送信しました');
+}
+async function setSleep(sleeping) {
+  await fetch('/api/sleep', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({sleeping})});
+  toast(sleeping ? 'おやすみモードにしました 💤' : 'ミーボを起こしました ☀️');
 }
 async function saveSheet() {
   const webapp_url = document.getElementById('sheetUrl').value.trim();
