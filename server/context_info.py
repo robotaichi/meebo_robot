@@ -250,6 +250,28 @@ class ContextManager:
         with self._lock:
             return dict(self.weather)
 
+    def set_city_override(self, city_name: str):
+        """スプレッドシート設定の「天気_都市名」を反映する（「自動」なら IP 位置情報に戻す）。"""
+        city = (city_name or "").strip()
+        with self._lock:
+            cur_override = self.location.get("override_city", "")
+            if city == cur_override:
+                return
+            if not city or city == "自動":
+                self.location["override_city"] = ""
+                self.location["resolved"] = False
+            else:
+                self.location["override_city"] = city
+        if not city or city == "自動":
+            self.refresh_weather(force=True)
+            return
+        data = self._lookup_city_weather(city)
+        if data:
+            with self._lock:
+                self.weather = data
+                self.weather_updated_at = time.time()
+            log.info(f"Weather city overridden via Sheets -> {data['place']} ({data['current_weather']} {data['temp_c']}°C)")
+
     def _lookup_city_weather(self, city_name: str) -> Optional[dict[str, Any]]:
         now = time.time()
         with self._lock:

@@ -210,6 +210,66 @@ def generate_face_greeting(user_name: str = USER_NAME, last_seen_ago_sec: float 
     return fallback
 
 
+def repair_transcript(raw_text: str, recent: list, user_name: str = USER_NAME) -> str:
+    """
+    音声認識の聞き間違い・同音異義語ミス・言い間違い・言いよどみを文脈から自動補完・修正する。
+    すでに自然な日本語の場合は一切変更せずそのまま返す。
+    """
+    t = (raw_text or "").strip()
+    if len(t) < 2:
+        return t
+    # よく使う完全一致の短い挨拶は 0ms でスキップ
+    if t in ("こんにちは", "おはよう", "こんばんは", "ただいま", "おやすみ", "ありがとう", "ミーボ", "ごめんね"):
+        return t
+
+    recent_hint = ""
+    if recent:
+        lines = []
+        for m in recent[-3:]:
+            who = "ミーボ" if m.get("role") == "assistant" else (user_name or USER_NAME)
+            lines.append(f"{who}: {m.get('content', '')}")
+        recent_hint = "\n直前の会話:\n" + "\n".join(lines)
+
+    sys_prompt = (
+        f"あなたは日本語音声認識（ロボット名「{ROBOT_NAME}」・ユーザー名「{user_name or USER_NAME}」）の"
+        "聞き間違い・言い間違いを最小限に修正する校正器です。\n"
+        "ルール:\n"
+        "- すでに自然で意味の通る日本語なら一切変更せずそのまま返す\n"
+        "- 音声認識の明らかな聞き間違い（音の似た誤変換）や言い間違い・言いよどみ（「えーと」「あ、〜」）だけを自然な意図に補完・修正する\n"
+        "- よくある語彙: ミーボ、口笛、気分、バッテリー、充電、Wi-Fi、天気、気温、きらきら星、ドレミの歌、かえるの歌、チューリップ、誕生日、クリスマス、七夕、台風、声、覚えて\n"
+        "- 出力は修正後の発話1行のみ。説明・カギカッコ・注釈は絶対に書かない\n"
+        "例:\n"
+        "入力: 今のキムは? -> 今の気分は？\n"
+        "入力: イーヴァの方、好き -> ミーボのこと好き\n"
+        "入力: 口ブレ吹いて -> 口笛吹いて\n"
+        "入力: どれ身の歌を歌って -> ドレミの歌を歌って\n"
+        "入力: えーと、きょうのてき、あ、てんきおしえて -> 今日の天気教えて\n"
+        "入力: 今日はいい天気だね -> 今日はいい天気だね"
+    )
+    try:
+        resp = ol.chat(
+            model=LLM_MODEL,
+            messages=[
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": f"{recent_hint}\n音声認識結果: {t}\n修正後:"},
+            ],
+            options={"num_ctx": 1024, "num_predict": 48, "temperature": 0.0},
+            keep_alive=-1,
+        )
+        fixed = resp["message"]["content"].strip().splitlines()[0].strip()
+        fixed = fixed.replace("「", "").replace("」", "").strip()
+        if fixed.startswith("修正後:"):
+            fixed = fixed[4:].strip()
+        # 異常な長文化や空出力をガード
+        if fixed and len(fixed) <= max(len(t) * 2 + 10, 24) and re.search(r"[ぁ-んァ-ヾ一-龯A-Za-z0-9]", fixed):
+            if fixed != t:
+                log.info(f"Auto-repaired STT: {t!r} -> {fixed!r}")
+            return fixed
+    except Exception as e:
+        log.warning(f"Transcript auto-repair skipped: {e}")
+    return t
+
+
 def is_face_register_command(text: str) -> bool:
     """発話内容が顔登録リクエストかどうかを簡易判定する。"""
     t = text.replace(" ", "").replace("　", "")

@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 import httpx
 
 log = logging.getLogger("miibo.sheets")
@@ -18,10 +19,14 @@ SPREADSHEET_ID = "1ssDS12qmJWC34CsJGQSWCH1LSwMWI2H17ieHqJZG0kA"
 SPREADSHEET_URL = f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/edit?usp=sharing"
 
 
+def _is_meebo_role(role: str) -> bool:
+    return str(role or "").strip().lower() in ("meebo", "assistant", "ミーボ")
+
+
 class SheetsMemory:
     """
-    Google スプレッドシートと会話履歴・記憶メモを同期し、
-    インメモリキャッシュ経由でゼロ遅延の文脈把握を提供するモジュール。
+    Google スプレッドシートと会話履歴・記憶メモ・設定・ステータス・リモコン・言い間違い辞書を
+    双方向同期する統合マネージャ（会話時はインメモリキャッシュから 0ms 参照）。
     """
 
     def __init__(self):
@@ -29,13 +34,19 @@ class SheetsMemory:
         self._client = httpx.Client(timeout=15.0, follow_redirects=True)
         self.webapp_url: str = ""
         self.spreadsheet_name: str = ""
+        self.gas_version: int = 1
         self.last_sync_ts: float = 0.0
+        self.last_status_push_ts: float = 0.0
+        self._last_status_sig: str = ""
         self.last_error: str = ""
         self.connected: bool = False
 
         # インメモリキャッシュ (会話時に 0ms で参照)
-        self._history: list[dict] = []  # [{"timestamp", "session_id", "role", "content"}]
-        self._memos: list[dict] = []    # [{"updated_at", "category", "content"}]
+        self._history: list[dict] = []      # [{"timestamp", "session_id", "role", "content"}]
+        self._memos: list[dict] = []        # [{"updated_at", "category", "content"}]
+        self._settings: dict[str, Any] = {}
+        self._corrections: list[tuple[str, str]] = []
+        self._pending_commands: list[dict] = []
 
         self._load_config()
 
@@ -78,15 +89,31 @@ class SheetsMemory:
                 "spreadsheet_id": SPREADSHEET_ID,
                 "configured": bool(self.webapp_url),
                 "connected": self.connected,
+                "gas_version": self.gas_version,
                 "spreadsheet_name": self.spreadsheet_name,
                 "history_count": len(self._history),
                 "memo_count": len(self._memos),
+                "dict_count": len(self._corrections),
                 "last_sync_ts": self.last_sync_ts,
                 "last_error": self.last_error,
             }
 
+    def get_settings(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._settings)
+
+    def get_corrections(self) -> list[tuple[str, str]]:
+        with self._lock:
+            return list(self._corrections)
+
+    def pop_pending_commands(self) -> list[dict]:
+        with self._lock:
+            cmds = list(self._pending_commands)
+            self._pending_commands.clear()
+            return cmds
+
     def sync_from_sheet(self) -> dict:
-        """スプレッドシートから最新の会話履歴(直近200件)と記憶メモを読み込んでキャッシュ更新。"""
+        """スプレッドシートから履歴・メモ・設定・言い間違い辞書・リモコンコマンドを一括取得する。"""
         url = self.webapp_url
         if not url:
             return {"ok": False, "error": "Web App URL が未設定です"}
@@ -101,23 +128,35 @@ class SheetsMemory:
                     self.last_error = err
                 return {"ok": False, "error": err}
 
+            raw_corr = data.get("corrections") or []
+            corr_pairs = [(str(p[0]), str(p[1])) for p in raw_corr if isinstance(p, (list, tuple)) and len(p) >= 2]
+
             with self._lock:
                 self._history = data.get("history", [])
                 self._memos = data.get("memos", [])
+                self._settings = data.get("settings") or {}
+                self._corrections = corr_pairs
+                self._pending_commands = data.get("commands") or []
+                self.gas_version = int(data.get("version", 1) or 1)
                 self.spreadsheet_name = data.get("spreadsheet_name", "")
                 self.connected = True
                 self.last_sync_ts = time.time()
                 self.last_error = ""
             log.info(
-                f"Sheets synced ({self.spreadsheet_name}): "
-                f"history={len(self._history)}, memos={len(self._memos)}"
+                f"Sheets synced ({self.spreadsheet_name} GASv{self.gas_version}): "
+                f"history={len(self._history)}, memos={len(self._memos)}, "
+                f"settings={len(self._settings)}, dict={len(self._corrections)}, cmds={len(self._pending_commands)}"
             )
             return {
                 "ok": True,
                 "connected": True,
+                "gas_version": self.gas_version,
                 "spreadsheet_name": self.spreadsheet_name,
                 "history_count": len(self._history),
                 "memo_count": len(self._memos),
+                "settings": dict(self._settings),
+                "corrections": corr_pairs,
+                "commands": list(self._pending_commands),
             }
         except Exception as e:
             err = str(e)
@@ -127,12 +166,58 @@ class SheetsMemory:
             log.warning(f"Sheets sync failed: {err}")
             return {"ok": False, "error": err}
 
-    def append_turn(self, session_id: int, user_text: str, assistant_text: str):
-        """1往復の会話をキャッシュとスプレッドシートへ追記する（バックグラウンド実行用）。"""
+    def push_status(self, items: list[tuple[str, str]], force: bool = False) -> bool:
+        """「ステータス」シートへ最新のサーバー＆CoreS3状態を書き込む (GAS v2 対応時のみ実行)。"""
+        if not self.webapp_url or self.gas_version < 2:
+            return False
+        sig = json.dumps(items, ensure_ascii=False)
+        now = time.time()
+        if not force and sig == self._last_status_sig and (now - self.last_status_push_ts) < 60.0:
+            return True
+        try:
+            r = self._client.post(
+                self.webapp_url,
+                json={
+                    "action": "update_status",
+                    "items": [[k, v] for k, v in items],
+                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                },
+                timeout=10.0,
+            )
+            if r.json().get("ok"):
+                self._last_status_sig = sig
+                self.last_status_push_ts = now
+                return True
+        except Exception as e:
+            log.debug(f"Sheets push_status skipped: {e}")
+        return False
+
+    def ack_commands(self, results: list[dict]) -> bool:
+        """実行済みのリモコンコマンドをスプレッドシート上で「完了」に更新する。"""
+        if not self.webapp_url or not results or self.gas_version < 2:
+            return False
+        try:
+            r = self._client.post(
+                self.webapp_url,
+                json={
+                    "action": "ack_commands",
+                    "results": results,
+                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                },
+                timeout=10.0,
+            )
+            return bool(r.json().get("ok"))
+        except Exception as e:
+            log.warning(f"Sheets ack_commands failed: {e}")
+            return False
+
+    def append_turn(self, session_id: int, user_text: str, meebo_text: str, speaker_name: str = "user"):
+        """1往復の会話をキャッシュとスプレッドシートへ追記する（発話者は話者名 / meebo）。"""
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        user_role = (speaker_name or "user").strip()
         rows = [
-            {"timestamp": now_str, "session_id": str(session_id), "role": "user", "content": user_text},
-            {"timestamp": now_str, "session_id": str(session_id), "role": "assistant", "content": assistant_text},
+            {"timestamp": now_str, "session_id": str(session_id), "role": user_role, "content": user_text},
+            {"timestamp": now_str, "session_id": str(session_id), "role": "meebo", "content": meebo_text},
         ]
         with self._lock:
             self._history.extend(rows)
@@ -188,6 +273,7 @@ class SheetsMemory:
     def build_context(self, query: str, max_recent: int = 8, max_related: int = 4) -> tuple[list[str], list[dict]]:
         """
         スプレッドシートキャッシュから LLM 用の (長期記憶・メモリスト, 直近会話メッセージ列) を構築する。
+        発話者欄の「meebo / assistant / ミーボ」を assistant、その他を user として透過的に読み込む。
         """
         with self._lock:
             history = list(self._history)
@@ -202,7 +288,7 @@ class SheetsMemory:
                 cat = m.get("category", "メモ")
                 memory_lines.append(f"[{cat}] {c}")
 
-        # 2. 過去の会話履歴からクエリと関連する発話をキーワード検索 (日本語 2文字以上の名詞・語句)
+        # 2. 過去の会話履歴からクエリと関連する発話をキーワード検索
         if query and len(history) > max_recent:
             older = history[:-max_recent]
             tokens = [t for t in re.findall(r"[一-龯ァ-ヾA-Za-z0-9]{2,}|[ぁ-ん]{3,}", query) if len(t) >= 2]
@@ -215,17 +301,19 @@ class SheetsMemory:
                         scored.append((hits, row))
                 scored.sort(key=lambda x: x[0], reverse=True)
                 for _, row in scored[:max_related]:
-                    who = "ユーザー" if row.get("role") == "user" else "ミーボ"
+                    raw_role = str(row.get("role", ""))
+                    who = "ミーボ" if _is_meebo_role(raw_role) else (raw_role or "ユーザー")
                     ts = str(row.get("timestamp", ""))[:16]
                     memory_lines.append(f"({ts}) {who}: {row.get('content', '')}")
 
         # 3. 直近の会話履歴をチャットメッセージ形式に変換
         recent_msgs: list[dict] = []
         for row in history[-max_recent:]:
-            role = row.get("role", "")
+            raw_role = str(row.get("role", ""))
             content = row.get("content", "").strip()
-            if role in ("user", "assistant") and content:
-                recent_msgs.append({"role": role, "content": content})
+            if raw_role and content:
+                llm_role = "assistant" if _is_meebo_role(raw_role) else "user"
+                recent_msgs.append({"role": llm_role, "content": content})
 
         return memory_lines, recent_msgs
 

@@ -14,11 +14,15 @@ log = logging.getLogger("miibo.stt")
 # RTX 3060 + CUDA float16: ~100ms / 2秒音声 (インメモリ numpy 入力)
 _model = WhisperModel(STT_MODEL, device="cuda", compute_type="float16")
 
-# Whisper にロボット名・ユーザー名を事前に覚えさせるプロンプト (定型挨拶ハルシネーションを防ぐため最小限)
-_INITIAL_PROMPT = f"{ROBOT_NAME}、{USER_NAME}"
+# Whisper にロボット名・よく使う言葉を事前に覚えさせるプロンプト (ハルシネーションを防ぐため語彙のみ)
+_INITIAL_PROMPT = (
+    f"{ROBOT_NAME}、{USER_NAME}、口笛、気分、バッテリー、充電、Wi-Fi、天気、気温、"
+    "きらきら星、ドレミの歌、かえるの歌、チューリップ、誕生日、クリスマス、七夕、台風"
+)
 
 _CORRECTIONS_FILE = Path(__file__).parent / "stt_corrections.json"
 _corrections: list = []
+_dynamic_corrections: list = []
 _corrections_mtime: float = 0.0
 
 # 無音・環境音で Whisper が誤生成しがちな典型ハルシネーションを除外
@@ -52,8 +56,26 @@ def _load_corrections():
     log.info(f"STT corrections loaded: {len(_corrections)} rules")
 
 
+def set_dynamic_corrections(pairs: list[tuple[str, str]]):
+    """スプレッドシートの「言い間違い辞書」から同期した置換ルールを反映する。"""
+    global _dynamic_corrections
+    compiled = []
+    for src, dst in pairs:
+        src = str(src or "").strip()
+        dst = str(dst or "").strip()
+        if not src or not dst:
+            continue
+        try:
+            compiled.append((re.compile(src), dst))
+        except re.error:
+            compiled.append((re.compile(re.escape(src)), dst))
+    _dynamic_corrections = compiled
+
+
 def _correct(text: str) -> str:
     _load_corrections()
+    for pattern, replacement in _dynamic_corrections:
+        text = pattern.sub(replacement, text)
     for pattern, replacement in _corrections:
         text = pattern.sub(replacement, text)
     return text
@@ -73,7 +95,7 @@ def _is_hallucination(text: str) -> bool:
 def _run_whisper(audio: np.ndarray, use_vad: bool) -> str:
     kwargs = dict(
         language="ja",
-        beam_size=1,
+        beam_size=3,
         best_of=1,
         temperature=0.0,
         condition_on_previous_text=False,

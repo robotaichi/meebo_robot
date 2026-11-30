@@ -22,10 +22,10 @@ class RealtimeSpeechDetector:
     def __init__(
         self,
         preamp_gain: float = 18.0,      # CoreS3 ES7210 の生マイク (+25dB 増幅で普段の自然な声に即反応)
-        prob_start: float = 0.50,       # 発話開始に必要な人間音声確率 (騒音 < 0.15, 自然な人声 > 0.70)
-        prob_keep: float = 0.30,        # 発話継続とみなす確率
-        min_speech_rms: float = 0.018,  # プリアンプ適用後の最小音声帯域 RMS (生マイク ~0.0010 相当)
-        onset_frames: int = 3,          # 3フレーム (96ms) 連続で人声なら開始確定
+        prob_start: float = 0.45,       # 発話開始に必要な人間音声確率 (騒音 < 0.15, 自然な人声 > 0.70)
+        prob_keep: float = 0.28,        # 発話継続とみなす確率
+        min_speech_rms: float = 0.014,  # プリアンプ適用後の最小音声帯域 RMS (生マイク ~0.0008 相当)
+        onset_frames: int = 2,          # 2フレーム (64ms) 連続で人声なら開始確定
         end_silence_frames: int = 16,   # 16フレーム (512ms) 無音でキビキビ発話終了確定
         min_utterance_frames: int = 4,  # 最低 128ms の有声フレームがあれば短い挨拶も確実に拾う
         max_utterance_sec: float = 10.0,
@@ -128,14 +128,17 @@ class RealtimeSpeechDetector:
             if not self._speaking:
                 self._preroll.append(raw)
                 if prob < 0.25:
-                    self.noise_rms_ema = 0.98 * self.noise_rms_ema + 0.02 * rms
+                    # 突発音・生活音でノイズ床が跳ね上がって人声が遮断されないよう、穏やかに追従し上限を 0.028 に抑える
+                    capped_rms = min(rms, 0.035)
+                    self.noise_rms_ema = 0.985 * self.noise_rms_ema + 0.015 * capped_rms
                     if self.noise_rms_ema < 0.005:
                         self.noise_rms_ema = 0.005
-                    if self.noise_rms_ema > 0.25:
-                        self.noise_rms_ema = 0.25
+                    if self.noise_rms_ema > 0.028:
+                        self.noise_rms_ema = 0.028
 
-                # はっきりした人間音声か判定 (Silero 高確率 かつ 環境ノイズ床より明確に大きい声)
-                req_rms = max(self.min_speech_rms, self.noise_rms_ema * 1.35)
+                # はっきりした人間音声か判定:
+                # Silero が高確信 (>=0.72) なら min_speech_rms のみで即通す（ノイズ床上昇による取りこぼしを完全防止）
+                req_rms = self.min_speech_rms if prob >= 0.72 else max(self.min_speech_rms, self.noise_rms_ema * 1.25)
                 if prob >= self.prob_start and rms >= req_rms:
                     self._onset_cnt += 1
                     if self._onset_cnt >= self.onset_frames:

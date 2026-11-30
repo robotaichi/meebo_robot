@@ -94,6 +94,24 @@ def _build_songs(user_name: str) -> dict:
                 ]),
             ],
         },
+        "doremi": {
+            "title": "ドレミのうた",
+            "display": "♪どはどーなつのど れはれもんのれ みはみんなのみ♪",
+            "phrases": [
+                ("どはどーなつのど", [
+                    ("C4", 0.28), ("D4", 0.16), ("E4", 0.28), ("C4", 0.16),
+                    ("E4", 0.22), ("C4", 0.22), ("E4", 0.40),
+                ]),
+                ("れはれもんのれ", [
+                    ("D4", 0.28), ("E4", 0.16), ("F4", 0.18), ("F4", 0.18),
+                    ("E4", 0.18), ("D4", 0.18), ("F4", 0.42),
+                ]),
+                ("みはみんなのみ", [
+                    ("E4", 0.28), ("F4", 0.16), ("G4", 0.28), ("E4", 0.16),
+                    ("G4", 0.22), ("E4", 0.22), ("G4", 0.42),
+                ]),
+            ],
+        },
     }
 
 
@@ -264,8 +282,10 @@ def sing(user_text: str, improv_lyric_fn=None, user_name: str = config.USER_NAME
     songs = _build_songs(user_name or config.USER_NAME)
 
     song_key = None
-    if "きらきら" in user_text:
+    if "きらきら" in user_text or "キラキラ" in user_text:
         song_key = "twinkle"
+    elif "ドレミ" in user_text or "どれみ" in user_text:
+        song_key = "doremi"
     elif "かえる" in user_text or "カエル" in user_text:
         song_key = "frog"
     elif "チューリップ" in user_text or "ちゅーりっぷ" in user_text:

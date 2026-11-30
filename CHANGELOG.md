@@ -234,6 +234,30 @@ git checkout <タグ名>
   - v2.8 へ戻す: `git checkout release/v2.8-voiceid-mood-scenes`
   - v2.7 へ戻す: `git checkout release/v2.7-telemetry-weather`
 
+### [Release v2.9] 2026-12-01 00:56 — スプレッドシート完結コントロールセンター (GAS v2) / 発話者 `meebo` 化 / 音声認識自動補完修正 / VAD ノイズ床ロック修正
+- **Git タグ**: `release/v2.9-sheets-control-stt-repair`
+- **変更ファイル**:
+  - `server/vad_engine.py`: 突発音や生活音で `noise_rms_ema` が急上昇し、通常音量の話し声が遮断されるバグを修正（`noise_rms_ema` 上限を `0.028` へ制限、Silero 高確信 `prob >= 0.72` 時は `min_speech_rms` のみで即通すバイパスを追加、`prob_start=0.45`, `min_speech_rms=0.014`, `onset_frames=2` へ最適化）
+  - `server/stt.py`, `server/stt_corrections.json`, `server/llm.py`, `server/singer.py`:
+    - Whisper デコードを `beam_size=3` + 語彙強化 `initial_prompt` へ改善
+    - 2段階の聞き間違い・言い間違い自動補完修正を実装（Stage 1: 即時辞書＋スプレッドシート `言い間違い辞書` / Stage 2: `llm.repair_transcript()` による文脈ベースの聞き間違い・言い間違い・言いよどみ自動補完）
+    - `singer.py` に「ドレミの歌」を追加し、カタカナ・ひらがな両表記の曲名判定に対応
+  - `server/gas/Code.gs`, `server/sheets_memory.py`, `server/context_info.py`, `server/main.py`:
+    - スプレッドシートの `会話履歴` で発話者を `assistant` から **`meebo`**（ユーザー側は声紋識別された呼び名）へ変更（過去の `assistant` 行も互換読み込み＆GAS メニューから一括変換可能）
+    - スプレッドシートだけで完結できる **6シート統合コントロールセンター (GAS v2)** を実装：
+      - `ステータス`: 接続・実測バッテリー・Wi-Fi・天気・気分・演出・最新話者・声紋/顔登録・URL を自動同期表示
+      - `設定`: 呼び名・VAD感度・顔認識/声紋閾値・音声自動補完ON/OFF・天気都市名をシート上で直接変更（約10秒でライブ反映）
+      - `リモコン` ＋ 上部メニュー **`🤖 ミーボ操作`**: 発話テスト・口笛・気分変更・イベント演出・声紋/顔登録・おかえりテストをスプレッドシート内から直接実行
+      - `言い間違い辞書`: 誤認識パターン→正しい言葉を自由に追記して即反映
+- **検証結果**:
+  - 聞き間違い・言い間違い自動補完テスト全問合格（`'今のキムは?'`→`'今の気分は？'`、`'イーヴァの方、好き'`→`'ミーボのこと好き'`、`'口ブレ吹いて'`/`'こっちで拭いて'`→`'口笛吹いて'`、`'どれ身の歌を歌って'`→`'ドレミの歌を歌って'`、`'ギラギラ星を歌って'`→`'きらきら星を歌って'`）
+  - `ドレミの歌` 合成クリッピング `0.00%`、大音量ノイズ後の VAD `noise_rms_ema <= 0.028` 上限維持を確認
+  - CoreS3 接続 (`True`)・Google スプレッドシート接続 (`True`)・Cloudflare お出かけトンネル自動開通を確認
+- **ロールバック方法**:
+  - v2.9 へ戻す: `git checkout release/v2.9-sheets-control-stt-repair`
+  - v2.8 へ戻す: `git checkout release/v2.8-voiceid-mood-scenes`
+
+
 
 
 

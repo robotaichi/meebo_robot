@@ -59,6 +59,7 @@ class MeeboHub:
         self.history: deque[dict] = deque(maxlen=40)
         self.face_rec = FaceRecognizer()
         self.vad = RealtimeSpeechDetector()
+        self.auto_repair_stt: bool = True
 
     def add_log(self, role: str, text: str, metrics: dict | None = None):
         self.history.append({
@@ -197,6 +198,16 @@ class MeeboHub:
                     await self.send_json({"type": "status", "state": "idle", "text": ""})
                     return
 
+                # 聞き間違い・言い間違い・言いよどみの自動補完＆修正 (ON時)
+                if self.auto_repair_stt:
+                    recent_hint = memory.get_recent(db, session_id, n=4)
+                    repaired = await asyncio.to_thread(
+                        llm.repair_transcript, transcript, recent_hint, active_user
+                    )
+                    if repaired and repaired != transcript:
+                        log.info(f"Transcript repaired: {transcript!r} -> {repaired!r}")
+                        transcript = repaired
+
                 self.add_log("user", transcript, {"stt_ms": stt_ms, "speaker": active_user})
 
                 # 音声コマンドによる声紋・呼び名登録 (例:「私はお母さんだよ」「〇〇って呼んで」「〇〇の声を覚えて」)
@@ -217,7 +228,7 @@ class MeeboHub:
                         await self.send_pcm_stream(pcm)
                         await self.send_json({"type": "speech_end"})
                         self.add_log("assistant", msg, {"stt_ms": stt_ms, "total_ms": int((time.perf_counter() - t_start) * 1000)})
-                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, msg))
+                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, msg, active_user))
                         return
 
                 # 音声コマンドによる顔登録
@@ -285,7 +296,7 @@ class MeeboHub:
                         self.add_log("assistant", song_text, {"stt_ms": stt_ms, "total_ms": total_ms})
                         asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
                         asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", song_text))
-                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, song_text))
+                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, song_text, active_user))
                         return
 
                 await self.send_json({"type": "status", "state": "thinking", "text": "考え中..."})
@@ -404,7 +415,7 @@ class MeeboHub:
                     # 記憶保存は完全に非同期バックグラウンドで実行 (SQLite + ChromaDB + Googleスプレッドシート)
                     asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
                     asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", full_reply))
-                    asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, full_reply))
+                    asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, full_reply, active_user))
 
             except asyncio.CancelledError:
                 log.info("Pipeline cancelled (barge-in)")
@@ -427,6 +438,145 @@ session_id = memory.new_session(db)
 log.info(f"Started session_id={session_id}")
 
 
+def _apply_sheets_settings(settings: dict):
+    """スプレッドシート「設定」シートの値をライブ反映する。"""
+    if not settings:
+        return
+    try:
+        if "デフォルト呼び名" in settings and str(settings["デフォルト呼び名"]).strip():
+            config.USER_NAME = str(settings["デフォルト呼び名"]).strip()
+        if "ロボット名" in settings and str(settings["ロボット名"]).strip():
+            config.ROBOT_NAME = str(settings["ロボット名"]).strip()
+        if "VAD_人声確率閾値" in settings and settings["VAD_人声確率閾値"] != "":
+            hub.vad.prob_start = max(0.30, min(0.90, float(settings["VAD_人声確率閾値"])))
+        if "VAD_最小音量RMS" in settings and settings["VAD_最小音量RMS"] != "":
+            hub.vad.min_speech_rms = max(0.004, min(0.10, float(settings["VAD_最小音量RMS"])))
+        if "顔認識_類似度閾値" in settings and settings["顔認識_類似度閾値"] != "":
+            hub.face_rec.threshold = max(0.20, min(0.80, float(settings["顔認識_類似度閾値"])))
+        if "顔認識_不在判定秒" in settings and settings["顔認識_不在判定秒"] != "":
+            hub.face_rec.absence_sec = max(5.0, min(3600.0, float(settings["顔認識_不在判定秒"])))
+        if "顔認識_連続確定フレーム" in settings and settings["顔認識_連続確定フレーム"] != "":
+            hub.face_rec.confirm_frames = max(1, min(5, int(float(settings["顔認識_連続確定フレーム"]))))
+        if "声紋識別_類似度閾値" in settings and settings["声紋識別_類似度閾値"] != "":
+            voice_id.threshold = max(0.35, min(0.85, float(settings["声紋識別_類似度閾値"])))
+        if "音声認識_自動補完修正" in settings:
+            v = str(settings["音声認識_自動補完修正"]).strip().upper()
+            hub.auto_repair_stt = v not in ("OFF", "FALSE", "0", "無効")
+        if "天気_都市名" in settings:
+            context_info.set_city_override(str(settings["天気_都市名"] or ""))
+    except Exception as e:
+        log.warning(f"Failed applying sheet settings: {e}")
+
+
+def _build_sheets_status_rows() -> list[tuple[str, str]]:
+    """スプレッドシート「ステータス」シートへ書き出す一覧を生成する。"""
+    tel = context_info.get_telemetry()
+    w = context_info.get_weather()
+    ms = mood_scene.get_status()
+    vid = voice_id.get_status()
+    fr = hub.face_rec.latest_result or {}
+
+    if tel and tel.get("battery_present") and tel.get("battery_pct") is not None and tel.get("battery_pct") >= 0:
+        st = "充電中" if tel.get("charging") else ("満充電" if tel.get("charge_done") and tel.get("vbus") else ("USB接続" if tel.get("vbus") else "駆動中"))
+        bat_str = f"{tel['battery_pct']}% ({st} / {tel.get('battery_mv', 0)/1000:.2f}V)"
+    elif tel and tel.get("vbus"):
+        bat_str = "USB給電中 (バッテリー未検出)"
+    else:
+        bat_str = "未接続"
+
+    wifi_str = (
+        f"{tel.get('ssid', '未接続')} (電波 {tel.get('rssi', 0)}dBm / {tel.get('mode', 'LAN')} / IP {tel.get('ip', '-')})"
+        if tel else "未接続"
+    )
+    vol_str = f"音量 {tel.get('volume', '-')}% / 自動聞き取り {'ON' if tel.get('handsfree') else 'OFF'}" if tel else "-"
+
+    if w and w.get("place"):
+        td = w.get("today") or {}
+        w_str = f"{w['place']}: {w.get('current_weather')} {w.get('temp_c')}℃ (最高{td.get('temp_max')}℃/最低{td.get('temp_min')}℃ 降水{td.get('precip_prob')}%)"
+    else:
+        w_str = "取得中..."
+
+    v_profs = ", ".join(f"{k}({n})" for k, n in (vid.get("profiles") or {}).items()) or "未登録"
+    f_profs = ", ".join(f"{k}({n})" for k, n in hub.face_rec.list_registered().items()) or "未登録"
+    lr = vid.get("last_result") or {}
+    speaker_str = f"{lr.get('speaker', config.USER_NAME)} (score: {lr.get('score', 0)})"
+
+    return [
+        ("CoreS3 接続状態", "接続中" if hub.ws is not None else "未接続"),
+        ("バッテリー残量", bat_str),
+        ("Wi-Fi 接続", wifi_str),
+        ("本体設定", vol_str),
+        ("現在の天気", w_str),
+        ("現在の気分", f"{ms['mood']} (スコア {ms['score']} / {ms['reason']})"),
+        ("イベント演出シーン", ms["scene"]),
+        ("最新の話者 (声紋)", speaker_str),
+        ("登録済み声紋", v_profs),
+        ("顔認識状態", f"{fr.get('recognized_name') or 'なし'} / {'在席中' if fr.get('present') else '不在'} (登録: {f_profs})"),
+        ("VAD 感度 / 音声補完", f"人声確率 {hub.vad.prob_start} / 最小RMS {hub.vad.min_speech_rms} / 自動補完 {'ON' if hub.auto_repair_stt else 'OFF'}"),
+        ("LLM / TTS", f"{config.LLM_MODEL} / {tts.get_active_voicevox_url()}"),
+        ("お出かけ管理URL", tunnel.get_remote_dashboard_url() or "待機中"),
+    ]
+
+
+async def _execute_sheets_commands(commands: list[dict]):
+    """スプレッドシート「リモコン」シートの待機中コマンドを順番に実行して結果を書き戻す。"""
+    if not commands:
+        return
+    results = []
+    for c in commands:
+        row = c.get("row")
+        cmd = str(c.get("command") or "").strip()
+        param = str(c.get("param") or "").strip()
+        ok = True
+        msg = "実行完了"
+        try:
+            if cmd in ("発話テスト", "speak"):
+                if hub.ws and param:
+                    await hub.speak_text(param, emotion="happy", mood="happy", role="system")
+                    msg = f"発話: {param[:20]}"
+                else:
+                    ok, msg = False, "CoreS3 未接続または空文字"
+            elif cmd in ("気分変更", "mood"):
+                if param == "whistle":
+                    if hub.ws:
+                        await hub.play_whistle("sheets")
+                        msg = "口笛再生"
+                    else:
+                        ok, msg = False, "CoreS3 未接続"
+                else:
+                    mood_scene.set_manual(mood=param)
+                    if hub.ws:
+                        await hub.send_json({"type": "expression", "mood": param, "duration_ms": 20000})
+                    msg = f"気分={param}"
+            elif cmd in ("イベント演出", "scene"):
+                mood_scene.set_manual(scene=param)
+                if hub.ws:
+                    await hub.send_json({"type": "expression", "scene": param, "duration_ms": 13000})
+                msg = f"演出={param}"
+            elif cmd in ("声紋登録", "register_voice"):
+                res = await asyncio.to_thread(voice_id.register_speaker, param or config.USER_NAME)
+                ok = bool(res.get("ok"))
+                msg = f"登録({res.get('name')} {res.get('count')}件)" if ok else str(res.get("error"))
+                if ok and hub.ws:
+                    await hub.speak_text(f"{res['name']}の声、覚えたよ！", emotion="happy", mood="happy", role="system")
+            elif cmd in ("顔登録", "register_face"):
+                res = await asyncio.to_thread(hub.face_rec.register_face, None, param or config.USER_NAME)
+                ok = bool(res.get("ok"))
+                msg = f"顔登録({res.get('count')}枚)" if ok else str(res.get("error"))
+                if ok and hub.ws:
+                    await hub.speak_text(f"{param or config.USER_NAME}の顔、覚えたよ！", emotion="happy", mood="happy", role="system")
+            elif cmd in ("おかえりテスト", "reset_presence"):
+                hub.face_rec.reset_presence()
+                msg = "不在状態にリセット"
+            else:
+                ok, msg = False, f"不明なコマンド: {cmd}"
+        except Exception as e:
+            ok, msg = False, str(e)
+        log.info(f"Sheets remote command row={row} {cmd}({param}) -> ok={ok} ({msg})")
+        results.append({"row": row, "ok": ok, "message": msg})
+    await asyncio.to_thread(sheets_memory.ack_commands, results)
+
+
 @asynccontextmanager
 async def lifespan(app):
     log.info("Warming up Whisper (CUDA)...")
@@ -441,14 +591,25 @@ async def lifespan(app):
     log.info("Fetching initial weather...")
     await asyncio.to_thread(context_info.refresh_weather)
     if sheets_memory.webapp_url:
-        log.info("Syncing Google Sheets memory...")
-        await asyncio.to_thread(sheets_memory.sync_from_sheet)
+        log.info("Syncing Google Sheets control center...")
+        res = await asyncio.to_thread(sheets_memory.sync_from_sheet)
+        if res.get("ok"):
+            _apply_sheets_settings(sheets_memory.get_settings())
+            stt.set_dynamic_corrections(sheets_memory.get_corrections())
+            await asyncio.to_thread(sheets_memory.push_status, _build_sheets_status_rows(), True)
 
     async def _periodic_sheets_sync():
         while True:
-            await asyncio.sleep(60)
+            await asyncio.sleep(10)
             if sheets_memory.webapp_url and not hub.is_busy:
-                await asyncio.to_thread(sheets_memory.sync_from_sheet)
+                res = await asyncio.to_thread(sheets_memory.sync_from_sheet)
+                if res.get("ok"):
+                    _apply_sheets_settings(sheets_memory.get_settings())
+                    stt.set_dynamic_corrections(sheets_memory.get_corrections())
+                    cmds = sheets_memory.pop_pending_commands()
+                    if cmds:
+                        await _execute_sheets_commands(cmds)
+                    await asyncio.to_thread(sheets_memory.push_status, _build_sheets_status_rows(), False)
 
     async def _periodic_weather_sync():
         while True:
@@ -765,6 +926,13 @@ async def api_sheets_config(req: SheetsConfigReq):
 @app.post("/api/sheets/sync")
 async def api_sheets_sync():
     res = await asyncio.to_thread(sheets_memory.sync_from_sheet)
+    if res.get("ok"):
+        _apply_sheets_settings(sheets_memory.get_settings())
+        stt.set_dynamic_corrections(sheets_memory.get_corrections())
+        cmds = sheets_memory.pop_pending_commands()
+        if cmds:
+            await _execute_sheets_commands(cmds)
+        await asyncio.to_thread(sheets_memory.push_status, _build_sheets_status_rows(), True)
     return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
 
 
