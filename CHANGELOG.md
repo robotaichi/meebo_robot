@@ -179,6 +179,23 @@ git checkout <タグ名>
   - v2.5 へ戻す: `git checkout release/v2.5-listening-anim-vad-fix`
   - v2.4 へ戻す: `git checkout release/v2.4-vad-preamp-jitome`
 
+### [Release v2.6] 2026-12-01 00:19 — STT 無音誤廃棄バグ修正 / VOICEVOX 本物メロディ歌唱 & 無茶ぶり全力対応
+- **Git タグ**: `release/v2.6-stt-fix-sing-playful`
+- **変更ファイル**:
+  - `server/stt.py`:
+    - 録音開始されたのに返答せず終わる原因だった `if rms < 0.004: return ""` を `0.0003` へ緩和し、CoreS3 の小さい生音声を最大 30 倍の自動ピーク正規化で引き上げてから Whisper へ渡すよう修正
+    - Whisper 内部 VAD で空になった場合の `vad_filter=False` 即フォールバックを追加（極小音量での 0ms 空返却を完全解消）
+  - `server/singer.py`: VOICEVOX の各モーラ `pitch` (Hz) と `vowel_length` を制御して本物の音階メロディで歌う歌唱エンジンを新規実装（きらきら星・かえるのうた・チューリップ・ハッピーバースデー・ミーボのうた ＋ 任意テーマの即興作詞ソング対応）
+  - `server/llm.py`: モノマネ・ダジャレ・なぞなぞ・早口言葉・ツンデレ・関西弁・応援・しりとり等の無茶ぶりに断らずノリノリで応えるプロンプト・文字数自動拡張（最大 65 文字）および即興歌詞生成を追加
+  - `server/main.py`: 歌唱リクエスト自動ルーティング・スプレッドシート履歴保存連携を統合
+- **検証結果**:
+  - 極小音量 STT テスト (`'何か歌って'` 100% 認識)・きらきら星＆ラーメン即興ソング 24kHz メロディ合成・無茶ぶり応答（猫モノマネ・ダジャレ・ツンデレ）すべて合格
+  - CoreS3 接続 (`True`)・Google スプレッドシート (`Meebo`, 20件同期)・Cloudflare お出かけトンネル自動開通を確認
+- **ロールバック方法**:
+  - v2.6 へ戻す: `git checkout release/v2.6-stt-fix-sing-playful`
+  - v2.5 へ戻す: `git checkout release/v2.5-listening-anim-vad-fix`
+
+
 
 
 

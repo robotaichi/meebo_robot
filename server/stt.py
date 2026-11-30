@@ -30,8 +30,6 @@ _HALLUCINATION_EXACT = {
     "お疲れ様でした",
     "お疲れ様でした。",
     "字幕",
-    "ありがとうございます",
-    "ありがとうございました",
     "ん",
     "あ",
     "え",
@@ -72,46 +70,64 @@ def _is_hallucination(text: str) -> bool:
     return False
 
 
-def transcribe_pcm16(pcm_bytes: bytes, sample_rate: int = 16000) -> str:
-    """16kHz 16bit signed LE mono PCM をディスク I/O なしで高速認識する。"""
-    if len(pcm_bytes) < sample_rate * 2 * 0.2:  # 0.2秒未満は無視
-        return ""
-
-    # int16 -> float32 (-1.0..1.0)
-    n_samples = len(pcm_bytes) // 2
-    audio = np.frombuffer(pcm_bytes[: n_samples * 2], dtype=np.int16).astype(np.float32) / 32768.0
-
-    # 音量が小さすぎる場合は無音として即スキップ
-    rms = float(np.sqrt(np.mean(audio * audio)))
-    if rms < 0.004:
-        return ""
-
-    # ピーク正規化 (小さな声でも高精度に認識)
-    peak = float(np.max(np.abs(audio)))
-    if 0.01 < peak < 0.65:
-        gain = min(0.65 / peak, 8.0)
-        audio = np.clip(audio * gain, -1.0, 1.0)
-
-    segments, _ = _model.transcribe(
-        audio,
+def _run_whisper(audio: np.ndarray, use_vad: bool) -> str:
+    kwargs = dict(
         language="ja",
         beam_size=1,
         best_of=1,
         temperature=0.0,
         condition_on_previous_text=False,
         initial_prompt=_INITIAL_PROMPT,
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 250, "speech_pad_ms": 150},
-        no_speech_threshold=0.6,
+        no_speech_threshold=0.72,
     )
+    if use_vad:
+        kwargs["vad_filter"] = True
+        kwargs["vad_parameters"] = {
+            "threshold": 0.35,
+            "min_silence_duration_ms": 350,
+            "speech_pad_ms": 250,
+        }
+    else:
+        kwargs["vad_filter"] = False
+
+    segments, _ = _model.transcribe(audio, **kwargs)
     kept = []
     for s in segments:
-        if getattr(s, "no_speech_prob", 0.0) > 0.65:
+        if getattr(s, "no_speech_prob", 0.0) > 0.78:
             continue
-        if getattr(s, "avg_logprob", 0.0) < -1.1:
+        if getattr(s, "avg_logprob", 0.0) < -1.35:
             continue
         kept.append(s.text)
-    text = "".join(kept).strip()
+    return "".join(kept).strip()
+
+
+def transcribe_pcm16(pcm_bytes: bytes, sample_rate: int = 16000) -> str:
+    """16kHz 16bit signed LE mono PCM をディスク I/O なしで高速認識する。"""
+    if len(pcm_bytes) < int(sample_rate * 2 * 0.2):  # 0.2秒未満は無視
+        return ""
+
+    # int16 -> float32 (-1.0..1.0) + DC オフセット除去
+    n_samples = len(pcm_bytes) // 2
+    audio = np.frombuffer(pcm_bytes[: n_samples * 2], dtype=np.int16).astype(np.float32) / 32768.0
+    audio = audio - float(np.mean(audio))
+
+    # 完全無音のみスキップ (CoreS3 ES7210 の生マイクは RMS 0.001-0.015 と小さいため厳しく切らない)
+    rms = float(np.sqrt(np.mean(audio * audio)))
+    peak = float(np.max(np.abs(audio)))
+    if rms < 0.0003 or peak < 0.001:
+        log.info(f"STT skipped true silence (rms={rms:.5f}, peak={peak:.5f})")
+        return ""
+
+    # 強力な自動ゲイン正規化 (CoreS3 の小さい生音声をフルスケール 70% へ持ち上げて認識精度を最大化)
+    if peak < 0.70:
+        gain = min(0.70 / peak, 30.0)
+        audio = np.clip(audio * gain, -1.0, 1.0)
+
+    text = _run_whisper(audio, use_vad=True)
+    # サーバー側 Silero VAD を通過済みなので、Whisper 側 VAD で空になった場合は vad_filter=False で即再試行
+    if not text:
+        text = _run_whisper(audio, use_vad=False)
+
     if _is_hallucination(text):
         log.info(f"STT filtered hallucination: {text!r}")
         return ""
@@ -130,5 +146,4 @@ def transcribe(wav_bytes: bytes) -> str:
             pcm = w.readframes(w.getnframes())
         return transcribe_pcm16(pcm, sample_rate=sr)
     except Exception:
-        # ヘッダー省略など不正 WAV 時は 44B スキップを試す
         return transcribe_pcm16(wav_bytes[44:] if len(wav_bytes) > 44 else wav_bytes, 16000)

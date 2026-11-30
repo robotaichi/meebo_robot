@@ -18,6 +18,7 @@ import memory
 import stt
 import llm
 import tts
+import singer
 import tunnel
 from face_rec import FaceRecognizer
 from vad_engine import RealtimeSpeechDetector
@@ -171,6 +172,28 @@ class MeeboHub:
                     await self.send_json({"type": "speech_end"})
                     self.add_log("assistant", msg, {"stt_ms": stt_ms, "total_ms": int((time.perf_counter() - t_start) * 1000)})
                     return
+
+                # 「歌って！」無茶ぶり → VOICEVOX メロディ付き本物歌唱モード！
+                if singer.is_sing_request(transcript):
+                    await self.send_json({"type": "status", "state": "thinking", "text": "うたうよ!"})
+                    song_text, song_pcm = await asyncio.to_thread(
+                        singer.sing, transcript, llm.generate_improv_lyric
+                    )
+                    if song_pcm:
+                        await self.send_json({
+                            "type": "speech_start",
+                            "text": song_text,
+                            "emotion": "happy",
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                        })
+                        await self.send_pcm_stream(song_pcm)
+                        await self.send_json({"type": "speech_end"})
+                        total_ms = int((time.perf_counter() - t_start) * 1000)
+                        self.add_log("assistant", song_text, {"stt_ms": stt_ms, "total_ms": total_ms})
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", song_text))
+                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, song_text))
+                        return
 
                 await self.send_json({"type": "status", "state": "thinking", "text": "考え中..."})
 

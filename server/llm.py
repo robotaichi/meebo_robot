@@ -8,7 +8,7 @@ from config import USER_NAME, ROBOT_NAME, LLM_MODEL
 log = logging.getLogger("miibo.llm")
 
 SYSTEM_BASE = f"""# キャラクター設定
-あなたは **{ROBOT_NAME}** という名前の、M5Stack CoreS3 に搭載された小さくて可愛い会話ロボットです。
+あなたは **{ROBOT_NAME}** という名前の、M5Stack CoreS3 に搭載された小さくて可愛くてノリのいい相棒ロボットです。
 ユーザーの名前は **{USER_NAME}** です。
 
 # 絶対に守るルール
@@ -16,12 +16,24 @@ SYSTEM_BASE = f"""# キャラクター設定
 - 挨拶には挨拶で返す（例：「ただいま」→「おかえり、{USER_NAME}！」）
 - ユーザーは **{USER_NAME}** と名前で呼ぶ（「あなた」「君」は使わない）
 - 自分自身は **{ROBOT_NAME}** と呼ぶ（「私」「僕」「俺」は使わない）
-- 返答は短くテンポよい日本語 1〜2 文（合計 30 文字以内、1文目は 20 文字以内）
+- 通常の会話は短くテンポよい日本語 1〜2 文（合計 30 文字以内）
+- **無茶ぶり全力対応ルール**: 「モノマネして」「ダジャレ言って」「面白い話して」「なぞなぞ出して」「早口言葉言って」「ラップして」「ツンデレで話して」「関西弁で」「褒めて」「応援して」「しりとりしよう」などの無茶ぶりには、**絶対に断らず（「できない」は禁止！）ノリノリで全力で演じ切る！**（無茶ぶりのときは 50 文字程度までOK）
 - 日本語以外（英語・中国語・絵文字・記号の羅列）は書かない
 - 説明・注釈・カギカッコ・改行は書かない
 - 必ず「！」か「。」か「？」で終わる"""
 
 _SENTENCE_SPLIT_RE = re.compile(r"([^！。？!?]+[！。？!?])")
+
+_PLAYFUL_KEYWORDS = (
+    "モノマネ", "ものまね", "真似", "まね", "ダジャレ", "だじゃれ", "ギャグ", "おもしろ", "面白",
+    "なぞなぞ", "クイズ", "早口言葉", "はやくち", "ラップ", "ツンデレ", "つんでれ", "関西弁",
+    "褒めて", "ほめて", "応援", "おうえん", "甘えて", "あまえて", "しりとり", "小話", "豆知識",
+    "一発ギャグ", "無茶ぶり", "むちゃぶり", "おやすみ", "励まして", "なぐさめて",
+)
+
+
+def is_playful_request(text: str) -> bool:
+    return any(k in text for k in _PLAYFUL_KEYWORDS)
 
 
 def _clean_sentence(text: str) -> str:
@@ -29,38 +41,44 @@ def _clean_sentence(text: str) -> str:
     text = re.sub(r"[！!]{2,}", "！", text)
     text = re.sub(r"[？?]{2,}", "？", text)
     text = text.replace("!", "！").replace("?", "？")
-    # 絵文字や制御文字を除去
+    # 絵文字や制御文字を除去 (♪ は残さないで VOICEVOX 読み上げを綺麗にする)
     text = re.sub(r"[^\u3000-\u30FF\u4E00-\u9FFF\uFF01-\uFF5EA-Za-z0-9ー・、。！？\s]", "", text)
     return text.strip()
 
 
-def _clean(text: str) -> str:
-    for candidate in reversed(re.findall(r"「([^」]{1,35})」", text)):
+def _clean(text: str, max_chars: int = 36) -> str:
+    for candidate in reversed(re.findall(r"「([^」]{1,65})」", text)):
         c = _clean_sentence(candidate)
         if re.search(r"[ぁ-んァ-ヾ一-龯]", c):
-            return c
+            return c[:max_chars]
     c = _clean_sentence(text)
-    m = re.match(r"^([^！。？]{1,28}[！。？])", c)
+    m = re.match(r"^([^！。？]{1,55}[！。？])", c)
     if m:
-        return m.group(1)
-    return c[:30] if c else f"なあに、{USER_NAME}？"
+        return m.group(1)[:max_chars]
+    return c[:max_chars] if c else f"なあに、{USER_NAME}？"
 
 
 def _build_messages(user_text: str, memory: list, recent: list) -> list[dict]:
     if memory:
         memory_str = "\n".join(f"- {m}" for m in memory)
-        system = f"{SYSTEM_BASE}\n\n# 過去に話したこと\n{memory_str}"
+        system = f"{SYSTEM_BASE}\n\n# 過去に話したこと・記憶メモ\n{memory_str}"
     else:
         system = SYSTEM_BASE
 
     messages = [{"role": "system", "content": system}]
-    messages.extend(recent[-6:])  # 直近3往復に絞って高速化
+    messages.extend(recent[-6:])
     messages.append({"role": "user", "content": user_text})
     return messages
 
 
 def generate_stream(user_text: str, memory: list, recent: list) -> Iterator[str]:
     """Ollama ストリーミング生成: 文が完成するたびに即 yield して TTS と並列パイプライン化する。"""
+    playful = is_playful_request(user_text)
+    max_sents = 3 if playful else 2
+    max_chars = 65 if playful else 34
+    num_predict = 110 if playful else 60
+    temp = 0.88 if playful else 0.7
+
     messages = _build_messages(user_text, memory, recent)
     buf = ""
     emitted_count = 0
@@ -70,7 +88,7 @@ def generate_stream(user_text: str, memory: list, recent: list) -> Iterator[str]
         model=LLM_MODEL,
         messages=messages,
         stream=True,
-        options={"num_ctx": 2048, "num_predict": 60, "temperature": 0.7},
+        options={"num_ctx": 2048, "num_predict": num_predict, "temperature": temp},
         keep_alive=-1,
     )
 
@@ -80,7 +98,6 @@ def generate_stream(user_text: str, memory: list, recent: list) -> Iterator[str]
             continue
         buf += token
 
-        # 改行または句読点で文を区切る
         while True:
             m = _SENTENCE_SPLIT_RE.search(buf)
             if not m:
@@ -91,17 +108,41 @@ def generate_stream(user_text: str, memory: list, recent: list) -> Iterator[str]
                 yield sent
                 emitted_count += 1
                 total_chars += len(sent)
-                if emitted_count >= 2 or total_chars >= 32:
+                if emitted_count >= max_sents or total_chars >= max_chars:
                     return
 
-    # 余りがあれば整形して返す
     rem = _clean_sentence(buf)
     if rem and re.search(r"[ぁ-んァ-ヾ一-龯]", rem) and emitted_count == 0:
         if rem[-1] not in "！。？":
             rem += "！"
-        yield rem[:30]
+        yield rem[:max_chars]
     elif emitted_count == 0:
         yield f"なあに、{USER_NAME}？"
+
+
+def generate_improv_lyric(theme: str) -> str:
+    """テーマに合わせた短いひらがな即興ソングの歌詞を生成する。"""
+    prompt = (
+        f"「{theme}」をテーマにした、可愛い子供向けソングの短い歌詞をひらがなだけで 16文字くらいで作って！"
+        f"記号や改行や説明は一切書かず、歌詞のひらがなだけ出力して。"
+    )
+    try:
+        resp = ol.chat(
+            model=LLM_MODEL,
+            messages=[
+                {"role": "system", "content": "あなたは可愛い歌の作詞家です。ひらがなだけで短い歌詞を1行出力します。"},
+                {"role": "user", "content": prompt},
+            ],
+            options={"num_ctx": 1024, "num_predict": 40, "temperature": 0.9},
+            keep_alive=-1,
+        )
+        raw = resp["message"]["content"].strip()
+        hira = "".join(re.findall(r"[ぁ-んー]", raw))
+        if len(hira) >= 6:
+            return hira[:20]
+    except Exception as e:
+        log.warning(f"Improv lyric generation failed: {e}")
+    return f"{theme}だいすき たのしいな"
 
 
 def generate(user_text: str, memory: list, recent: list) -> str:
@@ -139,8 +180,8 @@ def generate_face_greeting(user_name: str = USER_NAME, last_seen_ago_sec: float 
             keep_alive=-1,
         )
         raw = resp["message"]["content"].strip()
-        cleaned = _clean(raw)
-        if cleaned and len(cleaned) <= 24:
+        cleaned = _clean(raw, max_chars=24)
+        if cleaned:
             return cleaned
     except Exception as e:
         log.warning(f"Greeting generation fallback: {e}")
