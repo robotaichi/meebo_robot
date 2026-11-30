@@ -8,10 +8,11 @@
 
 typedef enum {
     RT_EVENT_NONE = 0,
+    RT_EVENT_LISTENING,     // サーバー側 Silero VAD が人間のはっきりした声を検知して聞き取り開始
     RT_EVENT_THINKING,      // サーバーが STT/LLM 処理中
     RT_EVENT_SPEECH_START,  // 発話開始 (text, happy フラグあり)
     RT_EVENT_SPEECH_TEXT,   // 2文目以降のテキスト更新
-    RT_EVENT_IDLE,          // 空発話などで即 IDLE 復帰
+    RT_EVENT_IDLE,          // 空発話・非音声キャンセルで即 IDLE 復帰
     RT_EVENT_ERROR,         // エラー表示
 } rt_event_type_t;
 
@@ -37,6 +38,7 @@ bool realtime_get_force_remote(void);
 // 上り発話制御
 void realtime_speech_start(const char *trigger, const int16_t *preroll, size_t preroll_samples);
 void realtime_feed_pcm(const int16_t *samples, size_t count);
+void realtime_feed_stream_pcm(const int16_t *samples, size_t count); // Silero VAD 常時自動聞き取り用
 void realtime_speech_end(void);
 void realtime_barge_in(void);
 

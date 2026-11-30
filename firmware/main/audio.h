@@ -40,6 +40,9 @@ size_t audio_mic_read(uint8_t *buf, size_t len);
 // リアルタイム PCM コールバック設定 (録音中のみ呼ばれる)
 void audio_set_pcm_callback(audio_pcm_cb_t cb);
 
+// 常時音声ストリームコールバック設定 (Silero VAD 自動聞き取り用, 32msごとに常時呼ばれる)
+void audio_set_stream_callback(audio_pcm_cb_t cb);
+
 // 直前のプリロール音声 (16kHz int16) を取り出して out_buf にコピー (戻り値: サンプル数)
 size_t audio_get_preroll(int16_t *out_buf, size_t max_samples);
 

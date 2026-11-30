@@ -27,6 +27,7 @@ static const char *TAG = "realtime";
 #define PKT_AUDIO_UP      0x01
 #define PKT_CAMERA_FRAME  0x02
 #define PKT_CAMERA_REG    0x03
+#define PKT_AUDIO_STREAM  0x04
 #define PKT_AUDIO_DOWN    0x10
 
 // NVS 保存キー (自宅 LAN 接続時に最新のお出かけ WSS URL を自動同期)
@@ -137,6 +138,7 @@ static volatile int64_t  s_last_speak_end_ms = 0;
 
 // 上りマイク送信用リング (128KB = 4秒 @ 16kHz PCM16)
 static byte_ring_t       s_up_ring;
+static byte_ring_t       s_stream_up_ring; // Silero VAD 常時自動聞き取り用 (64KB)
 static volatile bool     s_up_speech_end_pending = false;
 
 // カメラ送信制御
@@ -157,10 +159,17 @@ static uint32_t          s_rx_audio_bytes = 0;
 static void nvs_load_remote_url(void)
 {
     nvs_handle_t h;
-    if (nvs_open(NVS_NET_NS, NVS_READONLY, &h) == ESP_OK) {
+    if (nvs_open(NVS_NET_NS, NVS_READWRITE, &h) == ESP_OK) {
         size_t sz = sizeof(s_remote_ws_url);
         if (nvs_get_str(h, NVS_KEY_REMOTE, s_remote_ws_url, &sz) == ESP_OK && s_remote_ws_url[0]) {
-            ESP_LOGI(TAG, "Loaded remote WSS URL from NVS (len=%u)", (unsigned)strlen(s_remote_ws_url));
+            if (strstr(s_remote_ws_url, "api.trycloudflare.com") != NULL) {
+                ESP_LOGW(TAG, "Clearing invalid cached URL (api.trycloudflare.com) from NVS");
+                s_remote_ws_url[0] = '\0';
+                nvs_erase_key(h, NVS_KEY_REMOTE);
+                nvs_commit(h);
+            } else {
+                ESP_LOGI(TAG, "Loaded remote WSS URL from NVS (len=%u)", (unsigned)strlen(s_remote_ws_url));
+            }
         }
         nvs_close(h);
     }
@@ -266,7 +275,9 @@ static void handle_server_json(const char *json_str)
         cJSON *tx = cJSON_GetObjectItem(root, "text");
         const char *st_s = (st && cJSON_IsString(st)) ? st->valuestring : "";
         const char *tx_s = (tx && cJSON_IsString(tx)) ? tx->valuestring : "";
-        if (strcmp(st_s, "thinking") == 0) {
+        if (strcmp(st_s, "listening") == 0) {
+            push_event(RT_EVENT_LISTENING, tx_s[0] ? tx_s : "きいてるよ...", false);
+        } else if (strcmp(st_s, "thinking") == 0) {
             push_event(RT_EVENT_THINKING, tx_s, false);
         } else if (strcmp(st_s, "idle") == 0) {
             push_event(RT_EVENT_IDLE, "", false);
@@ -597,10 +608,14 @@ static void realtime_spk_task(void *pv)
 // ── 上り音声送信タスク (Core 0, prio 4) ──
 static void realtime_tx_task(void *pv)
 {
-    static uint8_t tx_buf[2048];
+    static uint8_t tx_buf[1024];
     while (1) {
+        if (!s_ws_connected) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
         size_t avail = ring_len(&s_up_ring);
-        if (avail > 0 && s_ws_connected) {
+        if (avail > 0) {
             size_t n = avail > sizeof(tx_buf) ? sizeof(tx_buf) : avail;
             n &= ~1u;
             if (n > 0) {
@@ -609,11 +624,23 @@ static void realtime_tx_task(void *pv)
                     ws_send_bin_safe(PKT_AUDIO_UP, tx_buf, got);
                 }
             }
+            vTaskDelay(1);
             continue;
         }
         if (s_up_speech_end_pending) {
             s_up_speech_end_pending = false;
             ws_send_text_safe("{\"type\":\"speech_end\"}");
+            vTaskDelay(1);
+            continue;
+        }
+        size_t st_avail = ring_len(&s_stream_up_ring);
+        if (st_avail >= 1024) {
+            size_t got = ring_read(&s_stream_up_ring, tx_buf, 1024);
+            if (got > 0) {
+                ws_send_bin_safe(PKT_AUDIO_STREAM, tx_buf, got);
+            }
+            vTaskDelay(1);
+            continue;
         }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
@@ -671,6 +698,10 @@ esp_err_t realtime_start(void)
         ESP_LOGE(TAG, "Failed to alloc uplink ring buffer");
         return ESP_ERR_NO_MEM;
     }
+    if (!ring_init(&s_stream_up_ring, 64 * 1024)) {
+        ESP_LOGE(TAG, "Failed to alloc stream uplink ring buffer");
+        return ESP_ERR_NO_MEM;
+    }
     s_ws_tx_mux = xSemaphoreCreateMutex();
     s_ev_queue = xQueueCreate(16, sizeof(rt_event_t));
 
@@ -725,6 +756,45 @@ void realtime_feed_pcm(const int16_t *samples, size_t count)
 {
     if (!s_ws_connected || !samples || count == 0) return;
     ring_write(&s_up_ring, (const uint8_t *)samples, count * sizeof(int16_t));
+}
+
+void realtime_feed_stream_pcm(const int16_t *samples, size_t count)
+{
+    if (!s_ws_connected || !samples || count == 0) return;
+    // 再生中および再生終了直後 (700ms) はエコー防止のためストリーム停止
+    if (g_speaking || s_stream_active) {
+        if (ring_len(&s_stream_up_ring) > 0) ring_clear(&s_stream_up_ring);
+        return;
+    }
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if ((now_ms - s_last_speak_end_ms) < 700) {
+        return;
+    }
+    // お出かけ WSS 接続時はギガ節約のため、簡易ハイパス後の音声帯域に反応がある時だけ送信
+    if (s_using_remote) {
+        static float hp_px = 0.0f, hp_py = 0.0f;
+        static int64_t keep_until_ms = 0;
+        double sum_sq = 0.0;
+        for (size_t i = 0; i < count; i++) {
+            float cx = (float)samples[i] / 32768.0f;
+            float cy = 0.92f * (hp_py + cx - hp_px);
+            hp_px = cx;
+            hp_py = cy;
+            sum_sq += (double)cy * (double)cy;
+        }
+        float rms = sqrtf((float)(sum_sq / (double)count));
+        if (rms >= 0.008f) {
+            keep_until_ms = now_ms + 1400;
+        }
+        if (now_ms > keep_until_ms) {
+            return;
+        }
+    }
+    // 遅延が溜まらないようリング残量が 8KB を超えたら古いデータを捨てて最新優先
+    if (ring_len(&s_stream_up_ring) > 8192) {
+        ring_clear(&s_stream_up_ring);
+    }
+    ring_write(&s_stream_up_ring, (const uint8_t *)samples, count * sizeof(int16_t));
 }
 
 void realtime_speech_end(void)

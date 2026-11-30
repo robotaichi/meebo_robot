@@ -22,7 +22,8 @@ static const char *TAG = "robot";
 
 typedef enum {
     ROBOT_STATE_IDLE,
-    ROBOT_STATE_RECORDING,
+    ROBOT_STATE_LISTENING_AUTO,    // サーバー側 Silero VAD による自動聞き取り中
+    ROBOT_STATE_RECORDING,         // タップによる手動録音中
     ROBOT_STATE_THINKING_GEMINI,
     ROBOT_STATE_THINKING_VOICEVOX, // 発話中 (既存ステート名を維持)
     ROBOT_STATE_ERROR
@@ -214,11 +215,22 @@ static void robot_main_task(void *pvParameters)
             if (l > level) level = l;
         }
 
-        // ── サーバーからのリアルタイムイベント処理 ──
+    // ── サーバーからのリアルタイムイベント処理 ──
         rt_event_t ev;
         while (realtime_poll_event(&ev)) {
-            if (ev.type == RT_EVENT_THINKING) {
+            if (ev.type == RT_EVENT_LISTENING) {
+                if (g_state == ROBOT_STATE_IDLE && !settings_is_open()) {
+                    g_state = ROBOT_STATE_LISTENING_AUTO;
+                    display_set_tilt(false);
+                    robot_update_eyes(lcd_spi, 100);
+                    display_draw_rec_indicator(lcd_spi, true);
+                    display_draw_mouth(lcd_spi, false);
+                    display_draw_balloon(lcd_spi, ev.text[0] ? ev.text : "きいてるよ...");
+                    realtime_set_camera_enabled(false);
+                }
+            } else if (ev.type == RT_EVENT_THINKING) {
                 if (g_state != ROBOT_STATE_RECORDING) {
+                    display_draw_rec_indicator(lcd_spi, false);
                     g_state = ROBOT_STATE_THINKING_GEMINI;
                     thinking_start_ms = now_ms;
                     if (ev.text[0]) {
@@ -234,8 +246,8 @@ static void robot_main_task(void *pvParameters)
                 if (g_state == ROBOT_STATE_RECORDING) {
                     audio_record_stop();
                     audio_set_pcm_callback(NULL);
-                    display_draw_rec_indicator(lcd_spi, false);
                 }
+                display_draw_rec_indicator(lcd_spi, false);
                 strncpy(g_response_text, ev.text, sizeof(g_response_text) - 1);
                 g_response_text[sizeof(g_response_text) - 1] = '\0';
                 g_happy_emotion = ev.happy;
@@ -249,13 +261,16 @@ static void robot_main_task(void *pvParameters)
                 strncpy(g_response_text, ev.text, sizeof(g_response_text) - 1);
                 g_response_text[sizeof(g_response_text) - 1] = '\0';
             } else if (ev.type == RT_EVENT_IDLE) {
-                if (g_state == ROBOT_STATE_THINKING_GEMINI) {
+                if (g_state == ROBOT_STATE_THINKING_GEMINI || g_state == ROBOT_STATE_LISTENING_AUTO) {
+                    display_draw_rec_indicator(lcd_spi, false);
+                    display_clear_thinking(lcd_spi);
                     display_set_tilt(false);
                     display_draw_balloon(lcd_spi, NULL);
                     robot_update_eyes(lcd_spi, 100);
                     g_state = ROBOT_STATE_IDLE;
                 }
             } else if (ev.type == RT_EVENT_ERROR) {
+                display_draw_rec_indicator(lcd_spi, false);
                 strncpy(g_error_msg, ev.text, sizeof(g_error_msg) - 1);
                 g_error_msg[sizeof(g_error_msg) - 1] = '\0';
                 g_lip_sync_active = false;
@@ -266,35 +281,22 @@ static void robot_main_task(void *pvParameters)
         // カメラ顔認識の有効/無効制御 (IDLE かつ設定閉時のみ)
         realtime_set_camera_enabled(g_state == ROBOT_STATE_IDLE && !settings_is_open() && !realtime_is_speaking());
 
-        // ── 環境ノイズ適応 (IDLE 時のみ EMA 更新) ──
+        // ── 自動聞き取り (Silero VAD 常時音声ストリーム) の有効/無効切替 ──
+        // 騒音(洗濯機・電子レンジ等)を 100% 除外するため、サーバー側 Silero VAD v6 に判定を委ねる
+        bool auto_stream_on = settings_get_handsfree() &&
+                              realtime_is_connected() &&
+                              !settings_is_open() &&
+                              (g_state == ROBOT_STATE_IDLE || g_state == ROBOT_STATE_LISTENING_AUTO) &&
+                              !realtime_is_speaking();
+        audio_set_stream_callback(auto_stream_on ? realtime_feed_stream_pcm : NULL);
+
+        // ── 環境ノイズ適応 (手動タップ録音時の無音自動停止用) ──
         if (g_state == ROBOT_STATE_IDLE && !realtime_is_speaking()) {
             ambient_avg = 0.985f * ambient_avg + 0.015f * (float)level;
             if (ambient_avg < 5.0f)  ambient_avg = 5.0f;
             if (ambient_avg > 50.0f) ambient_avg = 50.0f;
         }
-
-        // ── ハンズフリー VAD (話しかけるだけで即会話開始) ──
-        if (g_state == ROBOT_STATE_IDLE &&
-            !settings_is_open() &&
-            settings_get_handsfree() &&
-            realtime_is_connected() &&
-            !realtime_is_speaking() &&
-            (now_ms - realtime_last_speak_end_ms()) > 550) {
-            int start_thresh = (int)(ambient_avg + (float)VAD_START_MARGIN);
-            if (start_thresh < 34) start_thresh = 34;
-            if (level >= start_thresh) {
-                vad_onset_cnt++;
-                if (vad_onset_cnt >= VAD_ONSET_FRAMES) {
-                    vad_onset_cnt = 0;
-                    start_listening(lcd_spi, "vad", now_ms,
-                                    &recording_start_ms, &rec_silence_start_ms, &rec_has_speech);
-                }
-            } else {
-                vad_onset_cnt = 0;
-            }
-        } else {
-            vad_onset_cnt = 0;
-        }
+        (void)vad_onset_cnt;
 
         // デバッグログ (約2秒ごと)
         if (++log_counter >= 120) {
@@ -348,12 +350,22 @@ static void robot_main_task(void *pvParameters)
 
             // ── 状態別アニメーション ──
             if (g_state == ROBOT_STATE_THINKING_GEMINI) {
-                if (strcmp(last_status_shown, g_status_msg) != 0) {
-                    strncpy(last_status_shown, g_status_msg, sizeof(last_status_shown) - 1);
-                    last_status_shown[sizeof(last_status_shown) - 1] = '\0';
-                    display_draw_balloon(lcd_spi, g_status_msg);
+                // 吹き出しの「考え中.」「考え中..」「考え中...」ドットアニメーション
+                static int s_last_dot = -1;
+                int dot = (int)((now_ms / 400) % 3) + 1;
+                char dot_msg[48];
+                if (strstr(g_status_msg, "ききとり")) {
+                    snprintf(dot_msg, sizeof(dot_msg), "ききとり中%.*s", dot, "...");
+                } else {
+                    snprintf(dot_msg, sizeof(dot_msg), "考え中%.*s", dot, "...");
                 }
-                // 本当に考えているみたいなアニメーション (斜め上視線 + うーん口 + 思考バブル ○○○)
+                if (dot != s_last_dot || strcmp(last_status_shown, dot_msg) != 0) {
+                    s_last_dot = dot;
+                    strncpy(last_status_shown, dot_msg, sizeof(last_status_shown) - 1);
+                    last_status_shown[sizeof(last_status_shown) - 1] = '\0';
+                    display_draw_balloon(lcd_spi, dot_msg);
+                }
+                // 元の可愛い顔パーツを維持した「コテン首かしげ + 視線きょろきょろ + まばたき」
                 display_draw_thinking(lcd_spi, now_ms);
 
                 // サーバー応答タイムアウト保護 (15秒)
@@ -475,6 +487,14 @@ static void robot_main_task(void *pvParameters)
                     if (eye_open < 0) eye_open = 0;
                     if (eye_open > 100) eye_open = 100;
                     robot_update_eyes(lcd_spi, eye_open);
+                }
+            }
+            else if (g_state == ROBOT_STATE_LISTENING_AUTO) {
+                robot_update_eyes(lcd_spi, 100);
+                if (!realtime_is_connected()) {
+                    display_draw_rec_indicator(lcd_spi, false);
+                    display_draw_balloon(lcd_spi, NULL);
+                    g_state = ROBOT_STATE_IDLE;
                 }
             }
             else if (g_state == ROBOT_STATE_RECORDING) {

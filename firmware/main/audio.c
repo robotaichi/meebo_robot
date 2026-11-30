@@ -35,10 +35,20 @@ static audio_pcm_cb_t s_pcm_cb = NULL;
 static int16_t s_stream_chunk[512];
 static size_t  s_stream_pos = 0;
 
+static audio_pcm_cb_t s_always_stream_cb = NULL;
+static int16_t s_always_chunk[512];
+static size_t  s_always_pos = 0;
+
 void audio_set_pcm_callback(audio_pcm_cb_t cb)
 {
     s_pcm_cb = cb;
     s_stream_pos = 0;
+}
+
+void audio_set_stream_callback(audio_pcm_cb_t cb)
+{
+    s_always_stream_cb = cb;
+    s_always_pos = 0;
 }
 
 void audio_clear_preroll(void)
@@ -207,6 +217,12 @@ size_t audio_mic_read(uint8_t *buf, size_t len)
                             s_pcm_cb(s_stream_chunk, s_stream_pos);
                             s_stream_pos = 0;
                         }
+                    }
+                } else if (s_always_stream_cb) {
+                    s_always_chunk[s_always_pos++] = s;
+                    if (s_always_pos >= 512) {      // 32ms (1024B) ごとに Silero VAD へ直送
+                        s_always_stream_cb(s_always_chunk, s_always_pos);
+                        s_always_pos = 0;
                     }
                 }
             }

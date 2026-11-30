@@ -124,6 +124,27 @@ git checkout <タグ名>
   - v2.2 へ戻す: `git checkout release/v2.2-remote-wss`
   - v2.1 へ戻す: `git checkout release/v2.1-audio-thinking-gemma3`
 
+### [Release v2.3] 2026-11-30 23:54 — Silero VAD v6 騒音完全除外自動聞き取り / Googleスプレッドシート記憶連携 / 考え中アニメ刷新
+- **Git タグ**: `release/v2.3-silero-vad-sheets`
+- **変更ファイル**:
+  - `server/vad_engine.py`: `Silero VAD v6` (ONNX, 32ms フレーム) + 2段 250Hz ハイパスフィルタ + 動的ノイズ床 + 512ms プリロールによる人間音声専用リアルタイム検出器を実装（電子レンジ・洗濯機・換気扇・ドア音 0% 誤検知、騒音下での人声 100% 検知を検証）
+  - `server/sheets_memory.py`, `server/gas/Code.gs`: Google スプレッドシート (`1ssDS12qmJWC34CsJGQSWCH1LSwMWI2H17ieHqJZG0kA`) の `会話履歴`・`記憶メモ` シートと非同期双方向同期し、キャッシュ経由でゼロ遅延の文脈注入を実現
+  - `server/main.py`: `PKT_AUDIO_STREAM (0x04)` 常時ストリーム受信と Silero VAD 自動聞き取り制御、スプレッドシート文脈統合＆非同期追記、管理画面への「Silero VAD 感度設定」「Google スプレッドシート連携パネル (Code.gs コピー機能付き)」を追加
+  - `firmware/main/display.c`: 考え中アニメーションを刷新（不評だった小さい片目・穴あき丸口・丸3つ思考バブルを撤廃し、元の大きな白楕円目 `42x50` を保ったまま「コテンと首かしげ＋上目視線きょろきょろ＋ときどきまばたき＋引き締め口」へ変更）
+  - `firmware/main/audio.h`, `firmware/main/audio.c`, `firmware/main/realtime.h`, `firmware/main/realtime.c`, `firmware/main/main.c`:
+    - 常時 16kHz 音声ストリーム送信 (`PKT_AUDIO_STREAM = 0x04`) によりタッチ不要の自動聞き取りを実現（外出 WSS 時は音声帯域ゲートでギガ節約）
+    - 考え中吹き出しのドットアニメーション (`考え中.` → `考え中..` → `考え中...`) を追加
+    - `rt_tx_task` の CPU 0 Watchdog 防止と NVS 無効キャッシュ URL の自動クリーンアップを実装
+  - `.gitignore`: `server/.sheets_config.json`, `server/google_service_account.json` を追加
+- **実機検証結果**:
+  - CoreS3 実機へビルド・書き込み・常時ストリーム接続 (`connected=True`, `last_prob=0.005`, Watchdog ゼロ) を確認
+  - Silero VAD ユニットテスト: 電子レンジ・洗濯機・換気扇すべて `[]` (誤検知 0%)、人声および電子レンジ騒音下の人声 100% 検知を確認
+- **ロールバック方法**:
+  - v2.3 へ戻す: `git checkout release/v2.3-silero-vad-sheets`
+  - v2.2 へ戻す: `git checkout release/v2.2-remote-wss`
+  - v2.1 へ戻す: `git checkout release/v2.1-audio-thinking-gemma3`
+
+
 
 
 

@@ -996,18 +996,13 @@ void display_draw_scroll_text(spi_device_handle_t spi, const char *text, int scr
 }
 
 // ══════════════════════════════════════════════════════════════
-//  考え中アニメーション: 斜め上を見る視線 + うーん口 + 思考バブル (○ ○ ○)
+//  考え中アニメーション: 元の可愛い顔パーツを保ったまま
+//  「コテンと首かしげ + 視線きょろきょろ + ときどきまばたき + 引き締め口」
 // ══════════════════════════════════════════════════════════════
 
-#define THINK_EYE_W 72
-#define THINK_EYE_H 64
+#define THINK_EYE_W 68
+#define THINK_EYE_H 76
 static uint16_t s_think_eye_canvas[THINK_EYE_W * THINK_EYE_H];
-
-#define THINK_BUB_X 244
-#define THINK_BUB_Y 26
-#define THINK_BUB_W 56
-#define THINK_BUB_H 52
-static uint16_t s_think_bub_canvas[THINK_BUB_W * THINK_BUB_H];
 
 static bool    s_thinking_active = false;
 static int64_t s_thinking_last_ms = 0;
@@ -1044,24 +1039,8 @@ static void draw_think_eye_box(spi_device_handle_t spi, int box_cx, int box_cy,
     spi_device_polling_transmit(spi, &t);
 }
 
-static void draw_circle_to_buf(uint16_t *buf, int bw, int bh, int cx, int cy, int r, uint16_t col_be)
-{
-    for (int dy = -r; dy <= r; dy++) {
-        int y = cy + dy;
-        if (y < 0 || y >= bh) continue;
-        for (int dx = -r; dx <= r; dx++) {
-            int x = cx + dx;
-            if (x < 0 || x >= bw) continue;
-            if (dx * dx + dy * dy <= r * r) {
-                buf[y * bw + x] = col_be;
-            }
-        }
-    }
-}
-
 void display_draw_thinking(spi_device_handle_t spi, int64_t now_ms)
 {
-    // 30fps 程度に間引いてスムーズかつ低負荷に描画
     if (s_thinking_active && (now_ms - s_thinking_last_ms) < 33) {
         return;
     }
@@ -1071,66 +1050,60 @@ void display_draw_thinking(spi_device_handle_t spi, int64_t now_ms)
 
     if (!s_thinking_active) {
         s_thinking_active = true;
-        // 元の目・口領域を綺麗にクリアしてから開始
-        display_fill_rect_internal(spi, 40, 44, 240, 122, COLOR_BLACK);
+        display_fill_rect_internal(spi, 40, 40, 240, 126, COLOR_BLACK);
         g_tilt_f = 0.0f;
         g_prev_tilt_f = 0.0f;
-        draw_cheeks(spi);
     }
 
-    // 1. 視線アニメーション: 右上を見つめる → 左上へ移動 → 右上へ戻る (溜めのある自然な動き)
-    float phase = (float)(now_ms % 2600) / 2600.0f * 2.0f * (float)M_PI;
-    float s = sinf(phase);
-    // 端で少し止まって「うーん…」と考えるイージング
-    float eased = tanhf(s * 2.2f);
-    int gx = (int)(eased * 11.0f);         // 左右 -11..+11px
-    int gy = -8 - (int)(fabsf(eased) * 3.0f); // 上目遣い -8..-11px
+    // 1. 穏やかな「コテン」首かしげ (左にコテン → 少し考えて → 右にコテン)
+    float phase = (float)(now_ms % 3400) / 3400.0f * 2.0f * (float)M_PI;
+    float eased = tanhf(sinf(phase) * 1.9f); // 端で少し止まる自然なイージング
+    float tilt  = eased * 0.65f;             // -0.65 .. +0.65
+    int tilt_dy = (int)(tilt * 10.0f);
 
-    // 左右の目を描画 (少し細めて斜め上を見る可愛い目、片目をわずかに変えて考え顔に)
-    int rx_l = 18;
-    int ry_l = (gx > 0) ? 16 : 19;
-    int rx_r = 18;
-    int ry_r = (gx > 0) ? 19 : 16;
-    draw_think_eye_box(spi, EYE_L_X, EYE_Y, gx, gy, rx_l, ry_l);
-    draw_think_eye_box(spi, EYE_R_X, EYE_Y, gx, gy, rx_r, ry_r);
+    // 2. ときどき可愛くまばたき (2.4秒周期のうち 180ms だけぱちっ)
+    int blink_t = (int)(now_ms % 2400);
+    int eye_open = 100;
+    if (blink_t < 90) {
+        eye_open = 100 - (blink_t * 90 / 90);
+    } else if (blink_t < 180) {
+        eye_open = 10 + ((blink_t - 90) * 90 / 90);
+    }
 
-    // ほっぺたを維持
+    // 3. 元の可愛い大きな白楕円目 (42x50) のまま、少し上向き＋視線移動
+    int gx = (int)(eased * 7.0f);
+    int gy = -5;
+    int rx = EYE_W / 2;
+    int ry = (EYE_H * eye_open / 100) / 2;
+    if (ry < 2) ry = 2;
+
+    // ほっぺた (傾き連動、旧位置の残像を消すため display_ellipse_on_bg を使用)
+    int prev_dy = (int)(g_prev_tilt_f * 10.0f);
+    int cl_y = CHEEK_Y - tilt_dy, cr_y = CHEEK_Y + tilt_dy;
+    int prev_cl_y = CHEEK_Y - prev_dy, prev_cr_y = CHEEK_Y + prev_dy;
+    display_ellipse_on_bg(spi, CHEEK_L_X, cl_y, CHEEK_R, CHEEK_R,
+                          DISP_IMIN(cl_y, prev_cl_y) - CHEEK_R - 2,
+                          DISP_IMAX(cl_y, prev_cl_y) + CHEEK_R + 2,
+                          COLOR_HOTPINK, COLOR_BLACK);
+    display_ellipse_on_bg(spi, CHEEK_R_X, cr_y, CHEEK_R, CHEEK_R,
+                          DISP_IMIN(cr_y, prev_cr_y) - CHEEK_R - 2,
+                          DISP_IMAX(cr_y, prev_cr_y) + CHEEK_R + 2,
+                          COLOR_HOTPINK, COLOR_BLACK);
+
+    // 左右の目を描画
+    draw_think_eye_box(spi, EYE_L_X, EYE_Y, gx, gy - tilt_dy, rx, ry);
+    draw_think_eye_box(spi, EYE_R_X, EYE_Y, gx, gy + tilt_dy, rx, ry);
+
+    // ほっぺた上端を保護するため軽く上書き
+    g_tilt_f = tilt;
+    g_prev_tilt_f = tilt;
     draw_cheeks(spi);
 
-    // 2. 「うーん…」の小さな丸口 (視線側に少し寄せて可愛く)
-    int mcx = MOUTH_CX + (gx / 2);
-    int mcy = MOUTH_Y - 1;
-    display_fill_rect_internal(spi, MOUTH_CX - 34, MOUTH_Y - 14, 68, 25, COLOR_BLACK);
-    display_fill_ellipse_internal(spi, mcx, mcy, 9, 6, COLOR_WHITE);
-    // 内側を少し黒く抜いて可愛い「お/う」の丸口にする
-    display_fill_ellipse_internal(spi, mcx, mcy, 4, 2, COLOR_BLACK);
-
-    // 3. 右上の思考バブル (○ ○ ○ がぷくぷく浮かび上がる)
-    memset(s_think_bub_canvas, 0, sizeof(s_think_bub_canvas));
-    uint16_t white_be = (uint16_t)((COLOR_WHITE >> 8) | (COLOR_WHITE << 8));
-    uint16_t dim_be   = (uint16_t)((COLOR_GRAY >> 8)  | (COLOR_GRAY << 8));
-
-    int b_phase = (int)((now_ms / 320) % 5); // 0, 1, 2, 3, 4
-    int float_y = (int)(sinf((float)(now_ms % 1200) / 1200.0f * 2.0f * (float)M_PI) * 2.0f);
-
-    if (b_phase >= 1) {
-        draw_circle_to_buf(s_think_bub_canvas, THINK_BUB_W, THINK_BUB_H, 10, 42 + float_y, 3, dim_be);
-    }
-    if (b_phase >= 2) {
-        draw_circle_to_buf(s_think_bub_canvas, THINK_BUB_W, THINK_BUB_H, 23, 30 + float_y, 5, white_be);
-    }
-    if (b_phase >= 3) {
-        draw_circle_to_buf(s_think_bub_canvas, THINK_BUB_W, THINK_BUB_H, 40, 15 + float_y, 8, white_be);
-    }
-
-    lcd_set_window(spi, THINK_BUB_X, THINK_BUB_Y,
-                   THINK_BUB_X + THINK_BUB_W - 1, THINK_BUB_Y + THINK_BUB_H - 1);
-    gpio_set_level(LCD_DC_PIN, 1);
-    spi_transaction_t tb = {
-        .length = (size_t)(THINK_BUB_W * THINK_BUB_H) * 2 * 8,
-        .tx_buffer = s_think_bub_canvas
-    };
-    spi_device_polling_transmit(spi, &tb);
+    // 4. 口元: 元のシンプルな白い一文字をちょっと短くキュッと引き締めた可愛い口
+    int mcx = MOUTH_CX + (int)(tilt * 4.0f);
+    int mcy = MOUTH_Y + (int)(fabsf(tilt) * 2.0f);
+    display_fill_rect_internal(spi, MOUTH_CX - 34, MOUTH_Y - 12, 68, 24, COLOR_BLACK);
+    display_fill_rect_internal(spi, mcx - 15, mcy - 2, 30, 5, COLOR_WHITE);
 
     lcd_unlock();
 }
@@ -1140,11 +1113,7 @@ void display_clear_thinking(spi_device_handle_t spi)
     if (!s_thinking_active) return;
     s_thinking_active = false;
     lcd_lock();
-    // 思考バブル領域を完全クリア (WiFi アイコン y<=22 は触らない)
-    display_fill_rect_internal(spi, THINK_BUB_X - 2, THINK_BUB_Y - 2,
-                               THINK_BUB_W + 4, THINK_BUB_H + 4, COLOR_BLACK);
-    // 目・口領域を綺麗にリセットして通常の可愛い正面顔に戻す
-    display_fill_rect_internal(spi, 40, 44, 240, 122, COLOR_BLACK);
+    display_fill_rect_internal(spi, 40, 40, 240, 126, COLOR_BLACK);
     g_tilt_f = 0.0f;
     g_prev_tilt_f = 0.0f;
     g_prev_tilt_f_mouth = 0.0f;

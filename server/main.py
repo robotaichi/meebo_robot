@@ -20,14 +20,17 @@ import llm
 import tts
 import tunnel
 from face_rec import FaceRecognizer
+from vad_engine import RealtimeSpeechDetector
+from sheets_memory import sheets_memory
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("miibo.server")
 
 # バイナリパケット種別 (CoreS3 <-> Server)
-PKT_AUDIO_UP = 0x01      # CoreS3 -> Server: 16kHz 16bit PCM
+PKT_AUDIO_UP = 0x01      # CoreS3 -> Server: 16kHz 16bit PCM (タップ録音用)
 PKT_CAMERA_FRAME = 0x02  # CoreS3 -> Server: JPEG (定期顔認識)
 PKT_CAMERA_REG = 0x03    # CoreS3 -> Server: JPEG (顔登録)
+PKT_AUDIO_STREAM = 0x04  # CoreS3 -> Server: 16kHz 16bit PCM 常時ストリーム (Silero VAD 自動聞き取り用)
 PKT_AUDIO_DOWN = 0x10    # Server -> CoreS3: 16kHz 16bit PCM (TTS ストリーム)
 
 # PCM ストリーミング送信チャンクサイズ (1024B = 32ms @ 16kHz, 1 TCP パケットに必ず収まるサイズ)
@@ -47,9 +50,11 @@ class MeeboHub:
         self.ws_lock = asyncio.Lock()
         self.speaking_task: Optional[asyncio.Task] = None
         self.is_busy: bool = False
+        self.last_speak_end_ts: float = 0.0
         self.connected_at: float = 0.0
         self.history: deque[dict] = deque(maxlen=40)
         self.face_rec = FaceRecognizer()
+        self.vad = RealtimeSpeechDetector()
 
     def add_log(self, role: str, text: str, metrics: dict | None = None):
         self.history.append({
@@ -120,6 +125,8 @@ class MeeboHub:
                 log.error(f"speak_text error: {e}")
             finally:
                 self.is_busy = False
+                self.last_speak_end_ts = time.time()
+                self.vad.reset()
 
         self.speaking_task = asyncio.create_task(_run())
         return True
@@ -167,15 +174,24 @@ class MeeboHub:
 
                 await self.send_json({"type": "status", "state": "thinking", "text": "考え中..."})
 
-                # 短期記憶は即取得 (<1ms)、長期記憶は 250ms 以内で返らなければスキップして低遅延維持
+                # 短期記憶 + スプレッドシート蓄積記憶・メモを統合 (0msキャッシュ)
                 recent = memory.get_recent(db, session_id, n=6)
                 past = []
+                sheet_mem, sheet_recent = sheets_memory.build_context(transcript, max_recent=8, max_related=4)
+                if sheet_mem:
+                    past.extend(sheet_mem)
+                if sheet_recent and len(recent) < 4:
+                    # セッション起動直後でもスプレッドシートの直近会話を文脈として引き継ぐ
+                    recent = sheet_recent[-6:] + recent
                 if config.LONG_TERM_MEMORY_ENABLED:
                     try:
-                        past = await asyncio.wait_for(
+                        chroma_past = await asyncio.wait_for(
                             asyncio.to_thread(memory.search_memory, transcript, 3),
                             timeout=0.35,
                         )
+                        for p in chroma_past:
+                            if p not in past:
+                                past.append(p)
                     except asyncio.TimeoutError:
                         log.debug("ChromaDB search timed out (>350ms), skipped for low latency")
 
@@ -251,9 +267,10 @@ class MeeboHub:
                         "tts_ms": tts_total_ms,
                         "total_ms": total_ms,
                     })
-                    # 記憶保存は完全に非同期バックグラウンドで実行
+                    # 記憶保存は完全に非同期バックグラウンドで実行 (SQLite + ChromaDB + Googleスプレッドシート)
                     asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
                     asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", full_reply))
+                    asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, full_reply))
 
             except asyncio.CancelledError:
                 log.info("Pipeline cancelled (barge-in)")
@@ -264,6 +281,8 @@ class MeeboHub:
                 await self.send_json({"type": "error", "message": "サーバーエラーだよ"})
             finally:
                 self.is_busy = False
+                self.last_speak_end_ts = time.time()
+                self.vad.reset()
 
         self.speaking_task = asyncio.create_task(_pipeline())
 
@@ -285,8 +304,20 @@ async def lifespan(app):
         log.warning(f"LLM warmup warning: {e}")
     log.info("Warming up VOICEVOX...")
     tts.warmup()
+    if sheets_memory.webapp_url:
+        log.info("Syncing Google Sheets memory...")
+        await asyncio.to_thread(sheets_memory.sync_from_sheet)
+
+    async def _periodic_sheets_sync():
+        while True:
+            await asyncio.sleep(60)
+            if sheets_memory.webapp_url and not hub.is_busy:
+                await asyncio.to_thread(sheets_memory.sync_from_sheet)
+
+    sync_task = asyncio.create_task(_periodic_sheets_sync())
     log.info("Warmup complete — Meebo Realtime Server Ready!")
     yield
+    sync_task.cancel()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -411,6 +442,20 @@ async def ws_meebo(websocket: WebSocket):
                     if receiving_audio and len(audio_buf) < 16000 * 2 * 10:  # 最大10秒
                         audio_buf.extend(payload)
 
+                elif pkt_type == PKT_AUDIO_STREAM:
+                    # Silero VAD v6 による人間音声専用リアルタイム自動聞き取り (騒音完全除外)
+                    if hub.is_busy or receiving_audio or (time.time() - hub.last_speak_end_ts) < 0.75:
+                        continue
+                    vad_events = hub.vad.process_pcm16(payload)
+                    for ev_name, ev_pcm in vad_events:
+                        if ev_name == "speech_start":
+                            await hub.send_json({"type": "status", "state": "listening", "text": "きいてるよ..."})
+                        elif ev_name == "speech_cancel":
+                            await hub.send_json({"type": "status", "state": "idle", "text": ""})
+                        elif ev_name == "speech_end" and ev_pcm:
+                            await hub.handle_user_audio(ev_pcm, db, session_id)
+                            break
+
                 elif pkt_type == PKT_CAMERA_FRAME:
                     res = await asyncio.to_thread(hub.face_rec.process_frame, payload)
                     if res.get("should_greet") and not hub.is_busy and not receiving_audio:
@@ -465,6 +510,13 @@ def api_status():
             "absence_sec": hub.face_rec.absence_sec,
             "confirm_frames": hub.face_rec.confirm_frames,
         },
+        "vad": {
+            "last_prob": round(hub.vad.last_prob, 3),
+            "last_rms": round(hub.vad.last_rms, 4),
+            "prob_start": hub.vad.prob_start,
+            "min_speech_rms": hub.vad.min_speech_rms,
+        },
+        "sheets": sheets_memory.get_status(),
         "history": list(hub.history),
     }
 
@@ -534,6 +586,41 @@ async def api_speak(req: SpeakReq):
         raise HTTPException(status_code=503, detail="CoreS3 not connected")
     await hub.speak_text(req.text, emotion=req.emotion)
     return {"ok": True}
+
+
+class SheetsConfigReq(BaseModel):
+    webapp_url: str
+
+
+@app.post("/api/sheets/config")
+async def api_sheets_config(req: SheetsConfigReq):
+    res = await asyncio.to_thread(sheets_memory.set_webapp_url, req.webapp_url)
+    return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
+
+
+@app.post("/api/sheets/sync")
+async def api_sheets_sync():
+    res = await asyncio.to_thread(sheets_memory.sync_from_sheet)
+    return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
+
+
+@app.get("/api/sheets/gas_code")
+def api_sheets_gas_code():
+    return Response(content=sheets_memory.get_gas_code(), media_type="text/plain; charset=utf-8")
+
+
+class VadConfigReq(BaseModel):
+    prob_start: Optional[float] = None
+    min_speech_rms: Optional[float] = None
+
+
+@app.post("/api/vad/config")
+def api_vad_config(req: VadConfigReq):
+    if req.prob_start is not None:
+        hub.vad.prob_start = max(0.35, min(0.95, req.prob_start))
+    if req.min_speech_rms is not None:
+        hub.vad.min_speech_rms = max(0.002, min(0.10, req.min_speech_rms))
+    return {"ok": True, "prob_start": hub.vad.prob_start, "min_speech_rms": hub.vad.min_speech_rms}
 
 
 # 後方互換 HTTP エンドポイント
@@ -625,6 +712,31 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div id="logs" class="log"></div>
   </div>
 </div>
+<div class="wrap" style="margin-top:16px;">
+  <div class="card">
+    <h2>🎙 自動聞き取り (Silero VAD 騒音除外)</h2>
+    <div id="vadstat" class="stat">待機中...</div>
+    <div style="margin-top:8px;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      人声確率閾値: <input id="vadProb" type="number" step="0.05" value="0.68" style="width:65px;">
+      最小音量: <input id="vadRms" type="number" step="0.002" value="0.008" style="width:70px;">
+      <button class="sec" onclick="saveVad()">反映</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>📊 Google スプレッドシート会話記憶連携</h2>
+    <div id="sheetstat" class="stat">未設定</div>
+    <div style="display:flex;gap:8px;margin-top:8px;">
+      <input id="sheetUrl" placeholder="Apps Script ウェブアプリ URL (https://script.google.com/macros/s/.../exec)" style="flex:1;">
+      <button class="okbtn" onclick="saveSheet()">保存&amp;同期</button>
+    </div>
+    <div class="btn-row">
+      <a id="openSheet" href="#" target="_blank" style="color:#38bdf8;font-size:13px;align-self:center;">📄 スプレッドシートを開く</a>
+      <button class="sec" onclick="copyGas()">📋 Code.gs をコピー</button>
+      <button class="sec" onclick="syncSheet()">🔄 今すぐ同期</button>
+    </div>
+    <div id="sheetToast" style="margin-top:6px;font-size:12px;color:#38bdf8;min-height:16px;"></div>
+  </div>
+</div>
 <script>
 const toast = (m) => { document.getElementById('toast').textContent = m; };
 async function regFace() {
@@ -653,6 +765,29 @@ async function sendSpeak() {
   const r = await fetch('/api/speak', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text: el.value.trim(), emotion:'happy'})});
   if (r.ok) { el.value = ''; toast('発話リクエストを送信しました'); } else { toast('CoreS3 が未接続です'); }
 }
+async function saveVad() {
+  const prob_start = parseFloat(document.getElementById('vadProb').value);
+  const min_speech_rms = parseFloat(document.getElementById('vadRms').value);
+  await fetch('/api/vad/config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prob_start, min_speech_rms})});
+  toast('VAD感度設定を更新しました');
+}
+async function saveSheet() {
+  const webapp_url = document.getElementById('sheetUrl').value.trim();
+  const r = await fetch('/api/sheets/config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({webapp_url})});
+  const j = await r.json();
+  document.getElementById('sheetToast').textContent = j.ok ? `連携成功！(${j.spreadsheet_name || ''} / 履歴${j.history_count||0}件・メモ${j.memo_count||0}件)` : `エラー: ${j.error}`;
+}
+async function syncSheet() {
+  const r = await fetch('/api/sheets/sync', {method:'POST'});
+  const j = await r.json();
+  document.getElementById('sheetToast').textContent = j.ok ? `同期完了 (履歴${j.history_count}件・メモ${j.memo_count}件)` : `失敗: ${j.error}`;
+}
+async function copyGas() {
+  const r = await fetch('/api/sheets/gas_code');
+  const txt = await r.text();
+  await navigator.clipboard.writeText(txt);
+  document.getElementById('sheetToast').textContent = 'Code.gs をコピーしました！スプレッドシートの「拡張機能 → Apps Script」に貼り付けてデプロイしてください';
+}
 let cfgInit = false;
 async function poll() {
   try {
@@ -671,7 +806,21 @@ async function poll() {
     if (!cfgInit) {
       document.getElementById('absence').value = s.face_config.absence_sec;
       document.getElementById('thresh').value = s.face_config.threshold;
+      if (s.vad) {
+        document.getElementById('vadProb').value = s.vad.prob_start;
+        document.getElementById('vadRms').value = s.vad.min_speech_rms;
+      }
       cfgInit = true;
+    }
+    if (s.vad) {
+      document.getElementById('vadstat').innerHTML =
+        `最新の人声確率: <b>${(s.vad.last_prob*100).toFixed(0)}%</b> / 音声帯域RMS: <b>${s.vad.last_rms}</b>`;
+    }
+    if (s.sheets) {
+      document.getElementById('openSheet').href = s.sheets.spreadsheet_url;
+      document.getElementById('sheetstat').innerHTML = s.sheets.connected
+        ? `状態: <b style="color:#6ee7b7;">連携中 (${s.sheets.spreadsheet_name})</b> / 履歴: <b>${s.sheets.history_count}件</b> / 記憶メモ: <b>${s.sheets.memo_count}件</b>`
+        : `状態: <b>${s.sheets.configured ? '接続エラー: ' + s.sheets.last_error : '未設定 (Code.gsをデプロイしてURLを入力)'}</b>`;
     }
     const fr = s.face_result || {};
     const reg = Object.entries(s.registered_faces || {}).map(([k,v]) => `${k}(${v}枚)`).join(', ') || '未登録';
