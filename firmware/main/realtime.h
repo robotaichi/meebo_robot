@@ -1,0 +1,48 @@
+// realtime.h — WebSocket 双方向リアルタイム音声会話 & カメラ顔認識クライアント
+#pragma once
+
+#include "esp_err.h"
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum {
+    RT_EVENT_NONE = 0,
+    RT_EVENT_THINKING,      // サーバーが STT/LLM 処理中
+    RT_EVENT_SPEECH_START,  // 発話開始 (text, happy フラグあり)
+    RT_EVENT_SPEECH_TEXT,   // 2文目以降のテキスト更新
+    RT_EVENT_IDLE,          // 空発話などで即 IDLE 復帰
+    RT_EVENT_ERROR,         // エラー表示
+} rt_event_type_t;
+
+typedef struct {
+    rt_event_type_t type;
+    char text[512];
+    bool happy;
+} rt_event_t;
+
+// WebSocket クライアント・再生タスク・送信タスク・カメラタスクを初期化起動
+// WiFi 接続完了後に呼ぶこと
+esp_err_t realtime_start(void);
+
+// サーバーと WebSocket 接続中か
+bool realtime_is_connected(void);
+
+// 上り発話制御
+void realtime_speech_start(const char *trigger, const int16_t *preroll, size_t preroll_samples);
+void realtime_feed_pcm(const int16_t *samples, size_t count);
+void realtime_speech_end(void);
+void realtime_barge_in(void);
+
+// カメラ顔認識の送信許可フラグ (IDLE かつ設定パネル閉時のみ true)
+void realtime_set_camera_enabled(bool enabled);
+
+// 設定パネル等から即時顔登録をリクエスト
+void realtime_request_face_register(void);
+
+// メインループ用: サーバーからの最新イベントをノンブロッキングで 1 件取り出す
+bool realtime_poll_event(rt_event_t *out_ev);
+
+// 現在スピーカーで再生中か / 最後に再生終了した時刻 (ms)
+bool    realtime_is_speaking(void);
+int64_t realtime_last_speak_end_ms(void);

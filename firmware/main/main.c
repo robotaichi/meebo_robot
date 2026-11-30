@@ -1,9 +1,12 @@
+// main.c — ミーボ (Meebo) リアルタイム高速会話 & 顔認識ファームウェア
+// 既存の可愛い表情アニメーション（まばたき・首傾げ・口パク・吹き出しスクロール）を完全維持
 #include "board.h"
 #include "display.h"
 #include "audio.h"
 #include "wifi.h"
-#include "gemini.h"
 #include "settings.h"
+#include "camera.h"
+#include "realtime.h"
 #include "meebo_config.h"
 #include "nvs_flash.h"
 #include "esp_log.h"
@@ -12,17 +15,16 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *TAG = "robot";
 
-// ── 対話状態定義とバックグラウンドタスク (Phase 3 拡張) ──
 typedef enum {
     ROBOT_STATE_IDLE,
     ROBOT_STATE_RECORDING,
     ROBOT_STATE_THINKING_GEMINI,
-    ROBOT_STATE_THINKING_VOICEVOX,
-    ROBOT_STATE_SPEAKING,
+    ROBOT_STATE_THINKING_VOICEVOX, // 発話中 (既存ステート名を維持)
     ROBOT_STATE_ERROR
 } robot_state_t;
 
@@ -33,33 +35,27 @@ static size_t get_utf8_char_count(const char *str)
     size_t i = 0;
     while (str[i] != '\0') {
         unsigned char c = (unsigned char)str[i];
-        if ((c & 0x80) == 0) {
-            i += 1;
-        } else if ((c & 0xE0) == 0xC0) {
-            i += 2;
-        } else if ((c & 0xF0) == 0xE0) {
-            i += 3;
-        } else if ((c & 0xF8) == 0xF0) {
-            i += 4;
-        } else {
-            i += 1;
-        }
+        if ((c & 0x80) == 0)       i += 1;
+        else if ((c & 0xE0) == 0xC0) i += 2;
+        else if ((c & 0xF0) == 0xE0) i += 3;
+        else if ((c & 0xF8) == 0xF0) i += 4;
+        else                         i += 1;
         count++;
     }
     return count;
 }
-
 
 static int g_last_eye_open = -1;
 static void robot_update_eyes(spi_device_handle_t spi, int open_pct)
 {
     extern bool g_tilt_changed;
     extern bool g_lips_open;
-    if (g_tilt_changed || abs(open_pct - g_last_eye_open) >= 3 || (open_pct == 0 && g_last_eye_open != 0) || (open_pct == 100 && g_last_eye_open != 100)) {
+    if (g_tilt_changed || abs(open_pct - g_last_eye_open) >= 3 ||
+        (open_pct == 0 && g_last_eye_open != 0) ||
+        (open_pct == 100 && g_last_eye_open != 100)) {
         g_last_eye_open = open_pct;
         bool tilt_was_changed = g_tilt_changed;
         display_draw_eyes(spi, open_pct);
-        // 傾き変化時は display_draw_eyes 内で口も更新済み。それ以外のみ別途更新。
         if (!tilt_was_changed || g_lips_open) {
             display_draw_mouth(spi, false);
         }
@@ -70,79 +66,73 @@ static volatile robot_state_t g_state = ROBOT_STATE_IDLE;
 static char g_status_msg[128] = "";
 static char g_error_msg[128] = "";
 
-// 音声同期スクロール表示用のグローバル変数
+// 音声同期スクロール・口パク用のグローバル変数 (realtime.c と共有)
 char g_response_text[512] = "";
-static char g_gemini_resp[512] = "";
 volatile bool g_speaking = false;
 volatile int64_t g_speaking_start_ms = 0;
 volatile int g_mouth_open_pct = 0;
-float g_audio_duration_sec = 0.0f;  // WAVヘッダーから取得した音声長 (秒)
-
-static const int16_t *g_samples_ptr = NULL;
-static size_t g_samples_count = 0;
-static spi_device_handle_t g_lcd_spi_global;
+float g_audio_duration_sec = 0.0f;
 static volatile bool g_lip_sync_active = false;
-
-typedef struct {
-    spi_device_handle_t spi;
-    const int16_t *samples;
-    size_t count;
-} gemini_task_args_t;
-
-static gemini_task_args_t g_gemini_args;
-
-// タスクスタックとTCB: スタックはWiFi/audio init前に heap から先取りして断片化を防ぐ
-// TCB は BSS (240バイト) に置く。スタックは robot_main_task 先頭で malloc する。
-static StaticTask_t  s_miibo_tcb;
-static StackType_t  *s_miibo_stack_ptr = NULL;
-
-static void miibo_async_task(void *pvParameters)
-{
-    gemini_task_args_t *args = (gemini_task_args_t *)pvParameters;
-    g_gemini_resp[0] = '\0';
-
-    // THINKING_VOICEVOX に即移行: miibo_chat が text + audio を一体処理するため
-    // g_response_text は miibo_chat 内部でサーバー返答受信後にセットされる
-    g_state = ROBOT_STATE_THINKING_VOICEVOX;
-    strncpy(g_status_msg, "接続中...", sizeof(g_status_msg) - 1);
-
-    esp_err_t err = miibo_chat(args->spi, args->samples, args->count,
-                               g_gemini_resp, sizeof(g_gemini_resp));
-    if (err != ESP_OK) {
-        const char *emsg = g_gemini_resp[0] ? g_gemini_resp : "サーバー接続エラー";
-        strncpy(g_error_msg, emsg, sizeof(g_error_msg) - 1);
-        g_lip_sync_active = false;
-        g_state = ROBOT_STATE_ERROR;
-        // display_set_tilt はメインループの ERROR init で呼ぶ (レースコンディション回避)
-    }
-    // 成功時も傾きリセットをメインループに任せる
-    vTaskDelete(NULL);
-}
-
-
-
+static bool g_happy_emotion = false;
 
 #define BLINK_INTERVAL_MS  3000
 #define BLINK_CLOSE_MS     130
 #define BLINK_OPEN_MS      130
 #define LOOP_MS            16
 
+static int16_t s_preroll_tmp[PREROLL_SAMPLES];
+
+static void start_listening(spi_device_handle_t lcd_spi, const char *trigger, int64_t now_ms,
+                            int64_t *recording_start_ms, int64_t *rec_silence_start_ms, bool *rec_has_speech)
+{
+    size_t pre_n = 0;
+    if (strcmp(trigger, "vad") == 0) {
+        pre_n = audio_get_preroll(s_preroll_tmp, PREROLL_SAMPLES);
+    }
+    realtime_set_camera_enabled(false);
+    realtime_speech_start(trigger, pre_n > 0 ? s_preroll_tmp : NULL, pre_n);
+    audio_set_pcm_callback(realtime_feed_pcm);
+    audio_record_start();
+
+    *recording_start_ms = now_ms;
+    *rec_silence_start_ms = 0;
+    *rec_has_speech = (strcmp(trigger, "vad") == 0);
+    g_lip_sync_active = false;
+    g_state = ROBOT_STATE_RECORDING;
+
+    display_set_tilt(false);
+    robot_update_eyes(lcd_spi, 100);
+    display_draw_rec_indicator(lcd_spi, true);
+    display_draw_mouth(lcd_spi, false);
+    display_draw_balloon(lcd_spi, "きいてるよ...");
+    ESP_LOGI(TAG, "Listening started (trigger=%s, preroll=%u samples)", trigger, (unsigned)pre_n);
+}
+
+static void stop_listening_and_send(spi_device_handle_t lcd_spi, int64_t now_ms, int64_t *thinking_start_ms)
+{
+    audio_record_stop();
+    audio_set_pcm_callback(NULL);
+    realtime_speech_end();
+
+    display_draw_rec_indicator(lcd_spi, false);
+    display_set_tilt(false);
+    robot_update_eyes(lcd_spi, 0);
+    display_draw_mouth_open(lcd_spi, 0);
+    g_lip_sync_active = false;
+
+    g_speaking_start_ms = 0;
+    g_response_text[0] = '\0';
+    *thinking_start_ms = now_ms;
+    g_state = ROBOT_STATE_THINKING_GEMINI;
+    strncpy(g_status_msg, "考え中...", sizeof(g_status_msg) - 1);
+    display_draw_balloon(lcd_spi, g_status_msg);
+}
+
 static void robot_main_task(void *pvParameters)
 {
-    ESP_LOGI(TAG, "=== ミーボ Phase 1: マイク + 録音 ===");
+    ESP_LOGI(TAG, "=== ミーボ v2: リアルタイム会話 & 顔認識 ===");
 
-    // タスクスタック(12KB)をヒープが最も連続している起動直後に先行確保する。
-    // WiFi (~80KB) と record_buf (160KB) の確保前に取ることで断片化による
-    // xTaskCreateStatic 失敗を防ぐ。
-    s_miibo_stack_ptr = malloc(12288);
-    if (!s_miibo_stack_ptr) {
-        ESP_LOGE(TAG, "Failed to pre-alloc task stack! free=%u", (unsigned)esp_get_free_heap_size());
-        vTaskDelete(NULL);
-        return;
-    }
-    ESP_LOGI(TAG, "task stack pre-alloc OK. free=%u", (unsigned)esp_get_free_heap_size());
-
-    // ── NVS 初期化 (WiFiの設定保存・復元に必須) ──
+    // ── NVS 初期化 ──
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -154,28 +144,35 @@ static void robot_main_task(void *pvParameters)
     ESP_ERROR_CHECK(board_i2c_init());
     board_power_on();
 
+    // ── 内蔵カメラ (GC0308) 初期化 ──
+    if (camera_module_init() != ESP_OK) {
+        ESP_LOGW(TAG, "Camera init failed (continuing without face recognition)");
+    }
+
     spi_device_handle_t lcd_spi;
     ESP_ERROR_CHECK(board_lcd_init(&lcd_spi));
 
-    // ── 先にかわいい顔を表示 ──
+    // ── かわいい顔を表示 (既存表情を完全維持) ──
     display_draw_face_full(lcd_spi, 100);
     display_draw_db_gauge(lcd_spi, 0);
 
-    settings_init();  // NVS から音量を復元 (未保存なら70%、最小10%)
+    settings_init();
 
-    // ── オーディオ初期化 (WiFi より先に確保してヒープ断片化を防ぐ) ──
+    // ── オーディオ初期化 ──
     ESP_ERROR_CHECK(audio_init());
     vTaskDelay(pdMS_TO_TICKS(20));
     board_es7210_init();
 
-    // ── スピーカー受信再生タスクを起動 ──
-    xTaskCreatePinnedToCore((TaskFunction_t)audio_play_receive_loop, "audio_rx_task", 4096, NULL, 5, NULL, 1);
-
-    // ── WiFi 接続開始 (画面の吹き出し/ステータスに反映される) ──
+    // ── WiFi 接続開始 ──
     ESP_LOGI(TAG, "WiFi接続を開始します...");
     wifi_init_sta(lcd_spi);
 
-    ESP_LOGI(TAG, "Ready! Touch to record.");
+    // ── WebSocket リアルタイムエンジン開始 ──
+    ESP_ERROR_CHECK(realtime_start());
+
+    ESP_LOGI(TAG, "Meebo v2 Ready! free_dram=%u free_psram=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
     // ── 状態変数 ──
     int64_t last_blink_ms = 0;
@@ -184,25 +181,32 @@ static void robot_main_task(void *pvParameters)
     bool was_touched = false;
     int last_gauge_level = -1;
     uint8_t micbuf[MIC_READ_SIZE];
-    int log_counter = 0;  // デバッグログ間引き用
+    int log_counter = 0;
     static char last_status_shown[128] = "";
     int64_t err_start_ms = 0;
     int64_t last_loop_ms = esp_timer_get_time() / 1000;
-    static int64_t recording_start_ms = 0;
-    static int last_rec_sec_shown = -1;
-    // 環境ノイズ適応 (録音中の無音自動停止用)
-    static float   ambient_avg = 20.0f;
-    // 録音中の無音自動停止用
-    static int64_t rec_silence_start_ms = 0;
-    static bool    rec_has_speech = false;
+    int64_t recording_start_ms = 0;
+    int64_t thinking_start_ms = 0;
+    int64_t happy_hold_until_ms = 0;
+    float   ambient_avg = 18.0f;
+    int64_t rec_silence_start_ms = 0;
+    bool    rec_has_speech = false;
+    int     vad_onset_cnt = 0;
+
+    // 吹き出しスクロール状態 (SPEAKING 用)
+    bool  balloon_cleared = false;
+    float speech_scroll_pos = 0.0f;
+    int   last_speech_scroll_px = -1;
+    int   last_mouth_open = -1;
+    int   smooth_mouth = 0;
 
     while (1) {
         int64_t now_ms = esp_timer_get_time() / 1000;
         float dt = (float)(now_ms - last_loop_ms) / 1000.0f;
-        if (dt < 0.0f || dt > 1.0f) dt = 0.016f; // 異常値対策
+        if (dt < 0.0f || dt > 1.0f) dt = 0.016f;
         last_loop_ms = now_ms;
 
-        // ── マイク読み出し + 音量計算 (DMAバッファに溜まっているすべてのデータをドレイン) ──
+        // ── マイク読み出し + 音量計算 ──
         int level = 0;
         size_t total_bytes = 0;
         while (1) {
@@ -213,59 +217,141 @@ static void robot_main_task(void *pvParameters)
             if (l > level) level = l;
         }
 
-        // ── 環境ノイズ適応 (IDLE 時のみ EMA 更新、録音中の無音停止閾値に使用) ──
-        if (g_state == ROBOT_STATE_IDLE) {
-            ambient_avg = 0.98f * ambient_avg + 0.02f * (float)level;
+        // ── サーバーからのリアルタイムイベント処理 ──
+        rt_event_t ev;
+        while (realtime_poll_event(&ev)) {
+            if (ev.type == RT_EVENT_THINKING) {
+                if (g_state != ROBOT_STATE_RECORDING) {
+                    g_state = ROBOT_STATE_THINKING_GEMINI;
+                    thinking_start_ms = now_ms;
+                    if (ev.text[0]) {
+                        strncpy(g_status_msg, ev.text, sizeof(g_status_msg) - 1);
+                        g_status_msg[sizeof(g_status_msg) - 1] = '\0';
+                    }
+                }
+            } else if (ev.type == RT_EVENT_SPEECH_START) {
+                // 顔認識の「おかえり！」プッシュ挨拶や会話返答の開始
+                if (settings_is_open()) {
+                    settings_close(lcd_spi);
+                }
+                if (g_state == ROBOT_STATE_RECORDING) {
+                    audio_record_stop();
+                    audio_set_pcm_callback(NULL);
+                    display_draw_rec_indicator(lcd_spi, false);
+                }
+                strncpy(g_response_text, ev.text, sizeof(g_response_text) - 1);
+                g_response_text[sizeof(g_response_text) - 1] = '\0';
+                g_happy_emotion = ev.happy;
+                balloon_cleared = false;
+                speech_scroll_pos = 0.0f;
+                last_speech_scroll_px = -1;
+                g_speaking_start_ms = now_ms; // テキスト表示を即開始
+                g_state = ROBOT_STATE_THINKING_VOICEVOX;
+                realtime_set_camera_enabled(false);
+            } else if (ev.type == RT_EVENT_SPEECH_TEXT) {
+                strncpy(g_response_text, ev.text, sizeof(g_response_text) - 1);
+                g_response_text[sizeof(g_response_text) - 1] = '\0';
+            } else if (ev.type == RT_EVENT_IDLE) {
+                if (g_state == ROBOT_STATE_THINKING_GEMINI) {
+                    display_set_tilt(false);
+                    display_draw_balloon(lcd_spi, NULL);
+                    robot_update_eyes(lcd_spi, 100);
+                    g_state = ROBOT_STATE_IDLE;
+                }
+            } else if (ev.type == RT_EVENT_ERROR) {
+                strncpy(g_error_msg, ev.text, sizeof(g_error_msg) - 1);
+                g_error_msg[sizeof(g_error_msg) - 1] = '\0';
+                g_lip_sync_active = false;
+                g_state = ROBOT_STATE_ERROR;
+            }
+        }
+
+        // カメラ顔認識の有効/無効制御 (IDLE かつ設定閉時のみ)
+        realtime_set_camera_enabled(g_state == ROBOT_STATE_IDLE && !settings_is_open() && !realtime_is_speaking());
+
+        // ── 環境ノイズ適応 (IDLE 時のみ EMA 更新) ──
+        if (g_state == ROBOT_STATE_IDLE && !realtime_is_speaking()) {
+            ambient_avg = 0.985f * ambient_avg + 0.015f * (float)level;
             if (ambient_avg < 5.0f)  ambient_avg = 5.0f;
             if (ambient_avg > 50.0f) ambient_avg = 50.0f;
         }
 
-        // デバッグ: 音量レベルを定期的にログ出力 (約1秒ごと)
-        if (++log_counter >= 60) {
+        // ── ハンズフリー VAD (話しかけるだけで即会話開始) ──
+        if (g_state == ROBOT_STATE_IDLE &&
+            !settings_is_open() &&
+            settings_get_handsfree() &&
+            realtime_is_connected() &&
+            !realtime_is_speaking() &&
+            (now_ms - realtime_last_speak_end_ms()) > 550) {
+            int start_thresh = (int)(ambient_avg + (float)VAD_START_MARGIN);
+            if (start_thresh < 34) start_thresh = 34;
+            if (level >= start_thresh) {
+                vad_onset_cnt++;
+                if (vad_onset_cnt >= VAD_ONSET_FRAMES) {
+                    vad_onset_cnt = 0;
+                    start_listening(lcd_spi, "vad", now_ms,
+                                    &recording_start_ms, &rec_silence_start_ms, &rec_has_speech);
+                }
+            } else {
+                vad_onset_cnt = 0;
+            }
+        } else {
+            vad_onset_cnt = 0;
+        }
+
+        // デバッグログ (約2秒ごと)
+        if (++log_counter >= 120) {
             log_counter = 0;
-            ESP_LOGI(TAG, "mic level=%d, bytes=%d, free=%u",
-                     level, (int)total_bytes, (unsigned)esp_get_free_heap_size());
+            ESP_LOGI(TAG, "st=%d ws=%d mic=%d amb=%.1f free_dram=%u free_psram=%u",
+                     (int)g_state, realtime_is_connected() ? 1 : 0, level, ambient_avg,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
         }
 
         // ── 顔・ゲージ描画 (設定パネル表示中はスキップ) ──
         if (!settings_is_open()) {
 
-        // ── 音量ゲージ更新 (変化が2以上で描画、ちらつき防止) ──
-        if (abs(level - last_gauge_level) >= 2) {
-            last_gauge_level = level;
-            display_draw_db_gauge(lcd_spi, level);
-        }
+            // 音量ゲージ更新
+            if (abs(level - last_gauge_level) >= 2) {
+                last_gauge_level = level;
+                display_draw_db_gauge(lcd_spi, level);
+            }
 
-        // ── 吹き出し表示中の自動口パク (sinf ベースのスムーズ開閉) ──
-        static int last_mouth_open = -1;
-        int cur_mouth = 0;
-        if (g_balloon_active && g_lip_sync_active) {
-            // 600ms 周期のスムーズな正弦波口パク
-            float lip_phase = (float)(now_ms % 600) / 600.0f * 2.0f * (float)M_PI;
-            cur_mouth = (int)((sinf(lip_phase) * 0.5f + 0.5f) * 100.0f);
-            if (cur_mouth < 0) cur_mouth = 0;
-            if (cur_mouth > 100) cur_mouth = 100;
-        } else {
-            cur_mouth = 0;
-        }
+            // 吹き出し表示中のリアルタイム口パク (実音声 RMS + スムージング)
+            int target_mouth = 0;
+            if (g_balloon_active && g_lip_sync_active && g_speaking) {
+                target_mouth = g_mouth_open_pct;
+                // 話している間は最小限の動きも保って可愛く
+                if (target_mouth < 15) {
+                    float lip_phase = (float)(now_ms % 500) / 500.0f * 2.0f * (float)M_PI;
+                    target_mouth = (int)((sinf(lip_phase) * 0.5f + 0.5f) * 30.0f);
+                }
+            }
+            // なめらか追従
+            smooth_mouth = (smooth_mouth * 2 + target_mouth * 3) / 5;
+            if (smooth_mouth < 3 && target_mouth == 0) smooth_mouth = 0;
 
-        // 変化が 3% 以上のときだけ描画 (過剰な SPI 転送防止)
-        if (abs(cur_mouth - last_mouth_open) >= 3) {
-            last_mouth_open = cur_mouth;
-            display_draw_mouth_open(lcd_spi, cur_mouth);
-        }
+            if (happy_hold_until_ms == 0 && abs(smooth_mouth - last_mouth_open) >= 3) {
+                last_mouth_open = smooth_mouth;
+                display_draw_mouth_open(lcd_spi, smooth_mouth);
+            }
 
-        // ── 状態に応じた顔・吹き出しの更新 ──
-        if (g_state != ROBOT_STATE_THINKING_GEMINI && g_state != ROBOT_STATE_THINKING_VOICEVOX) {
-            last_status_shown[0] = '\0';
-        }
-        if (g_state != ROBOT_STATE_ERROR) {
-            err_start_ms = 0;
-        }
+            // 笑顔余韻の終了チェック
+            if (happy_hold_until_ms > 0 && now_ms >= happy_hold_until_ms) {
+                happy_hold_until_ms = 0;
+                display_draw_mouth(lcd_spi, false);
+                last_mouth_open = 0;
+            }
 
-        if (g_state == ROBOT_STATE_THINKING_GEMINI || g_state == ROBOT_STATE_THINKING_VOICEVOX) {
+            if (g_state != ROBOT_STATE_THINKING_GEMINI && g_state != ROBOT_STATE_THINKING_VOICEVOX) {
+                last_status_shown[0] = '\0';
+            }
+            if (g_state != ROBOT_STATE_ERROR) {
+                err_start_ms = 0;
+            }
+
+            // ── 状態別アニメーション (既存ロジック完全維持) ──
             if (g_state == ROBOT_STATE_THINKING_GEMINI) {
-                // 処理状況を吹き出しに表示 (変化時のみ再描画) + 考え中アニメーション
                 if (strcmp(last_status_shown, g_status_msg) != 0) {
                     strncpy(last_status_shown, g_status_msg, sizeof(last_status_shown) - 1);
                     last_status_shown[sizeof(last_status_shown) - 1] = '\0';
@@ -274,217 +360,159 @@ static void robot_main_task(void *pvParameters)
                 float tilt_angle = (float)(now_ms % 3200) / 3200.0f * 2.0f * (float)M_PI;
                 display_set_tilt_f(sinf(tilt_angle));
                 robot_update_eyes(lcd_spi, 0);
-            } else if (g_state == ROBOT_STATE_THINKING_VOICEVOX) {
-                static bool balloon_cleared = false;
-                static float speech_scroll_pos = 0.0f;
-                static int last_speech_scroll_px = -1;
 
-                if (g_speaking_start_ms > 0) {
-                    // ── 音声再生開始済み: テキストスクロール表示 ──
-                    if (!balloon_cleared) {
-                        balloon_cleared = true;
-                        display_draw_balloon(lcd_spi, "");
-                        speech_scroll_pos = 0.0f;
-                        last_speech_scroll_px = -1;
-                        g_lip_sync_active = true;
-                        display_set_tilt_state(0);
-                    }
-
-                    // 音声終了時: リップシンク停止、スクロールは継続
-                    if (!g_speaking) {
-                        g_lip_sync_active = false;
-                    }
-
-                    // スクロール表示 (音声中・終了後とも共通)
-                    {
-                        size_t char_count = get_utf8_char_count(g_response_text);
-                        int text_w = char_count * (8 * FONT_SCALE);
-                        int loop_w = 320 + text_w;
-
-                        // 固定速度 150px/s: 読みやすく、音声長に依存しない
-                        const float scroll_speed = 150.0f;
-                        speech_scroll_pos += dt * scroll_speed;
-                        if (speech_scroll_pos > (float)loop_w) speech_scroll_pos = (float)loop_w;
-
-                        int scroll_px = (int)speech_scroll_pos;
-                        if (scroll_px != last_speech_scroll_px) {
-                            last_speech_scroll_px = scroll_px;
-                            display_draw_scroll_text(lcd_spi, g_response_text, scroll_px, COLOR_BLACK);
-                        }
-
-                        // 音声終了 かつ スクロール完了 → IDLE
-                        if (!g_speaking && speech_scroll_pos >= (float)loop_w) {
-                            balloon_cleared = false;
-                            last_speech_scroll_px = -1;
-                            speech_scroll_pos = 0.0f;
-                            display_draw_balloon(lcd_spi, NULL);
-                            g_speaking_start_ms = 0;
-                            g_state = ROBOT_STATE_IDLE;
-                        } else {
-                            robot_update_eyes(lcd_spi, 100);
-                        }
-                    }
-                } else {
-                    // 接続・処理中: 処理状況を吹き出しに表示 + 考え中アニメーション
-                    if (strcmp(last_status_shown, g_status_msg) != 0) {
-                        strncpy(last_status_shown, g_status_msg, sizeof(last_status_shown) - 1);
-                        last_status_shown[sizeof(last_status_shown) - 1] = '\0';
-                        display_draw_balloon(lcd_spi, g_status_msg);
-                    }
-                    float tilt_angle = (float)(now_ms % 3200) / 3200.0f * 2.0f * (float)M_PI;
-                    display_set_tilt_f(sinf(tilt_angle));
-                    robot_update_eyes(lcd_spi, 0);
+                // サーバー応答タイムアウト保護 (15秒)
+                if ((now_ms - thinking_start_ms) > 15000) {
+                    ESP_LOGW(TAG, "Thinking timeout -> IDLE");
+                    display_set_tilt(false);
+                    display_draw_balloon(lcd_spi, NULL);
+                    robot_update_eyes(lcd_spi, 100);
+                    g_state = ROBOT_STATE_IDLE;
                 }
             }
-        }
-        else if (g_state == ROBOT_STATE_ERROR) {
-            static float err_scroll_pos = 0.0f;
-            static int last_err_scroll_px = -1;
+            else if (g_state == ROBOT_STATE_THINKING_VOICEVOX) {
+                if (!balloon_cleared) {
+                    balloon_cleared = true;
+                    display_draw_balloon(lcd_spi, "");
+                    speech_scroll_pos = 0.0f;
+                    last_speech_scroll_px = -1;
+                    g_lip_sync_active = true;
+                    display_set_tilt_state(0);
+                    robot_update_eyes(lcd_spi, 100);
+                }
 
-            if (err_start_ms == 0) {
-                err_start_ms = now_ms;
-                last_err_scroll_px = -1;
-                err_scroll_pos = 0.0f;
-                g_lip_sync_active = false;
-                display_set_tilt(false);   // 先にtiltリセット → robot_update_eyesで正しい顔を描く
-                display_draw_mouth(lcd_spi, false); // への字
-                display_draw_balloon(lcd_spi, "");
+                if (!realtime_is_speaking() && (now_ms - g_speaking_start_ms) > 400) {
+                    g_lip_sync_active = false;
+                }
+
+                size_t char_count = get_utf8_char_count(g_response_text);
+                int text_w = (int)char_count * (8 * FONT_SCALE);
+                int loop_w = 320 + text_w;
+
+                const float scroll_speed = 150.0f;
+                speech_scroll_pos += dt * scroll_speed;
+                if (speech_scroll_pos > (float)loop_w) speech_scroll_pos = (float)loop_w;
+
+                int scroll_px = (int)speech_scroll_pos;
+                if (scroll_px != last_speech_scroll_px) {
+                    last_speech_scroll_px = scroll_px;
+                    display_draw_scroll_text(lcd_spi, g_response_text, scroll_px, COLOR_BLACK);
+                }
+
+                // 音声再生終了 かつ 吹き出しスクロール完了 → IDLE
+                if (!realtime_is_speaking() && speech_scroll_pos >= (float)loop_w) {
+                    balloon_cleared = false;
+                    last_speech_scroll_px = -1;
+                    speech_scroll_pos = 0.0f;
+                    g_lip_sync_active = false;
+                    display_draw_balloon(lcd_spi, NULL);
+                    g_speaking_start_ms = 0;
+                    if (g_happy_emotion) {
+                        // おかえり等の嬉しい発話直後にニコッと笑顔を見せる
+                        display_draw_mouth(lcd_spi, true);
+                        happy_hold_until_ms = now_ms + 900;
+                        g_happy_emotion = false;
+                    } else {
+                        display_draw_mouth(lcd_spi, false);
+                    }
+                    g_state = ROBOT_STATE_IDLE;
+                } else {
+                    robot_update_eyes(lcd_spi, 100);
+                }
             }
+            else if (g_state == ROBOT_STATE_ERROR) {
+                static float err_scroll_pos = 0.0f;
+                static int last_err_scroll_px = -1;
 
-            // 困った顔：目を細める (tiltリセット後に描画)
-            robot_update_eyes(lcd_spi, 45);
+                if (err_start_ms == 0) {
+                    err_start_ms = now_ms;
+                    last_err_scroll_px = -1;
+                    err_scroll_pos = 0.0f;
+                    g_lip_sync_active = false;
+                    display_set_tilt(false);
+                    display_draw_mouth(lcd_spi, false);
+                    display_draw_balloon(lcd_spi, "");
+                }
 
-            size_t char_count = get_utf8_char_count(g_error_msg);
-            int text_w = char_count * (8 * FONT_SCALE);
-            int loop_w = 320 + text_w; // 同様に320pxに拡張
+                robot_update_eyes(lcd_spi, 45);
 
-            // スクロール速度: 1秒間に150ピクセル。1周流し切る時間 + 余韻 1500ms
-            int64_t keep_duration_ms = (int64_t)loop_w * 1000 / 150 + 1500;
-            if (keep_duration_ms < 4000) {
-                keep_duration_ms = 4000;
-            }
+                size_t char_count = get_utf8_char_count(g_error_msg);
+                int text_w = (int)char_count * (8 * FONT_SCALE);
+                int loop_w = 320 + text_w;
+                int64_t keep_duration_ms = (int64_t)loop_w * 1000 / 150 + 1200;
+                if (keep_duration_ms < 3000) keep_duration_ms = 3000;
 
-            // 動的なキープ時間経過後にIDLEに戻す
-            if (now_ms - err_start_ms >= keep_duration_ms) {
-                err_start_ms = 0;
-                last_err_scroll_px = -1;
-                err_scroll_pos = 0.0f;
-                display_draw_balloon(lcd_spi, NULL);
-                g_state = ROBOT_STATE_IDLE;
-            } else {
-                if (char_count > 0) {
+                if (now_ms - err_start_ms >= keep_duration_ms) {
+                    err_start_ms = 0;
+                    last_err_scroll_px = -1;
+                    err_scroll_pos = 0.0f;
+                    display_draw_balloon(lcd_spi, NULL);
+                    g_state = ROBOT_STATE_IDLE;
+                } else if (char_count > 0) {
                     err_scroll_pos += (LOOP_MS * 150.0f / 1000.0f);
                     int scroll_px = (int)err_scroll_pos;
-                    if (scroll_px > loop_w) {
-                        scroll_px = loop_w;
-                    }
-                    
+                    if (scroll_px > loop_w) scroll_px = loop_w;
                     if (scroll_px != last_err_scroll_px) {
                         last_err_scroll_px = scroll_px;
                         display_draw_scroll_text(lcd_spi, g_error_msg, scroll_px, COLOR_BLACK);
                     }
                 }
             }
-        }
-        else if (g_state == ROBOT_STATE_IDLE) {
-            // 通常時のまばたき (既存のまばたきロジック)
-            if (!blinking && (now_ms - last_blink_ms) > BLINK_INTERVAL_MS) {
-                blinking = true;
-                blink_start_ms = now_ms;
-            }
-            if (blinking) {
-                int elapsed = (int)(now_ms - blink_start_ms);
-                int eye_open;
-                if (elapsed < BLINK_CLOSE_MS)
-                    eye_open = 100 - (elapsed * 100 / BLINK_CLOSE_MS);
-                else if (elapsed < BLINK_CLOSE_MS + BLINK_OPEN_MS)
-                    eye_open = (elapsed - BLINK_CLOSE_MS) * 100 / BLINK_OPEN_MS;
-                else {
-                    eye_open = 100;
-                    blinking = false;
-                    last_blink_ms = now_ms;
+            else if (g_state == ROBOT_STATE_IDLE) {
+                // 通常時のまばたき (既存ロジック完全維持)
+                if (!blinking && (now_ms - last_blink_ms) > BLINK_INTERVAL_MS) {
+                    blinking = true;
+                    blink_start_ms = now_ms;
                 }
-                if (eye_open < 0) eye_open = 0;
-                if (eye_open > 100) eye_open = 100;
-                robot_update_eyes(lcd_spi, eye_open);
-            }
-        }
-        else if (g_state == ROBOT_STATE_RECORDING) {
-            // 残り時間が変わったら吹き出しを更新 (1秒ごと、切り上げ)
-            int elapsed_ms = (int)(now_ms - recording_start_ms);
-            int remaining_ms = RECORD_MAX_MS - elapsed_ms;
-            int remaining_s = (remaining_ms > 0) ? (remaining_ms + 999) / 1000 : 0;
-            if (remaining_s != last_rec_sec_shown) {
-                last_rec_sec_shown = remaining_s;
-                char rec_msg[40];
-                snprintf(rec_msg, sizeof(rec_msg), "録音中...(あと%d秒)", remaining_s);
-                display_draw_balloon(lcd_spi, rec_msg);
-            }
-
-            // タイムアウト強制停止: バッファが満杯にならない場合の安全網
-            if (elapsed_ms >= RECORD_MAX_MS && audio_is_recording()) {
-                ESP_LOGI(TAG, "Recording timeout forced stop (%dms)", elapsed_ms);
-                audio_record_stop();
-            }
-
-            // 発話後の無音検出による自動録音停止 (環境ノイズ適応閾値を流用)
-            int rec_dyn_silence = (int)(ambient_avg + (float)WAKE_SILENCE_MARGIN);
-            if (level >= rec_dyn_silence) {
-                rec_silence_start_ms = 0;
-                rec_has_speech = true;
-            } else if (rec_has_speech) {
-                if (rec_silence_start_ms == 0) rec_silence_start_ms = now_ms;
-                if ((now_ms - rec_silence_start_ms) >= WAKE_REC_SILENCE_MS && audio_is_recording()) {
-                    ESP_LOGI(TAG, "Silence %.0fs → auto-stop recording",
-                             (float)WAKE_REC_SILENCE_MS / 1000.0f);
-                    audio_record_stop();
-                }
-            }
-
-            // 録音中は目をぱっちり開けておく
-            robot_update_eyes(lcd_spi, 100);
-            // バッファ満杯 or 無音自動停止の場合の処理
-            if (!audio_is_recording()) {
-                last_rec_sec_shown = -1;
-                display_draw_rec_indicator(lcd_spi, false);
-                display_set_tilt(false);
-                robot_update_eyes(lcd_spi, 0);
-                display_draw_mouth_open(lcd_spi, 0);
-                g_lip_sync_active = false;
-                size_t samples_count = 0;
-                const int16_t *samples = audio_get_recording(&samples_count);
-                ESP_LOGI(TAG, "Recording buffer full. Recorded %d samples", (int)samples_count);
-                if (wifi_is_connected() && samples_count > 0) {
-                    g_samples_ptr = samples;
-                    g_samples_count = samples_count;
-                    g_lcd_spi_global = lcd_spi;
-                    g_error_msg[0] = '\0';
-                    g_status_msg[0] = '\0';
-                    // 前回の音声状態をリセット (2回目以降の会話で古いテキストが表示されるのを防ぐ)
-                    g_speaking_start_ms = 0;
-                    g_response_text[0] = '\0';
-                    g_state = ROBOT_STATE_THINKING_GEMINI;
-                    strncpy(g_status_msg, "生成中...", sizeof(g_status_msg) - 1);
-                    display_draw_balloon(lcd_spi, g_status_msg);
-                    // 考え中アニメーションはメインループが自動継続するため即タスク起動
-                    audio_auto_gain();
-                    g_gemini_args.spi = lcd_spi;
-                    g_gemini_args.samples = g_samples_ptr;
-                    g_gemini_args.count = g_samples_count;
-                    TaskHandle_t th = xTaskCreateStatic(
-                        miibo_async_task, "miibo_async_task",
-                        12288, &g_gemini_args, 4,
-                        s_miibo_stack_ptr, &s_miibo_tcb);
-                    if (th == NULL) {
-                        ESP_LOGE(TAG, "Failed to create miibo_async_task!");
-                        strncpy(g_error_msg, "タスク起動失敗", sizeof(g_error_msg) - 1);
-                        g_state = ROBOT_STATE_ERROR;
+                if (blinking) {
+                    int elapsed = (int)(now_ms - blink_start_ms);
+                    int eye_open;
+                    if (elapsed < BLINK_CLOSE_MS)
+                        eye_open = 100 - (elapsed * 100 / BLINK_CLOSE_MS);
+                    else if (elapsed < BLINK_CLOSE_MS + BLINK_OPEN_MS)
+                        eye_open = (elapsed - BLINK_CLOSE_MS) * 100 / BLINK_OPEN_MS;
+                    else {
+                        eye_open = 100;
+                        blinking = false;
+                        last_blink_ms = now_ms;
                     }
-                } else {
+                    if (eye_open < 0) eye_open = 0;
+                    if (eye_open > 100) eye_open = 100;
+                    robot_update_eyes(lcd_spi, eye_open);
+                }
+            }
+            else if (g_state == ROBOT_STATE_RECORDING) {
+                int elapsed_ms = (int)(now_ms - recording_start_ms);
+                robot_update_eyes(lcd_spi, 100);
+
+                // 無音検出による超高速発話終了 (650ms)
+                int rec_dyn_silence = (int)(ambient_avg + (float)VAD_SILENCE_MARGIN);
+                if (rec_dyn_silence < 22) rec_dyn_silence = 22;
+                if (level >= rec_dyn_silence) {
+                    rec_silence_start_ms = 0;
+                    rec_has_speech = true;
+                } else if (rec_has_speech && elapsed_ms >= 350) {
+                    if (rec_silence_start_ms == 0) rec_silence_start_ms = now_ms;
+                    if ((now_ms - rec_silence_start_ms) >= VAD_END_SILENCE_MS) {
+                        ESP_LOGI(TAG, "Silence %dms -> end speech (%dms total)", VAD_END_SILENCE_MS, elapsed_ms);
+                        stop_listening_and_send(lcd_spi, now_ms, &thinking_start_ms);
+                    }
+                } else if (!rec_has_speech && elapsed_ms >= 3000) {
+                    // 3秒間発話なしならキャンセルして IDLE 復帰
+                    audio_record_stop();
+                    audio_set_pcm_callback(NULL);
+                    realtime_barge_in();
+                    display_draw_rec_indicator(lcd_spi, false);
+                    display_draw_balloon(lcd_spi, NULL);
                     g_state = ROBOT_STATE_IDLE;
                 }
+
+                // 最長録音時間保護
+                if (g_state == ROBOT_STATE_RECORDING && elapsed_ms >= VAD_MAX_SPEECH_MS) {
+                    ESP_LOGI(TAG, "Max speech duration reached -> send");
+                    stop_listening_and_send(lcd_spi, now_ms, &thinking_start_ms);
+                }
             }
-        }
 
         } // end !settings_is_open()
 
@@ -492,7 +520,6 @@ static void robot_main_task(void *pvParameters)
         int tx, ty;
         bool touched = board_touch_read(&tx, &ty);
 
-        // 設定パネルが開いているときはタッチをパネルに委譲
         if (settings_is_open()) {
             settings_handle_touch(lcd_spi, tx, ty, touched, was_touched);
             was_touched = touched;
@@ -500,7 +527,7 @@ static void robot_main_task(void *pvParameters)
             continue;
         }
 
-        // ── タップ vs スワイプ判別 (tap-on-release) ──
+        // タップ vs スワイプ判別 (tap-on-release)
         static int  s_tap_sx = 0, s_tap_sy = 0;
         static bool s_tap_moved = false;
         static bool s_tap_settings_fired = false;
@@ -516,9 +543,9 @@ static void robot_main_task(void *pvParameters)
             int dy = ty - s_tap_sy;
             if (!s_tap_moved && (dx * dx + dy * dy) > 25 * 25)
                 s_tap_moved = true;
-            // スワイプダウン: 上端(y<=30)から下方向 55px 以上、IDLE 時のみ
-            if (!s_tap_settings_fired && s_tap_sy <= 30 && dy >= 55
-                    && g_state == ROBOT_STATE_IDLE) {
+            // スワイプダウン: 上端(y<=30)から下方向 55px 以上で設定パネルを開く
+            if (!s_tap_settings_fired && s_tap_sy <= 30 && dy >= 55 &&
+                g_state == ROBOT_STATE_IDLE) {
                 s_tap_settings_fired = true;
                 s_tap_moved = true;
                 settings_open(lcd_spi);
@@ -528,105 +555,68 @@ static void robot_main_task(void *pvParameters)
             }
         }
 
-        // ── 指を離した瞬間 (タップ確定) ──
+        // 指を離した瞬間 (タップ確定)
         if (!touched && was_touched && !s_tap_moved && !s_tap_settings_fired) {
             int sx = s_tap_sx;
             int sy = s_tap_sy;
 
-            // WiFiアイコン (右上: x>=280, y<=30) → SSID スクロール表示
+            // WiFiアイコン (右上: x>=280, y<=30) → 接続状態スクロール表示
             if (sx >= 280 && sy <= 30) {
-                char ssid_msg[64];
+                char ssid_msg[80];
                 if (wifi_is_connected()) {
-                    snprintf(ssid_msg, sizeof(ssid_msg), "SSID: %s", wifi_get_ssid());
+                    snprintf(ssid_msg, sizeof(ssid_msg), "WiFi:%s WS:%s",
+                             wifi_get_ssid(), realtime_is_connected() ? "OK" : "NG");
                 } else {
                     snprintf(ssid_msg, sizeof(ssid_msg), "WiFi: Offline");
                 }
                 g_lip_sync_active = false;
                 display_draw_balloon(lcd_spi, "");
-                {
-                    int text_w = (int)strlen(ssid_msg) * (8 * FONT_SCALE);
-                    int loop_w  = 320 + text_w;
-                    int64_t t0  = esp_timer_get_time() / 1000;
-                    int last_px = -1;
-                    while (1) {
-                        int64_t elapsed = esp_timer_get_time() / 1000 - t0;
-                        int scroll_px = (int)(elapsed * 150 / 1000);
-                        if (scroll_px > loop_w) scroll_px = loop_w;
-                        if (scroll_px != last_px) {
-                            last_px = scroll_px;
-                            display_draw_scroll_text(lcd_spi, ssid_msg, scroll_px, COLOR_BLACK);
-                        }
-                        vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
-                        if (scroll_px >= loop_w) break;
+                int text_w = (int)strlen(ssid_msg) * (8 * FONT_SCALE);
+                int loop_w = 320 + text_w;
+                int64_t t0 = esp_timer_get_time() / 1000;
+                int last_px = -1;
+                while (1) {
+                    int64_t elapsed = esp_timer_get_time() / 1000 - t0;
+                    int scroll_px = (int)(elapsed * 150 / 1000);
+                    if (scroll_px > loop_w) scroll_px = loop_w;
+                    if (scroll_px != last_px) {
+                        last_px = scroll_px;
+                        display_draw_scroll_text(lcd_spi, ssid_msg, scroll_px, COLOR_BLACK);
                     }
+                    vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
+                    if (scroll_px >= loop_w) break;
                 }
                 display_draw_balloon(lcd_spi, NULL);
-
-            // 顔エリア (x:40-280, y:45-165) -> 録音開始/停止
-            } else if (g_state == ROBOT_STATE_IDLE && !g_speaking) {
+            }
+            // 顔エリア (x:40-280, y:45-165)
+            else {
                 bool in_face = (sx >= 40 && sx <= 280 && sy >= 45 && sy <= 165);
-                if (in_face && wifi_is_connected()) {
-                    ESP_LOGI(TAG, "Tap! Start recording. sx=%d sy=%d", sx, sy);
-                    rec_silence_start_ms = 0;
-                    rec_has_speech = false;
-                    g_state = ROBOT_STATE_RECORDING;
-                    recording_start_ms = now_ms;
-                    last_rec_sec_shown = -1;
-                    audio_record_start();
-                    display_draw_rec_indicator(lcd_spi, true);
-                    display_draw_mouth(lcd_spi, false);
-                } else if (in_face) {
-                    strncpy(g_error_msg, "\xe3\x81\x8a\xe3\x81\xb5\xe3\x82\x89\xe3\x81\x84\xe3\x82\x93\xe3\x81\xaa\xe3\x81\xae\xe3\x81\xa0", sizeof(g_error_msg) - 1);
+                if (in_face && g_state == ROBOT_STATE_THINKING_VOICEVOX) {
+                    // バージイン: 発話中にタップすると即停止して次の話を聞く
+                    ESP_LOGI(TAG, "Barge-in tap!");
+                    realtime_barge_in();
                     g_lip_sync_active = false;
-                    g_state = ROBOT_STATE_ERROR;
-                }
-            } else if (g_state == ROBOT_STATE_RECORDING) {
-                audio_record_stop();
-                display_draw_rec_indicator(lcd_spi, false);
-                display_set_tilt(false);
-                robot_update_eyes(lcd_spi, 0);
-                display_draw_mouth_open(lcd_spi, 0);
-                g_lip_sync_active = false;
-
-                size_t samples_count = 0;
-                const int16_t *samples = audio_get_recording(&samples_count);
-                float sec = (float)samples_count / MIC_SAMPLE_RATE;
-                ESP_LOGI(TAG, "Tap! Stop recording. Recorded %.1f sec (%d samples)",
-                         sec, (int)samples_count);
-
-                if (wifi_is_connected() && samples_count > 0) {
-                    g_samples_ptr    = samples;
-                    g_samples_count  = samples_count;
-                    g_lcd_spi_global = lcd_spi;
-                    g_error_msg[0]   = '\0';
-                    g_status_msg[0]  = '\0';
-                    g_speaking_start_ms = 0;
-                    g_response_text[0]  = '\0';
-                    g_state = ROBOT_STATE_THINKING_GEMINI;
-                    strncpy(g_status_msg, "\xe7\x94\x9f\xe6\x88\x90\xe4\xb8\xad...", sizeof(g_status_msg) - 1);
-                    g_lip_sync_active = false;
-                    display_draw_balloon(lcd_spi, g_status_msg);
-                    audio_auto_gain();
-                    g_gemini_args.spi     = lcd_spi;
-                    g_gemini_args.samples = g_samples_ptr;
-                    g_gemini_args.count   = g_samples_count;
-                    TaskHandle_t th = xTaskCreateStatic(
-                        miibo_async_task, "miibo_async_task",
-                        12288, &g_gemini_args, 4,
-                        s_miibo_stack_ptr, &s_miibo_tcb);
-                    if (th == NULL) {
-                        ESP_LOGE(TAG, "Failed to create miibo_async_task!");
-                        strncpy(g_error_msg, "\xe3\x82\xbf\xe3\x82\xb9\xe3\x82\xaf\xe8\xb5\xb7\xe5\x8b\x95\xe5\xa4\xb1\xe6\x95\x97", sizeof(g_error_msg) - 1);
-                        g_lip_sync_active = false;
+                    balloon_cleared = false;
+                    display_draw_balloon(lcd_spi, NULL);
+                    if (realtime_is_connected()) {
+                        start_listening(lcd_spi, "tap", now_ms,
+                                        &recording_start_ms, &rec_silence_start_ms, &rec_has_speech);
+                    } else {
+                        g_state = ROBOT_STATE_IDLE;
+                    }
+                } else if (in_face && g_state == ROBOT_STATE_IDLE) {
+                    if (wifi_is_connected() && realtime_is_connected()) {
+                        start_listening(lcd_spi, "tap", now_ms,
+                                        &recording_start_ms, &rec_silence_start_ms, &rec_has_speech);
+                    } else if (!wifi_is_connected()) {
+                        strncpy(g_error_msg, "おふらいんなのだ", sizeof(g_error_msg) - 1);
+                        g_state = ROBOT_STATE_ERROR;
+                    } else {
+                        strncpy(g_error_msg, "サーバーせつぞくまち", sizeof(g_error_msg) - 1);
                         g_state = ROBOT_STATE_ERROR;
                     }
-                } else if (!wifi_is_connected()) {
-                    strncpy(g_error_msg, "\xe3\x81\x8a\xe3\x81\xb5\xe3\x82\x89\xe3\x81\x84\xe3\x82\x93\xe3\x81\xaa\xe3\x81\xae\xe3\x81\xa0", sizeof(g_error_msg) - 1);
-                    g_lip_sync_active = false;
-                    g_state = ROBOT_STATE_ERROR;
-                } else {
-                    g_lip_sync_active = false;
-                    g_state = ROBOT_STATE_IDLE;
+                } else if (g_state == ROBOT_STATE_RECORDING) {
+                    stop_listening_and_send(lcd_spi, now_ms, &thinking_start_ms);
                 }
             }
         }
@@ -635,7 +625,8 @@ static void robot_main_task(void *pvParameters)
         vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
     }
 }
+
 void app_main(void)
 {
-    xTaskCreate(robot_main_task, "robot_main_task", 16384, NULL, 5, NULL);
+    xTaskCreatePinnedToCore(robot_main_task, "robot_main_task", 16384, NULL, 5, NULL, 1);
 }

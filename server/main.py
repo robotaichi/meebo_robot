@@ -191,7 +191,7 @@ class MeeboHub:
                     finally:
                         loop.call_soon_threadsafe(sentence_q.put_nowait, None)
 
-                llm_fut = asyncio.to_thread(_llm_producer)
+                llm_task = asyncio.create_task(asyncio.to_thread(_llm_producer))
                 full_reply_parts: list[str] = []
                 first_audio_ms: Optional[int] = None
                 tts_total_ms = 0
@@ -228,7 +228,7 @@ class MeeboHub:
 
                     await self.send_pcm_stream(pcm)
 
-                await llm_fut
+                await llm_task
                 full_reply = "".join(full_reply_parts).strip()
 
                 if started_speech:

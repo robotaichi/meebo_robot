@@ -14,8 +14,8 @@ log = logging.getLogger("miibo.stt")
 # RTX 3060 + CUDA float16: ~100ms / 2秒音声 (インメモリ numpy 入力)
 _model = WhisperModel(STT_MODEL, device="cuda", compute_type="float16")
 
-# Whisper にロボット名・ユーザー名を事前に覚えさせるプロンプト
-_INITIAL_PROMPT = f"{ROBOT_NAME}、こんにちは。{USER_NAME}だよ。ただいま。おかえり。"
+# Whisper にロボット名・ユーザー名を事前に覚えさせるプロンプト (定型挨拶ハルシネーションを防ぐため最小限)
+_INITIAL_PROMPT = f"{ROBOT_NAME}、{USER_NAME}"
 
 _CORRECTIONS_FILE = Path(__file__).parent / "stt_corrections.json"
 _corrections: list = []
@@ -104,7 +104,14 @@ def transcribe_pcm16(pcm_bytes: bytes, sample_rate: int = 16000) -> str:
         vad_parameters={"min_silence_duration_ms": 250, "speech_pad_ms": 150},
         no_speech_threshold=0.6,
     )
-    text = "".join(s.text for s in segments).strip()
+    kept = []
+    for s in segments:
+        if getattr(s, "no_speech_prob", 0.0) > 0.65:
+            continue
+        if getattr(s, "avg_logprob", 0.0) < -1.1:
+            continue
+        kept.append(s.text)
+    text = "".join(kept).strip()
     if _is_hallucination(text):
         log.info(f"STT filtered hallucination: {text!r}")
         return ""

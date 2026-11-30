@@ -1,191 +1,98 @@
-# ミーボ (Meebo) — M5Stack CoreS3 会話ロボット
+# ミーボ (Meebo) — M5Stack CoreS3 リアルタイム会話 & 顔認識ロボット
 
-M5Stack CoreS3 上で動作する、完全ローカル AI 会話ロボット「ミーボ」のリポジトリです。  
-音声認識 → LLM 返答生成 → 音声合成のパイプラインを、外部 API 課金ゼロで実現します。
+M5Stack CoreS3 上で動作する、完全ローカル・超低遅延 AI 会話ロボット「ミーボ」のリポジトリです。  
+既存の可愛い表情アニメーション（まばたき・首傾げ・口パク・吹き出しスクロール）をそのまま維持しつつ、**WebSocket によるリアルタイム高速音声会話**と **内蔵カメラ (GC0308) による顔認識「おかえり」挨拶機能**を実現します。
 
 ```
-firmware/   ESP32-S3 ファームウェア (ESP-IDF v5.2)
-server/     Python サーバー (STT / LLM / TTS / 記憶)
+firmware/       ESP32-S3 ファームウェア (ESP-IDF v5.2, 8MB Quad PSRAM + GC0308 カメラ)
+server/         Python リアルタイムサーバー (WebSocket / STT / LLM / GPU TTS / 顔認識 / Web管理画面)
+CHANGELOG.md    変更履歴とロールバック手順
 ```
 
 > **機密情報について**  
-> WiFi パスワード・サーバー IP は `firmware/main/meebo_config.h` にプレースホルダーとして記載しています。  
-> クローン後、自分の環境に合わせて書き換えてから使用してください。
+> WiFi パスワード・サーバー IP を記載する `firmware/main/meebo_config.h` は `.gitignore` 対象です。  
+> クローン後は `firmware/main/meebo_config.h.example` を `firmware/main/meebo_config.h` にコピーして環境に合わせて書き換えてください。
 
 ---
 
-## システム構成
+## システム構成 (v2 リアルタイム構成)
 
 ```
-M5Stack CoreS3 (ESP32-S3)
-    │  タッチ録音 (16kHz PCM, 最大 4.5 秒)
-    │  POST multipart/form-data WAV
-    ▼
-server/  (Ubuntu PC / Raspberry Pi 等)
-    ├─ STT   : faster-whisper (CUDA)      音声 → テキスト
-    ├─ LLM   : Ollama qwen2.5:14b         返答生成 (20文字以内)
-    ├─ TTS   : VOICEVOX                   テキスト → 音声 (16kHz WAV)
-    ├─ 短期記憶: SQLite                   セッション内の会話履歴
-    └─ 長期記憶: ChromaDB                 セッション横断ベクトル検索
-         │
-         │  [2B text_len][UTF-8 text][WAV bytes]
-         ▼
-    M5Stack CoreS3
-        └─ 16kHz WAV → 3× アップサンプル → 48kHz I2S 再生
+M5Stack CoreS3 (ESP32-S3, 240MHz, 8MB Quad PSRAM)
+    │  ▲  常時接続 WebSocket (ws://<SERVER_IP>:8000/ws/meebo)
+    │  │  上り: 16kHz PCM ストリーミング (ハンズフリー VAD + 320msプリロール / タップ対応)
+    │  │        320x240 カラー JPEG (内蔵カメラ GC0308, IDLE時 1.5秒間隔)
+    │  │  下り: 16kHz PCM チャンク即時ストリーミング再生 + 表情/吹き出しイベント
+    ▼  │
+server/  (NVIDIA GPU 搭載 PC)
+    ├─ STT   : faster-whisper small (CUDA float16, インメモリ, ~100-260ms)
+    ├─ LLM   : Ollama qwen2.5:3b (ストリーミング文分割生成, ~250ms)
+    ├─ TTS   : VOICEVOX GPU (:50022, ~70-200ms) ※未起動時は CPU版 (:50021) 自動フォールバック
+    ├─ 顔認識 : OpenCV YuNet (顔検出) + SFace (128次元顔識別) + 在席/不在ステートマシン
+    ├─ 記憶   : SQLite (短期) + ChromaDB (長期・非同期保存)
+    └─ 管理UI : http://<SERVER_IP>:8000/ (カメラ映像・顔登録・おかえりテスト・会話ログ)
 ```
+
+### 実測レスポンス速度（RTX 3060 + M5Stack CoreS3 実機）
+- **STT (`faster-whisper small` CUDA)**: 約 100〜260 ms
+- **TTS (GPU VOICEVOX ずんだもん)**: 約 73〜200 ms
+- **発話終了 → ミーボが話し始めるまで**: **約 0.54 秒 (544 ms)**
 
 ---
 
-## ハードウェア
+## 主な機能
 
-| 項目 | 仕様 |
+| 機能 | 詳細 |
 |---|---|
-| 本体 | [M5Stack CoreS3](https://docs.m5stack.com/en/core/CoreS3) |
-| MCU | ESP32-S3 dual-core 240MHz |
-| RAM | 内部 SRAM 約 280KB（PSRAM なし） |
-| マイク | ES7210 (I2S, 16kHz モノラル) |
-| スピーカー | AW88298 (I2S, 48kHz ステレオ) |
-| ディスプレイ | 2.0インチ IPS LCD 320×240 (SPI) |
+| リアルタイム高速会話 | ハンズフリー自動発話検知（VAD + 語頭欠け防止プリロール）＆タップ併用、バージイン（割り込み）対応 |
+| 顔認識「おかえり」挨拶 | 内蔵カメラで登録済みの顔を認識すると、不在状態からの復帰時に笑顔で「おかえり、たいち！」等を自動発話 |
+| 3通りの簡単な顔登録 | ①ブラウザ管理画面の「顔を登録」ボタン / ②CoreS3設定パネルの「顔を登録する」 / ③「顔を覚えて」と話しかける |
+| 表情アニメーション維持 | まばたき・考え中の首傾げ・実音声波形連動の口パク・吹き出しテキストスクロール・嬉しい時の笑顔 |
+| スワイプダウン設定パネル | 画面上端から下にスワイプで「音量」「自動会話 ON/OFF」「顔を登録する」を操作（NVS永続保存） |
+| 変更履歴とロールバック | すべての変更を [CHANGELOG.md](CHANGELOG.md) に記録し、Git タグからいつでも過去バージョンへ復元可能 |
 
 ---
 
-## セットアップ
+## セットアップ & 起動
 
-### 必要なもの
-
-- **PC サーバー**: NVIDIA GPU 推奨（CUDA 対応）、Ubuntu 20.04 以降
-- **ESP-IDF v5.2**: [公式インストール手順](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/)
-- **Ollama**: `ollama pull qwen2.5:14b` + `ollama pull nomic-embed-text`
-- **VOICEVOX**: Docker または公式エンジン（ポート 50021）
-
-### 1. サーバーセットアップ
+### 1. サーバーセットアップ & 起動
 
 ```bash
 cd server
-
-# VOICEVOX + NVIDIA Container Toolkit のセットアップ (初回のみ)
-bash setup.sh
-
-# Ollama の設定 (初回のみ)
-bash setup_ollama.sh
-
-# Python 仮想環境の作成
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 
-# 必要なモデルをダウンロード (初回のみ)
-ollama pull qwen2.5:14b
+# 必要な Ollama モデル
+ollama pull qwen2.5:3b
 ollama pull nomic-embed-text
 
-# サーバー起動
+# サーバー起動 (GPU VOICEVOX 自動起動 + FastAPI :8000)
 bash start.sh
 ```
 
-### 2. ファームウェアのビルドと書き込み
+起動後、ブラウザで `http://<サーバーIP>:8000/` を開くと、CoreS3 のカメラ映像確認・顔登録・おかえりテスト・会話ログ閲覧ができます。
+
+### 2. ファームウェアのビルド & 書き込み
 
 ```bash
-# ESP-IDF 環境をアクティベート
+cp firmware/main/meebo_config.h.example firmware/main/meebo_config.h
+# firmware/main/meebo_config.h を編集して WiFi SSID/PASS と MEEBO_SERVER_HOST を設定
+
 source ~/esp/esp-idf/export.sh
-
-# 設定ファイルを編集
-vi firmware/main/meebo_config.h
-# WIFI_SSID_1, WIFI_PASS_1, MIIBO_SERVER_URL を自分の環境に合わせて変更
-
-# ビルド & 書き込み
 cd firmware
 idf.py build
 idf.py flash
 ```
 
-### 3. `meebo_config.h` の設定項目
-
-```c
-#define WIFI_SSID_1      "your_home_ssid"
-#define WIFI_PASS_1      "your_home_password"
-#define MIIBO_SERVER_URL "http://YOUR_SERVER_IP:8000/chat"
-#define ROBOT_NAME       "ミーボ"   // ロボットの名前
-#define USER_NAME        "たいち"   // ユーザーの呼び名
-```
-
-また `server/config.py` も同様に編集してください：
-
-```python
-USER_NAME  = "たいち"
-ROBOT_NAME = "ミーボ"
-```
-
 ---
 
-## サーバーの詳細
+## 変更履歴・ロールバック
 
-### STT（音声認識）
-
-- **エンジン**: `faster-whisper` small モデル（CUDA float16）
-- **initial_prompt**: ロボット名・ユーザー名を事前渡しして固有名詞の誤認識を低減
-- **自動修正辞書**: `server/stt_corrections.json` を保存するだけで即時反映（再起動不要）
-
-```json
-[
-  ["ミーゴ", "ミーボ"],
-  ["いい電気", "いい天気"]
-]
-```
-
-### LLM（返答生成）
-
-- **モデル**: Ollama `qwen2.5:14b`（完全ローカル・無料）
-- **返答**: 20 文字以内の日本語 1 文
-- **記憶**: ChromaDB（長期）+ SQLite（短期）を組み合わせて過去の会話を参照
-
-### TTS（音声合成）
-
-- **エンジン**: VOICEVOX ずんだもんノーマル（speaker=3）
-- **`outputSamplingRate: 16000`** — WAV サイズを 24kHz 比 2/3 に削減し、ESP32 の 144KB バッファに収める
-- **再生方式**: Download-then-play（TCP 完了後に I2S 開始、Wi-Fi/DMA 干渉ゼロ）
-
----
-
-## ファームウェアの詳細
-
-### メモリレイアウト（ESP32-S3 内部 SRAM 約 280KB）
-
-```
-[WiFi+System 84KB][record_buf 144KB][I2S DMA 17KB][Stack 12KB][空き ~23KB]
-```
-
-`record_buf` は録音バッファと WAV ダウンロードバッファを兼用します（録音後に再利用）。
-
-### 状態機械
-
-```
-IDLE → RECORDING → THINKING_GEMINI → THINKING_VOICEVOX → SPEAKING → IDLE
-                                              ↓
-                                           ERROR
-```
-
-### 機能一覧
-
-| 機能 | 詳細 |
-|---|---|
-| タッチ録音 | タッチで開始/停止、1.5秒無音で自動停止 |
-| 環境ノイズ適応 | EMA で環境ノイズを計測、動的に無音閾値を調整 |
-| 顔アニメーション | 傾き (sin波)・まばたき・口パク |
-| テキストスクロール | 応答テキストを 150px/s でスクロール表示 |
-| 2 SSID フォールバック | 自宅 / テザリングを自動切り替え |
+詳細な変更履歴およびロールバック手順は [CHANGELOG.md](CHANGELOG.md) を参照してください。
 
 ---
 
 ## ライセンス
 
 MIT License
-
----
-
-## 関連リンク
-
-- [M5Stack CoreS3](https://docs.m5stack.com/en/core/CoreS3)
-- [VOICEVOX](https://voicevox.hiroshiba.jp/)
-- [Ollama](https://ollama.com/)
-- [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
-- [ESP-IDF](https://docs.espressif.com/projects/esp-idf/)

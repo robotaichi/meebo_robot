@@ -27,11 +27,11 @@
 // 1: 話しかけるだけで自動会話（設定パネルで切替可）, 0: タップのみ
 #define DEFAULT_HANDSFREE_ENABLED 1
 // 環境ノイズ平均(ambient_avg)に対する発話開始マージン (dB相当)
-#define VAD_START_MARGIN          10
+#define VAD_START_MARGIN          18
 // 発話継続/無音判定マージン
-#define VAD_SILENCE_MARGIN        4
+#define VAD_SILENCE_MARGIN        8
 // 発話開始確定フレーム数 (1フレーム=16ms)
-#define VAD_ONSET_FRAMES          3
+#define VAD_ONSET_FRAMES          4
 // 発話終了とみなす無音継続時間 (ms) — 短いほど応答が速い
 #define VAD_END_SILENCE_MS        650
 // 最長発話送信時間 (ms)

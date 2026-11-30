@@ -56,6 +56,9 @@ esp_err_t camera_module_init(void)
 {
     if (s_cam_ready) return ESP_OK;
 
+    // 定期キャプチャ間の無害なフレーム破棄ログを抑制
+    esp_log_level_set("cam_hal", ESP_LOG_ERROR);
+
     size_t psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     bool has_psram = (psram_free > 256 * 1024);
     ESP_LOGI(TAG, "Camera init: PSRAM=%s (free_psram=%u, free_dram=%u)",
@@ -109,9 +112,14 @@ esp_err_t camera_module_init(void)
     sensor_t *s = esp_camera_sensor_get();
     if (s) {
         ESP_LOGI(TAG, "Camera sensor detected: PID=0x%04x", s->id.PID);
-        // CoreS3 GC0308 の向き調整 (上下反転が必要な場合はここで設定)
+        // CoreS3 GC0308 画質・自動露出最適化 (室内でも顔が見えやすいように)
         s->set_vflip(s, 0);
         s->set_hmirror(s, 0);
+        s->set_exposure_ctrl(s, 1);
+        s->set_gain_ctrl(s, 1);
+        s->set_whitebal(s, 1);
+        s->set_brightness(s, 1);
+        s->set_contrast(s, 1);
     }
 
     // 露出安定用に最初の 2 フレームを捨てる

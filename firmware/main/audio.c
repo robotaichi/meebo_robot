@@ -21,12 +21,43 @@ static const char *TAG = "audio";
 static i2s_chan_handle_t rx_handle = NULL; // マイク (I2S1)
 static i2s_chan_handle_t tx_handle = NULL; // スピーカー (I2S0)
 
-// ── 録音バッファ ──
+// ── 録音バッファ & プリロールリングバッファ ──
 static int16_t *record_buf = NULL;
-static void *s_orig_record_buf = NULL; // ヒープダンプ診断用: 初回確保アドレスを保持
+static void *s_orig_record_buf = NULL;
 static size_t record_pos = 0;
 static bool recording = false;
 static int s_downsample_counter = 0; // 48kHz→16kHz 3:1ダウンサンプリング用
+
+static int16_t s_preroll_buf[PREROLL_SAMPLES];
+static size_t  s_preroll_wr = 0;
+static size_t  s_preroll_filled = 0;
+static audio_pcm_cb_t s_pcm_cb = NULL;
+static int16_t s_stream_chunk[512];
+static size_t  s_stream_pos = 0;
+
+void audio_set_pcm_callback(audio_pcm_cb_t cb)
+{
+    s_pcm_cb = cb;
+    s_stream_pos = 0;
+}
+
+void audio_clear_preroll(void)
+{
+    s_preroll_wr = 0;
+    s_preroll_filled = 0;
+}
+
+size_t audio_get_preroll(int16_t *out_buf, size_t max_samples)
+{
+    if (!out_buf || max_samples == 0 || s_preroll_filled == 0) return 0;
+    size_t count = s_preroll_filled;
+    if (count > max_samples) count = max_samples;
+    size_t start = (s_preroll_wr + PREROLL_SAMPLES - count) % PREROLL_SAMPLES;
+    for (size_t i = 0; i < count; i++) {
+        out_buf[i] = s_preroll_buf[(start + i) % PREROLL_SAMPLES];
+    }
+    return count;
+}
 
 // ── AW88298 I2C レジスタ書き込み ──
 static void aw88298_write_reg(uint8_t reg, uint16_t value)
@@ -64,10 +95,11 @@ esp_err_t audio_init(void)
 
     // I2S0 ポートに対して TX と RX チャネルを同時に作成
     // auto_clear=true: DMA underrun 時に最後バッファ繰り返し再生を防ぎ、無音を出力する
-    // dma_desc_num=2, dma_frame_num=1024: TX+RX 計 16KB (変わらず)
-    //   旧: desc=4 × 512 frames × 4B = 8KB/ch → 割り込み 10.7ms ごと
-    //   新: desc=2 × 1024 frames × 4B = 8KB/ch → 割り込み 21.3ms ごと (半減)
-    //   Wi-Fi と I2S 割り込みの干渉が減り、ストリーミング中の TCP 読み込み遅延が低減される
+    // dma_desc_num=2, dma_frame_num=1024: TX+RX 計 16KB
+    //   一時的に desc=4 (32KB) へ倍増して試したが、実測で VOICEVOX cloud の
+    //   応答が1回の読み込みで最大2秒近く止まることがあり、DMA バッファをどれだけ
+    //   増やしても焼け石に水だったため元に戻した (音切れ対策は gemini.c 側で
+    //   応答を事前に全部ダウンロードしてから再生する方式で対応する)
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.dma_desc_num = 2;
     chan_cfg.dma_frame_num = 1024;
@@ -152,18 +184,35 @@ size_t audio_mic_read(uint8_t *buf, size_t len)
         ESP_LOGW(TAG, "i2s_channel_read error: %s", esp_err_to_name(err));
     }
 
-    if (recording && bytes_read > 0) {
+    if (bytes_read > 0) {
         size_t samples = bytes_read / 4; // 1サンプル = L (2byte) + R (2byte) = 4bytes
         size_t max_samples = RECORD_BUF_SIZE / 2;
         const int16_t *src = (const int16_t *)buf;
-        // 48kHz → 16kHz へ 3:1 ダウンサンプリングしながら L チャンネルのみ保存
-        for (size_t i = 0; i < samples && record_pos < max_samples; i++) {
+        // 48kHz → 16kHz へ 3:1 ダウンサンプリングしながら L チャンネルを処理
+        for (size_t i = 0; i < samples; i++) {
             if (s_downsample_counter % 3 == 0) {
-                record_buf[record_pos++] = src[i * 2];
+                int16_t s = src[i * 2];
+                // 常時プリロールリングバッファに保持 (ハンズフリー発話開始時の語頭欠け防止)
+                s_preroll_buf[s_preroll_wr] = s;
+                s_preroll_wr = (s_preroll_wr + 1) % PREROLL_SAMPLES;
+                if (s_preroll_filled < PREROLL_SAMPLES) s_preroll_filled++;
+
+                if (recording) {
+                    if (record_buf && record_pos < max_samples) {
+                        record_buf[record_pos++] = s;
+                    }
+                    if (s_pcm_cb) {
+                        s_stream_chunk[s_stream_pos++] = s;
+                        if (s_stream_pos >= 512) {  // 32ms (1024B) ごとに即時送信
+                            s_pcm_cb(s_stream_chunk, s_stream_pos);
+                            s_stream_pos = 0;
+                        }
+                    }
+                }
             }
             s_downsample_counter++;
         }
-        if (record_pos >= max_samples) {
+        if (recording && record_buf && record_pos >= max_samples && !s_pcm_cb) {
             recording = false;
             ESP_LOGI(TAG, "Recording buffer full");
         }
@@ -301,6 +350,10 @@ void audio_record_start(void)
 void audio_record_stop(void)
 {
     recording = false;
+    if (s_pcm_cb && s_stream_pos > 0) {
+        s_pcm_cb(s_stream_chunk, s_stream_pos);
+        s_stream_pos = 0;
+    }
 }
 bool audio_is_recording(void) { return recording; }
 const int16_t *audio_get_recording(size_t *out_samples) { *out_samples = record_pos; return record_buf; }

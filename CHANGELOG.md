@@ -60,4 +60,26 @@ git checkout <タグ名>
   - YuNet + SFace モデル読み込み・推論スモークテスト OK
   - ストリーミング LLM (`qwen2.5:3b`) & 顔認識挨拶生成 (`おかえり、たいち！`) 動作確認 OK
 
+### [Release v2.0] 2026-11-30 23:16 — リアルタイム高速音声会話 & 顔認識「おかえり」機能 実機検証完了
+- **Git タグ**: `release/v2.0-realtime-face`
+- **変更ファイル**:
+  - `firmware/main/realtime.h`, `firmware/main/realtime.c`: WebSocket 双方向リアルタイム音声送受信（PSRAM 256KB スピーカーリングバッファ + 3×線形補間アップサンプリング + 音声波形連動口パク + 128KB 上りリングバッファ + 低優先度カメラ顔認識送信タスク）を新規実装
+  - `firmware/main/audio.h`, `firmware/main/audio.c`: 320ms プリロールリングバッファと 32ms チャンク即時配信コールバックを追加（語頭・語尾欠けを防止）
+  - `firmware/main/main.c`: 既存の表情アニメーション (`display.c`) を完全維持しつつ、ハンズフリー VAD + タップ併用 + バージイン割り込み + 顔認識プッシュ挨拶（「おかえり」時の笑顔演出付き）を統合
+  - `firmware/main/settings.h`, `firmware/main/settings.c`: 設定パネルに「自動会話 ON/OFF（NVS保存）」と「顔を登録する」ボタンを追加
+  - `firmware/main/camera.c`: GC0308 の自動露出/自動ゲイン/ホワイトバランスを最適化、無害な `cam_hal` 警告を抑制
+  - `firmware/sdkconfig.defaults`: CPU 240MHz 化 + 8MB Quad PSRAM 有効化
+  - `firmware/main/CMakeLists.txt`: `realtime.c`, `camera.c` を組み込み
+  - `server/main.py`, `server/stt.py`: LLM ストリーミングタスクの並列実行修正 (`asyncio.create_task`)、Whisper ハルシネーション抑制強化
+  - `README.md`: v2 構成・セットアップ手順・実測速度を反映
+- **実機検証結果**:
+  - M5Stack CoreS3 実機へビルド・書き込み成功（8MB Quad PSRAM 動作、空き約 7.3MB）
+  - 実機発話 → STT (`259ms`) → LLM (`qwen2.5:3b`) → GPU VOICEVOX (`73ms`) → CoreS3 再生開始まで **`544ms`** を実測
+  - CoreS3 内蔵カメラ (GC0308) からの JPEG 映像配信 (`HTTP 200`) と Web 管理画面 (`http://192.168.8.189:8000/`) 動作確認 OK
+  - `POST /api/speak` による「おかえり、たいち！ミーボだよ！」の笑顔＋口パク再生 OK
+- **ロールバック方法**:
+  - 本リリースへ戻す: `git checkout release/v2.0-realtime-face`
+  - 実装前の安定版へ戻す: `git reset --hard backup/pre-realtime-v2`
+
+
 

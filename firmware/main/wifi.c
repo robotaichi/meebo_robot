@@ -234,11 +234,28 @@ void wifi_reconnect_force(int ssid_num)
 static void wifi_reconnect_task(void *pvParams)
 {
     bool was_connected = s_wifi_connected;
+    int offline_ticks = 0;      // 未接続が続いている時間の計測 (2秒単位)
+    int next_retry_ssid = 1;    // 次に試す SSID 番号 (1と2を交互に)
 
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(2000));  // 2秒ごとにチェック
 
         bool now_connected = s_wifi_connected;
+
+        if (!now_connected && !was_connected) {
+            // ── 一度も繋がっていない、または両SSIDとも失敗して未接続が続いている ──
+            // 15秒ごとに SSID 1→2→1... と交互に自動再試行する
+            offline_ticks++;
+            if (offline_ticks >= 8) { // 2s × 8 = 16秒ごと
+                offline_ticks = 0;
+                ESP_LOGI(TAG, "オフライン継続中: SSID%d へ定期再接続を試みます...", next_retry_ssid);
+                wifi_reconnect_force(next_retry_ssid);
+                next_retry_ssid = (next_retry_ssid == 1) ? 2 : 1;
+            }
+            was_connected = now_connected;
+            continue;
+        }
+        offline_ticks = 0;
 
         if (was_connected && !now_connected) {
             // 切断を検知！ → 吹き出しで通知＆再接続

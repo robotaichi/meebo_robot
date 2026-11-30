@@ -1,8 +1,10 @@
-// settings.c — スワイプダウン設定パネル (音量のみ)
+// settings.c — スワイプダウン設定パネル (音量 / 自動会話 / 顔登録)
 #include "settings.h"
+#include "meebo_config.h"
 #include "display.h"
 #include "audio.h"
 #include "wifi.h"
+#include "realtime.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "esp_log.h"
@@ -14,6 +16,7 @@ static const char *TAG = "settings";
 
 static bool s_open          = false;
 static int  s_volume        = 70;
+static bool s_handsfree     = (DEFAULT_HANDSFREE_ENABLED != 0);
 static int  s_active_slider = -1;
 
 #define VOLUME_MIN 10   // 0%事故防止の下限
@@ -24,6 +27,8 @@ static int  s_active_slider = -1;
 #define COL_WHITE     0xFFFFu
 #define COL_DIM       0x39E7u
 #define COL_CYAN      0x07FFu
+#define COL_GREEN     0x05E0u
+#define COL_BLUE      0x1B9Fu
 #define COL_RED       0xF800u
 #define COL_DIVIDER   0x2104u
 
@@ -38,12 +43,25 @@ static int  s_active_slider = -1;
 #define SLIDER_W       276
 #define SLIDER_TRACK_H 6
 #define SLIDER_THUMB_R 9
-#define VOL_LABEL_Y    (TITLE_H + 4)       // 38
-#define VOL_SLIDER_CY  (VOL_LABEL_Y + 38)  // 76
+#define VOL_LABEL_Y    (TITLE_H + 6)       // 40
+#define VOL_SLIDER_CY  (VOL_LABEL_Y + 34)  // 74
+
+// ボタン行1: 自動会話 (ハンズフリー VAD) ON/OFF
+#define HF_BTN_X       20
+#define HF_BTN_Y       108
+#define HF_BTN_W       280
+#define HF_BTN_H       44
+
+// ボタン行2: 顔登録
+#define FACE_BTN_X     20
+#define FACE_BTN_Y     166
+#define FACE_BTN_W     280
+#define FACE_BTN_H     44
 
 // ── NVS ──
-#define NVS_NS  "meebo_cfg"
-#define NVS_KEY "volume"
+#define NVS_NS     "meebo_cfg"
+#define NVS_KEY    "volume"
+#define NVS_KEY_HF "handsfree"
 
 static void nvs_load(void)
 {
@@ -51,6 +69,7 @@ static void nvs_load(void)
     if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
     uint8_t val;
     if (nvs_get_u8(h, NVS_KEY, &val) == ESP_OK) s_volume = val;
+    if (nvs_get_u8(h, NVS_KEY_HF, &val) == ESP_OK) s_handsfree = (val != 0);
     nvs_close(h);
     if (s_volume < VOLUME_MIN) s_volume = VOLUME_MIN;
     if (s_volume > 100)        s_volume = 100;
@@ -61,6 +80,7 @@ static void nvs_save(void)
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_u8(h, NVS_KEY, (uint8_t)s_volume);
+    nvs_set_u8(h, NVS_KEY_HF, s_handsfree ? 1 : 0);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -75,18 +95,13 @@ static void draw_label(spi_device_handle_t spi, int x, int y,
 
 static void draw_volume_slider(spi_device_handle_t spi, int pct)
 {
-    // ラベル行
     display_fill_rect(spi, 0, VOL_LABEL_Y, 320, 16, COL_PANEL_BG);
-    draw_label(spi, 10, VOL_LABEL_Y,
-               "\xe9\x9f\xb3\xe9\x87\x8f",  // "音量"
-               COL_WHITE, COL_PANEL_BG);
+    draw_label(spi, 10, VOL_LABEL_Y, "音量", COL_WHITE, COL_PANEL_BG);
     char buf[8];
     snprintf(buf, sizeof(buf), "%d%%", pct);
     display_fill_rect(spi, 256, VOL_LABEL_Y, 64, 16, COL_PANEL_BG);
     draw_label(spi, 256, VOL_LABEL_Y, buf, COL_CYAN, COL_PANEL_BG);
 
-    // スライダー帯 + サムの上下を含む全範囲を一度消去
-    // サムの底辺は VOL_SLIDER_CY + SLIDER_THUMB_R = 85 なので余裕を持って +4
     int clear_y = VOL_LABEL_Y + 16;
     int clear_h = (VOL_SLIDER_CY + SLIDER_THUMB_R + 4) - clear_y;
     display_fill_rect(spi, 0, clear_y, 320, clear_h, COL_PANEL_BG);
@@ -102,15 +117,31 @@ static void draw_volume_slider(spi_device_handle_t spi, int pct)
     display_fill_circle(spi, thumb_x, VOL_SLIDER_CY, SLIDER_THUMB_R, COL_WHITE);
 }
 
+static void draw_handsfree_btn(spi_device_handle_t spi)
+{
+    uint16_t bg = s_handsfree ? COL_GREEN : COL_DIM;
+    display_fill_rect(spi, HF_BTN_X, HF_BTN_Y, HF_BTN_W, HF_BTN_H, bg);
+    const char *label = s_handsfree ? "自動会話: ON" : "自動会話: OFF";
+    draw_label(spi, HF_BTN_X + 36, HF_BTN_Y + 14, label, COL_WHITE, bg);
+}
+
+static void draw_face_reg_btn(spi_device_handle_t spi)
+{
+    display_fill_rect(spi, FACE_BTN_X, FACE_BTN_Y, FACE_BTN_W, FACE_BTN_H, COL_BLUE);
+    draw_label(spi, FACE_BTN_X + 68, FACE_BTN_Y + 14, "顔を登録する", COL_WHITE, COL_BLUE);
+}
+
 static void draw_panel(spi_device_handle_t spi)
 {
     display_fill_rect(spi, 0, 0, 320, TITLE_H, COL_TITLE_BG);
     display_fill_rect(spi, CLOSE_X, CLOSE_Y, CLOSE_W, CLOSE_H, COL_RED);
     draw_label(spi, CLOSE_X + 8, 9, "X", COL_WHITE, COL_RED);
-    draw_label(spi, 144, 9, "\xe8\xa8\xad\xe5\xae\x9a", COL_WHITE, COL_TITLE_BG);
+    draw_label(spi, 128, 9, "設定", COL_WHITE, COL_TITLE_BG);
     display_fill_rect(spi, 0, TITLE_H, 320, 2, COL_DIVIDER);
     display_fill_rect(spi, 0, TITLE_H + 2, 320, 240 - (TITLE_H + 2), COL_PANEL_BG);
     draw_volume_slider(spi, s_volume);
+    draw_handsfree_btn(spi);
+    draw_face_reg_btn(spi);
 }
 
 // ── 公開 API ──
@@ -119,10 +150,11 @@ void settings_init(void)
 {
     nvs_load();
     audio_set_volume(s_volume);
-    ESP_LOGI(TAG, "init: volume=%d", s_volume);
+    ESP_LOGI(TAG, "init: volume=%d handsfree=%d", s_volume, s_handsfree);
 }
 
 bool settings_is_open(void) { return s_open; }
+bool settings_get_handsfree(void) { return s_handsfree; }
 
 void settings_open(spi_device_handle_t spi)
 {
@@ -139,7 +171,7 @@ void settings_close(spi_device_handle_t spi)
     display_draw_face_full(spi, 100);
     display_draw_db_gauge(spi, 0);
     display_draw_wifi_icon(spi, wifi_is_connected() ? 2 : 0, 0);
-    ESP_LOGI(TAG, "closed: volume=%d saved", s_volume);
+    ESP_LOGI(TAG, "closed: volume=%d handsfree=%d saved", s_volume, s_handsfree);
 }
 
 static int touch_to_pct(int tx)
@@ -156,12 +188,31 @@ void settings_handle_touch(spi_device_handle_t spi, int tx, int ty,
     if (!s_open) return;
 
     if (touched && !was_touched) {
+        // 閉じるボタン
         if (tx >= CLOSE_X && tx <= CLOSE_X + CLOSE_W && ty >= CLOSE_Y && ty <= TITLE_H) {
             settings_close(spi);
             return;
         }
+        // 音量スライダー
         if (ty >= VOL_SLIDER_CY - 18 && ty <= VOL_SLIDER_CY + 18) {
             s_active_slider = 0;
+        }
+        // 自動会話 ON/OFF トグル
+        else if (tx >= HF_BTN_X && tx <= HF_BTN_X + HF_BTN_W &&
+                 ty >= HF_BTN_Y && ty <= HF_BTN_Y + HF_BTN_H) {
+            s_handsfree = !s_handsfree;
+            draw_handsfree_btn(spi);
+            nvs_save();
+            ESP_LOGI(TAG, "Handsfree toggled -> %d", s_handsfree);
+        }
+        // 顔登録ボタン
+        else if (tx >= FACE_BTN_X && tx <= FACE_BTN_X + FACE_BTN_W &&
+                 ty >= FACE_BTN_Y && ty <= FACE_BTN_Y + FACE_BTN_H) {
+            ESP_LOGI(TAG, "Face registration button pressed!");
+            settings_close(spi);
+            display_draw_balloon(spi, "かおをおぼえるよ!");
+            realtime_request_face_register();
+            return;
         }
     }
 

@@ -2,9 +2,10 @@
 #include "driver/spi_master.h"
 #include <stdbool.h>
 
-void settings_init(void);   // NVS から音量を復元して audio_set_volume を適用
+void settings_init(void);   // NVS から音量・ハンズフリー設定を復元
 void settings_open(spi_device_handle_t spi);
 void settings_close(spi_device_handle_t spi);
 bool settings_is_open(void);
+bool settings_get_handsfree(void);
 void settings_handle_touch(spi_device_handle_t spi, int tx, int ty,
                            bool touched, bool was_touched);
