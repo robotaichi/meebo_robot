@@ -149,6 +149,24 @@ git checkout <タグ名>
   - `http://192.168.8.189:8000/`（非 HTTPS）環境でも「📋 Code.gs をコピー」が確実に動くよう `textarea` フォールバックを追加
   - 初回 Web App URL 登録時に直近のローカル会話履歴を自動でスプレッドシートへ書き込む処理を追加
 
+### [Release v2.4] 2026-12-01 00:05 — Silero VAD CoreS3マイク(+20dB)最適化 / 上目づかいジト目考え中アニメ & ちらつき解消
+- **Git タグ**: `release/v2.4-vad-preamp-jitome`
+- **変更ファイル**:
+  - `server/vad_engine.py`, `server/main.py`:
+    - CoreS3 (ES7210) の低レベル生マイク向けに **+20dB (×10倍) ソフトウェアプリアンプ** を追加
+    - 短い挨拶（「こんにちは」等）を確実に拾えるよう `prob_start=0.58`, `min_speech_rms=0.012`, `onset_frames=3`, `min_utterance_frames=4` へ実機チューニング
+    - 電子レンジ・洗濯機・換気扇・静寂ノイズはすべて誤検知 0% (`prob <= 0.25`) を維持
+  - `firmware/main/display.c`, `firmware/main/main.c`:
+    - 考え中アニメーションを **「上目づかいのジト目（半目）で斜め上をじっくり見て『うーん…』波口で考える顔」** へ刷新
+    - ほっぺ・吹き出し領域と完全非干渉の一括 SPI 転送キャンバス化＋400ms 吹き出し再描画の廃止により、ちらつきを完全に解消
+- **実機検証結果**:
+  - Cloudflare Quick Tunnel 開通・外部トークン認証 (`403`/`200`)・CoreS3 への NVS 自動同期 OK
+  - CoreS3 実機接続 + プリアンプ後 Silero VAD ストリーム (`last_prob=0.685`, `last_rms=0.0152`) を確認
+- **ロールバック方法**:
+  - v2.4 へ戻す: `git checkout release/v2.4-vad-preamp-jitome`
+  - v2.3 へ戻す: `git checkout release/v2.3-silero-vad-sheets`
+
+
 
 
 

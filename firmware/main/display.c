@@ -996,19 +996,26 @@ void display_draw_scroll_text(spi_device_handle_t spi, const char *text, int scr
 }
 
 // ══════════════════════════════════════════════════════════════
-//  考え中アニメーション: 元の可愛い顔パーツを保ったまま
-//  「コテンと首かしげ + 視線きょろきょろ + ときどきまばたき + 引き締め口」
+//  考え中アニメーション:
+//  上目づかいのジト目(半目)で斜め上を見て「うーん…」と考え込む顔
+//  ・目・口ともに黒背景一括SPI転送 + ほっぺ/吹き出し領域と完全非干渉 → ちらつき0%
 // ══════════════════════════════════════════════════════════════
 
-#define THINK_EYE_W 68
-#define THINK_EYE_H 76
+// 目のキャンバス: y = EYE_Y(85) - 25 = 60 .. 109 (ほっぺ上端 y=110 に一切触れない!)
+#define THINK_EYE_W 72
+#define THINK_EYE_H 50
 static uint16_t s_think_eye_canvas[THINK_EYE_W * THINK_EYE_H];
+
+// 口のキャンバス: y = MOUTH_Y(155) - 11 = 144 .. 165 (ほっぺ下端140 / しっぽ168 に一切触れない!)
+#define THINK_MOUTH_W 72
+#define THINK_MOUTH_H 22
+static uint16_t s_think_mouth_canvas[THINK_MOUTH_W * THINK_MOUTH_H];
 
 static bool    s_thinking_active = false;
 static int64_t s_thinking_last_ms = 0;
 
-static void draw_think_eye_box(spi_device_handle_t spi, int box_cx, int box_cy,
-                               int gx, int gy, int rx, int ry)
+static void draw_think_jitome_box(spi_device_handle_t spi, int box_cx, int box_cy,
+                                  int gx, int gy, int rx, int ry, int lid_cut)
 {
     int x0 = box_cx - THINK_EYE_W / 2;
     int y0 = box_cy - THINK_EYE_H / 2;
@@ -1018,10 +1025,17 @@ static void draw_think_eye_box(spi_device_handle_t spi, int box_cx, int box_cy,
     uint16_t fg_be = (uint16_t)((COLOR_WHITE >> 8) | (COLOR_WHITE << 8));
     uint16_t bg_be = 0x0000;
 
+    // 上まぶたライン: cy - lid_cut より上を水平に黒く隠すことで可愛いジト目(半目)になる
+    int lid_y = cy - lid_cut;
+
     for (int row = 0; row < THINK_EYE_H; row++) {
         int dy = row - cy;
-        float t = 1.0f - (float)(dy * dy) / (float)(ry * ry);
-        int half_w = (t > 0.0f) ? (int)(rx * sqrtf(t)) : -1;
+        bool below_lid = (row >= lid_y);
+        int half_w = -1;
+        if (below_lid && ry > 0) {
+            float t = 1.0f - (float)(dy * dy) / (float)(ry * ry);
+            if (t > 0.0f) half_w = (int)(rx * sqrtf(t));
+        }
         int xl = cx - half_w;
         int xr = cx + half_w;
         for (int col = 0; col < THINK_EYE_W; col++) {
@@ -1039,6 +1053,39 @@ static void draw_think_eye_box(spi_device_handle_t spi, int box_cx, int box_cy,
     spi_device_polling_transmit(spi, &t);
 }
 
+static void draw_think_mouth_box(spi_device_handle_t spi, int gx)
+{
+    int x0 = MOUTH_CX - THINK_MOUTH_W / 2;
+    int y0 = MOUTH_Y - THINK_MOUTH_H / 2;
+    int cx = THINK_MOUTH_W / 2 + (gx / 2);
+    int cy = THINK_MOUTH_H / 2;
+
+    uint16_t fg_be = (uint16_t)((COLOR_WHITE >> 8) | (COLOR_WHITE << 8));
+    memset(s_think_mouth_canvas, 0, sizeof(s_think_mouth_canvas));
+
+    // 「うーん…」と考え込む小さなゆるやか波口 (幅 28px, 太さ 4px)
+    const int half_len = 14;
+    for (int dx = -half_len; dx <= half_len; dx++) {
+        float u = (float)dx / (float)half_len; // -1.0 .. +1.0
+        int dy = (int)roundf(sinf(u * (float)M_PI) * 2.2f);
+        int px = cx + dx;
+        for (int th = -2; th <= 1; th++) {
+            int py = cy + dy + th;
+            if (px >= 0 && px < THINK_MOUTH_W && py >= 0 && py < THINK_MOUTH_H) {
+                s_think_mouth_canvas[py * THINK_MOUTH_W + px] = fg_be;
+            }
+        }
+    }
+
+    lcd_set_window(spi, x0, y0, x0 + THINK_MOUTH_W - 1, y0 + THINK_MOUTH_H - 1);
+    gpio_set_level(LCD_DC_PIN, 1);
+    spi_transaction_t t = {
+        .length = (size_t)(THINK_MOUTH_W * THINK_MOUTH_H) * 2 * 8,
+        .tx_buffer = s_think_mouth_canvas
+    };
+    spi_device_polling_transmit(spi, &t);
+}
+
 void display_draw_thinking(spi_device_handle_t spi, int64_t now_ms)
 {
     if (s_thinking_active && (now_ms - s_thinking_last_ms) < 33) {
@@ -1050,60 +1097,28 @@ void display_draw_thinking(spi_device_handle_t spi, int64_t now_ms)
 
     if (!s_thinking_active) {
         s_thinking_active = true;
-        display_fill_rect_internal(spi, 40, 40, 240, 126, COLOR_BLACK);
+        // 目と口のみ綺麗にクリア (ほっぺと吹き出しはそのまま維持してちらつきゼロ)
+        display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+        display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
         g_tilt_f = 0.0f;
         g_prev_tilt_f = 0.0f;
+        draw_cheeks(spi);
     }
 
-    // 1. 穏やかな「コテン」首かしげ (左にコテン → 少し考えて → 右にコテン)
-    float phase = (float)(now_ms % 3400) / 3400.0f * 2.0f * (float)M_PI;
-    float eased = tanhf(sinf(phase) * 1.9f); // 端で少し止まる自然なイージング
-    float tilt  = eased * 0.65f;             // -0.65 .. +0.65
-    int tilt_dy = (int)(tilt * 10.0f);
+    // 1. 視線: 右上をじっくり見つめて考える → 左上へスーッと移してじっくり考える
+    float phase = (float)(now_ms % 3200) / 3200.0f * 2.0f * (float)M_PI;
+    float eased = tanhf(sinf(phase) * 2.2f);  // 端でじっくり止まるイージング
+    int gx = (int)(eased * 10.0f);            // 左右 -10..+10px
+    int gy = -4;                              // 少し上目づかい
 
-    // 2. ときどき可愛くまばたき (2.4秒周期のうち 180ms だけぱちっ)
-    int blink_t = (int)(now_ms % 2400);
-    int eye_open = 100;
-    if (blink_t < 90) {
-        eye_open = 100 - (blink_t * 90 / 90);
-    } else if (blink_t < 180) {
-        eye_open = 10 + ((blink_t - 90) * 90 / 90);
-    }
+    // 2. まぶた: 普段は可愛い半目(ジト目: 上40%カット)、たまにさらに少し細めて「うーん…」
+    float lid_breath = sinf((float)(now_ms % 1800) / 1800.0f * 2.0f * (float)M_PI);
+    int lid_cut = 3 + (int)(lid_breath * 1.5f); // cy-3付近で上まぶた水平カット → 半目ジト目
 
-    // 3. 元の可愛い大きな白楕円目 (42x50) のまま、少し上向き＋視線移動
-    int gx = (int)(eased * 7.0f);
-    int gy = -5;
-    int rx = EYE_W / 2;
-    int ry = (EYE_H * eye_open / 100) / 2;
-    if (ry < 2) ry = 2;
-
-    // ほっぺた (傾き連動、旧位置の残像を消すため display_ellipse_on_bg を使用)
-    int prev_dy = (int)(g_prev_tilt_f * 10.0f);
-    int cl_y = CHEEK_Y - tilt_dy, cr_y = CHEEK_Y + tilt_dy;
-    int prev_cl_y = CHEEK_Y - prev_dy, prev_cr_y = CHEEK_Y + prev_dy;
-    display_ellipse_on_bg(spi, CHEEK_L_X, cl_y, CHEEK_R, CHEEK_R,
-                          DISP_IMIN(cl_y, prev_cl_y) - CHEEK_R - 2,
-                          DISP_IMAX(cl_y, prev_cl_y) + CHEEK_R + 2,
-                          COLOR_HOTPINK, COLOR_BLACK);
-    display_ellipse_on_bg(spi, CHEEK_R_X, cr_y, CHEEK_R, CHEEK_R,
-                          DISP_IMIN(cr_y, prev_cr_y) - CHEEK_R - 2,
-                          DISP_IMAX(cr_y, prev_cr_y) + CHEEK_R + 2,
-                          COLOR_HOTPINK, COLOR_BLACK);
-
-    // 左右の目を描画
-    draw_think_eye_box(spi, EYE_L_X, EYE_Y, gx, gy - tilt_dy, rx, ry);
-    draw_think_eye_box(spi, EYE_R_X, EYE_Y, gx, gy + tilt_dy, rx, ry);
-
-    // ほっぺた上端を保護するため軽く上書き
-    g_tilt_f = tilt;
-    g_prev_tilt_f = tilt;
-    draw_cheeks(spi);
-
-    // 4. 口元: 元のシンプルな白い一文字をちょっと短くキュッと引き締めた可愛い口
-    int mcx = MOUTH_CX + (int)(tilt * 4.0f);
-    int mcy = MOUTH_Y + (int)(fabsf(tilt) * 2.0f);
-    display_fill_rect_internal(spi, MOUTH_CX - 34, MOUTH_Y - 12, 68, 24, COLOR_BLACK);
-    display_fill_rect_internal(spi, mcx - 15, mcy - 2, 30, 5, COLOR_WHITE);
+    // 3. 左右のジト目と「うーん…」波口をちらつきゼロの一括SPI転送で描画
+    draw_think_jitome_box(spi, EYE_L_X, EYE_Y, gx, gy, 21, 21, lid_cut);
+    draw_think_jitome_box(spi, EYE_R_X, EYE_Y, gx, gy, 21, 21, lid_cut);
+    draw_think_mouth_box(spi, gx);
 
     lcd_unlock();
 }
@@ -1113,7 +1128,8 @@ void display_clear_thinking(spi_device_handle_t spi)
     if (!s_thinking_active) return;
     s_thinking_active = false;
     lcd_lock();
-    display_fill_rect_internal(spi, 40, 40, 240, 126, COLOR_BLACK);
+    display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+    display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
     g_tilt_f = 0.0f;
     g_prev_tilt_f = 0.0f;
     g_prev_tilt_f_mouth = 0.0f;

@@ -350,22 +350,13 @@ static void robot_main_task(void *pvParameters)
 
             // ── 状態別アニメーション ──
             if (g_state == ROBOT_STATE_THINKING_GEMINI) {
-                // 吹き出しの「考え中.」「考え中..」「考え中...」ドットアニメーション
-                static int s_last_dot = -1;
-                int dot = (int)((now_ms / 400) % 3) + 1;
-                char dot_msg[48];
-                if (strstr(g_status_msg, "ききとり")) {
-                    snprintf(dot_msg, sizeof(dot_msg), "ききとり中%.*s", dot, "...");
-                } else {
-                    snprintf(dot_msg, sizeof(dot_msg), "考え中%.*s", dot, "...");
-                }
-                if (dot != s_last_dot || strcmp(last_status_shown, dot_msg) != 0) {
-                    s_last_dot = dot;
-                    strncpy(last_status_shown, dot_msg, sizeof(last_status_shown) - 1);
+                // 吹き出しはテキスト変化時のみ 1 回描画 (400ms再描画によるちらつきを完全解消)
+                if (strcmp(last_status_shown, g_status_msg) != 0) {
+                    strncpy(last_status_shown, g_status_msg, sizeof(last_status_shown) - 1);
                     last_status_shown[sizeof(last_status_shown) - 1] = '\0';
-                    display_draw_balloon(lcd_spi, dot_msg);
+                    display_draw_balloon(lcd_spi, g_status_msg);
                 }
-                // 元の可愛い顔パーツを維持した「コテン首かしげ + 視線きょろきょろ + まばたき」
+                // 上目づかいのジト目(半目) + 「うーん…」波口 (ちらつきゼロ一括転送)
                 display_draw_thinking(lcd_spi, now_ms);
 
                 // サーバー応答タイムアウト保護 (15秒)

@@ -730,8 +730,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <h2>🎙 自動聞き取り (Silero VAD 騒音除外)</h2>
     <div id="vadstat" class="stat">待機中...</div>
     <div style="margin-top:8px;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-      人声確率閾値: <input id="vadProb" type="number" step="0.05" value="0.68" style="width:65px;">
-      最小音量: <input id="vadRms" type="number" step="0.002" value="0.008" style="width:70px;">
+      人声確率閾値: <input id="vadProb" type="number" step="0.05" value="0.58" style="width:65px;">
+      最小音量: <input id="vadRms" type="number" step="0.002" value="0.012" style="width:70px;">
       <button class="sec" onclick="saveVad()">反映</button>
     </div>
   </div>
