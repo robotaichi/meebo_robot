@@ -23,6 +23,7 @@ const SHEET_REMOTE  = 'リモコン';
 const SHEET_CHAT    = '会話履歴';
 const SHEET_MEMO    = '記憶メモ';
 const SHEET_DICT    = '言い間違い辞書';
+const SHEET_SONGS   = '曲リスト';
 
 const DEFAULT_SETTINGS = [
   ['デフォルト呼び名',         'たいち',  '声紋未登録のときにミーボが呼ぶ名前'],
@@ -135,7 +136,25 @@ function getOrCreateSheets_() {
     dictSheet.setColumnWidth(3, 280);
   }
 
-  return { ss, statusSheet, configSheet, remoteSheet, chatSheet, memoSheet, dictSheet };
+  // 7. 曲リスト (好きなアーティストやカスタム曲を楽譜登録可能)
+  let songsSheet = ss.getSheetByName(SHEET_SONGS);
+  if (!songsSheet) {
+    songsSheet = ss.insertSheet(SHEET_SONGS);
+    songsSheet.appendRow(['曲名', 'アーティスト', 'BPM', 'スコア (モーラ:音名:拍数)']);
+    styleHeader_(songsSheet, 4, '#be185d');
+    songsSheet.appendRow([
+      'サンプル曲',
+      'ミーボ',
+      116,
+      'ど:C4:0.5 れ:D4:0.5 み:E4:0.5 ふぁ:F4:0.5 そ:G4:0.5 ら:A4:0.5 し:B4:0.5 ど:C5:1.0'
+    ]);
+    songsSheet.setColumnWidth(1, 160);
+    songsSheet.setColumnWidth(2, 140);
+    songsSheet.setColumnWidth(3, 70);
+    songsSheet.setColumnWidth(4, 520);
+  }
+
+  return { ss, statusSheet, configSheet, remoteSheet, chatSheet, memoSheet, dictSheet, songsSheet };
 }
 
 // ── スプレッドシート上部カスタムメニュー (🤖 ミーボ操作) ──
@@ -261,7 +280,7 @@ function doGet(e) {
   try {
     const params = (e && e.parameter) ? e.parameter : {};
     const action = params.action || 'context';
-    const { ss, configSheet, remoteSheet, chatSheet, memoSheet, dictSheet } = getOrCreateSheets_();
+    const { ss, configSheet, remoteSheet, chatSheet, memoSheet, dictSheet, songsSheet } = getOrCreateSheets_();
 
     if (action === 'ping') {
       return jsonOut_({
@@ -340,6 +359,25 @@ function doGet(e) {
       }
     }
 
+    // 6. 曲リスト
+    const songs = [];
+    const songLast = songsSheet.getLastRow();
+    if (songLast > 1) {
+      const vals = songsSheet.getRange(2, 1, songLast - 1, 4).getValues();
+      for (const r of vals) {
+        const title = String(r[0] || '').trim();
+        const score = String(r[3] || '').trim();
+        if (title && score && title !== 'サンプル曲') {
+          songs.push({
+            title: title,
+            artist: String(r[1] || '').trim(),
+            bpm: parseFloat(r[2]) || 116,
+            score: score,
+          });
+        }
+      }
+    }
+
     return jsonOut_({
       ok: true,
       version: 2,
@@ -349,6 +387,7 @@ function doGet(e) {
       settings: settings,
       corrections: corrections,
       commands: commands,
+      songs: songs,
     });
   } catch (err) {
     return jsonOut_({ ok: false, error: String(err) });

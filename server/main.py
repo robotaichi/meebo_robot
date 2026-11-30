@@ -339,11 +339,11 @@ class MeeboHub:
                     self.add_log("assistant", "♪ふぃーふぃー♪", {"stt_ms": stt_ms, "mood": "whistle"})
                     return
 
-                # 「歌って！」無茶ぶり → VOICEVOX log-F0 制御の本物メロディ歌唱モード！
+                # 「歌って！」無茶ぶり → VOICEVOX 厳密ビート＆音階歌唱モード（本家童謡 + SixTONES等全アーティスト対応）
                 if singer.is_sing_request(transcript):
                     await self.send_json({"type": "status", "state": "thinking", "text": "うたうよ!"})
                     song_text, song_pcm = await asyncio.to_thread(
-                        singer.sing, transcript, llm.generate_improv_lyric, active_user
+                        singer.sing, transcript, llm.compose_song_score, active_user
                     )
                     if song_pcm:
                         await self.send_json({
@@ -668,6 +668,7 @@ async def lifespan(app):
         if res.get("ok"):
             _apply_sheets_settings(sheets_memory.get_settings())
             stt.set_dynamic_corrections(sheets_memory.get_corrections())
+            singer.set_custom_songs(sheets_memory.get_songs())
             await asyncio.to_thread(sheets_memory.push_status, _build_sheets_status_rows(), True)
 
     async def _periodic_sheets_sync():
@@ -678,6 +679,7 @@ async def lifespan(app):
                 if res.get("ok"):
                     _apply_sheets_settings(sheets_memory.get_settings())
                     stt.set_dynamic_corrections(sheets_memory.get_corrections())
+                    singer.set_custom_songs(sheets_memory.get_songs())
                     cmds = sheets_memory.pop_pending_commands()
                     if cmds:
                         await _execute_sheets_commands(cmds)

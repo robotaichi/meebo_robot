@@ -47,6 +47,7 @@ class SheetsMemory:
         self._settings: dict[str, Any] = {}
         self._corrections: list[tuple[str, str]] = []
         self._pending_commands: list[dict] = []
+        self._songs: list[dict] = []
 
         self._load_config()
 
@@ -106,6 +107,10 @@ class SheetsMemory:
         with self._lock:
             return list(self._corrections)
 
+    def get_songs(self) -> list[dict]:
+        with self._lock:
+            return list(self._songs)
+
     def pop_pending_commands(self) -> list[dict]:
         with self._lock:
             cmds = list(self._pending_commands)
@@ -137,6 +142,7 @@ class SheetsMemory:
                 self._settings = data.get("settings") or {}
                 self._corrections = corr_pairs
                 self._pending_commands = data.get("commands") or []
+                self._songs = data.get("songs") or []
                 self.gas_version = int(data.get("version", 1) or 1)
                 self.spreadsheet_name = data.get("spreadsheet_name", "")
                 self.connected = True

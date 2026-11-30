@@ -173,6 +173,66 @@ def generate_improv_lyric(theme: str) -> str:
     return f"{theme}だいすき たのしいな"
 
 
+def compose_song_score(topic: str, artist: str = "", track: str = "", genre: str = "") -> dict:
+    """
+    SixTONES ほか任意アーティスト・J-POP・アニメ曲・オリジナルテーマに合わせて、
+    BPM と 1モーラ1音符の音楽スコア ("も:E4:0.5 ら:G4:0.5 ...") を生成する。
+    """
+    import json as _json
+    import singer as _singer
+
+    song_desc = f"アーティスト「{artist}」の曲「{track}」（ジャンル: {genre or 'J-Pop'}）" if artist else f"「{track or topic}」"
+    prompt = (
+        f"{song_desc} を可愛いロボットが歌うための短いサビ・フレーズ楽譜（20〜28音符）を JSON で出力してください。\n"
+        "ルール:\n"
+        "- 実在する有名な曲・アーティストなら、その曲の雰囲気・BPM・調（長調/短調）・サビのリズムと音階の上下に忠実に合わせる\n"
+        "- 著作権に配慮し、長い丸写しではなく印象的な短いワンフレーズ（15〜24文字程度のひらがな）にする\n"
+        "- 音名は G3,A3,B3,C4,C#4,D4,D#4,E4,F4,F#4,G4,G#4,A4,Bb4,B4,C5,D5,E5 の範囲\n"
+        "- score 形式: スペース区切りの「1モーラひらがな:音名:拍数」(拍数は 0.25/0.5/0.75/1.0/1.5、休符は R:R:0.5)\n"
+        '- JSON だけを出力: {"bpm": 124, "display": "短い表示歌詞", "score": "ら:E4:0.5 ら:F#4:0.5 ..."}'
+    )
+    try:
+        resp = ol.chat(
+            model=LLM_MODEL,
+            messages=[
+                {"role": "system", "content": "あなたはJ-POP・童謡・アニメ音楽に精通した作曲家です。指定形式の JSON のみ出力します。"},
+                {"role": "user", "content": prompt},
+            ],
+            options={"num_ctx": 1536, "num_predict": 260, "temperature": 0.4},
+            keep_alive=-1,
+        )
+        raw = resp["message"]["content"].strip()
+        m = re.search(r"\{[\s\S]*\}", raw)
+        if m:
+            obj = _json.loads(m.group(0))
+            bpm = float(obj.get("bpm") or 120)
+            bpm = max(72.0, min(176.0, bpm))
+            score_str = str(obj.get("score") or "")
+            events = _singer.parse_compact_score(score_str)
+            if len(events) >= 6:
+                return {
+                    "bpm": bpm,
+                    "display": str(obj.get("display") or ""),
+                    "events": events[:36],
+                }
+    except Exception as e:
+        log.warning(f"Song score composition fallback for {song_desc}: {e}")
+
+    # フォールバック: ひらがな歌詞を生成して王道 J-POP メロディに乗せる
+    hira = generate_improv_lyric(track or topic)
+    jpop_notes = [
+        ("E4", 0.5), ("F#4", 0.5), ("G4", 0.5), ("B4", 0.5),
+        ("A4", 0.5), ("G4", 0.5), ("F#4", 0.5), ("E4", 1.0),
+        ("G4", 0.5), ("A4", 0.5), ("B4", 0.5), ("D5", 0.5),
+        ("B4", 0.5), ("A4", 0.5), ("G4", 0.5), ("E4", 1.2),
+    ]
+    events = []
+    for i, ch in enumerate(hira[:24]):
+        n, b = jpop_notes[i % len(jpop_notes)]
+        events.append((ch, n, b))
+    return {"bpm": 124, "display": hira, "events": events}
+
+
 def extract_person_name(reply_text: str) -> str | None:
     """「あなたは誰？」に対する返答から人の呼び名だけを正確に抽出する。"""
     t = (reply_text or "").strip()

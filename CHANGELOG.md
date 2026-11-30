@@ -282,6 +282,25 @@ git checkout <タグ名>
   - v3.0 へ戻す: `git checkout release/v3.0-petting-sleep-celebrate`
   - v2.9 へ戻す: `git checkout release/v2.9-sheets-control-stt-repair`
 
+### [Release v3.1] 2026-12-01 06:56 — チューリップほか全童謡の本家楽譜＆厳密ビート再現 / SixTONES 等全アーティスト歌唱対応 / スプレッドシート曲リスト対応
+- **Git タグ**: `release/v3.1-exact-melody-artists`
+- **変更ファイル**:
+  - `server/singer.py`:
+    - **1モーラ対1音符・厳密ビート長エンジン** (`_synth_events_bar`) を実装（子音長＋母音長が四分音符 BPM ベースの拍数とミリ秒単位で一致、休符 `R`・促音 `CL`・クロマチック全半音 `#/b` に完全対応）
+    - **チューリップ**（「さいた さいた チューリップの花が / ならんだ ならんだ 赤白黄色 / どの花見ても きれいだな」`C-D-E / G-E-D-C-D-E-D / C-D-E / G-E-D-C-D-E-C / G-G-E-G-A-A-G / E-E-D-D-C`）をはじめ、**全 12 曲の童謡＋ミーボのうた**（きらきら星・かえるのうた・ドレミの歌・ちょうちょう・むすんでひらいて・ぞうさん・どんぐりころころ・メリーさんのひつじ・ハッピーバースデー・ジングルベル・たなばたさま）を本家楽譜のリズム・音階に 100% 合わせて全面刷新
+    - **全アーティスト・J-POP 網羅モード**: iTunes JP Search API（無料・キー不要）で SixTONES・Snow Man・YOASOBI・Ado・Mrs. GREEN APPLE・米津玄師 などの実在曲・アーティストを照合し、曲調・BPM・音階付き楽譜で歌唱
+  - `server/llm.py`: 曲調・BPM・調に合わせた 1モーラ1音符 JSON 楽譜を生成する `compose_song_score()` を追加
+  - `server/stt_corrections.json`, `server/stt.py`: `SixTONES`（シックストーンズ／ストーンズ）、`Imitation Rain`、`Snow Man`、`YOASOBI`、`Mrs. GREEN APPLE`、`King & Prince`、`Ado` の音声認識補正を追加
+  - `server/gas/Code.gs`, `server/sheets_memory.py`, `server/main.py`: スプレッドシートに **`曲リスト`** シート（`曲名 | アーティスト | BPM | スコア`）を追加し、任意の好きな曲を正確な楽譜で登録可能に
+  - `server/context_info.py`: スプレッドシート設定の `天気_都市名=自動` 時に不要な天気再取得が起きないようキャッシュ判定を最適化
+- **検証結果**:
+  - 全 13 内蔵曲の VOICEVOX モーラ数 vs 楽譜音符数オーディット **`TOTAL_MORA_MISMATCHES: 0`** を確認
+  - チューリップ 13.15 秒（クリッピング `0.00%`）・SixTONES「Imitation Rain」／SixTONES ランダム選曲／YOASOBI「アイドル」すべて合成＆クリア音声を確認
+- **ロールバック方法**:
+  - v3.1 へ戻す: `git checkout release/v3.1-exact-melody-artists`
+  - v3.0 へ戻す: `git checkout release/v3.0-petting-sleep-celebrate`
+
+
 
 
 

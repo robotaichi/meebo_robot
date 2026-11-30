@@ -17,7 +17,8 @@ _model = WhisperModel(STT_MODEL, device="cuda", compute_type="float16")
 # Whisper にロボット名・よく使う言葉を事前に覚えさせるプロンプト (ハルシネーションを防ぐため語彙のみ)
 _INITIAL_PROMPT = (
     f"{ROBOT_NAME}、{USER_NAME}、口笛、気分、バッテリー、充電、Wi-Fi、天気、気温、"
-    "きらきら星、ドレミの歌、かえるの歌、チューリップ、誕生日、クリスマス、七夕、台風"
+    "きらきら星、ドレミの歌、かえるのうた、チューリップ、ぞうさん、どんぐりころころ、"
+    "SixTONES、Snow Man、YOASOBI、Mrs. GREEN APPLE、米津玄師、Ado、誕生日、クリスマス、七夕、台風、お祝い、おやすみモード"
 )
 
 _CORRECTIONS_FILE = Path(__file__).parent / "stt_corrections.json"
