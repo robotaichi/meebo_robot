@@ -367,7 +367,7 @@ async def cloud_security_middleware(request: Request, call_next):
     return resp
 
 
-@app.get("/healthz")
+@app.api_route("/healthz", methods=["GET", "HEAD"])
 def healthz():
     return {"status": "ok"}
 
