@@ -1321,28 +1321,17 @@ static int64_t        s_mood_last_ms = 0;
 
 static void draw_mood_eyes_happy(spi_device_handle_t spi, int box_cx, int box_cy, int bounce_y)
 {
-    // ノーマルの愛らしい丸楕円目 (rx=20, ry=22) のふっくら感をそのまま保ち、
-    // ほっぺがニコッと持ち上がって下端だけがやさしく丸く上がった自然な可愛い笑顔目 (不気味さゼロ!)
+    // プレビュー採用デザイン C: すっきり綺麗な真円弧のにっこり目 (◠ ◠)
     uint16_t fg_be = to_be565(COLOR_WHITE);
     memset(s_think_eye_canvas, 0, sizeof(s_think_eye_canvas));
     int cx = THINK_EYE_W / 2;
-    int cy = THINK_EYE_H / 2 + 1 + bounce_y;
-    const float rx = 20.0f, ry = 22.0f;
+    int cy = THINK_EYE_H / 2 + bounce_y;
 
-    for (int row = 0; row < THINK_EYE_H; row++) {
-        float dy = (float)(row - cy);
-        for (int col = 0; col < THINK_EYE_W; col++) {
-            float dx = (float)(col - cx);
-            float e = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
-            if (e > 1.0f) continue;
-
-            // 下縁はほっぺに押されてほんのり 4px だけ上にカーブ (厚み21pxのふっくらドーム型!)
-            float u = dx / rx; // -1 .. +1
-            float bot_y = (float)cy + 7.0f - 4.5f * (1.0f - u * u);
-            if ((float)row <= bot_y) {
-                s_think_eye_canvas[row * THINK_EYE_W + col] = fg_be;
-            }
-        }
+    for (int dx = -18; dx <= 18; dx++) {
+        float u = (float)dx / 18.0f;
+        float s = 1.0f - u * u;
+        int dy = -(int)roundf(12.0f * sqrtf(s > 0.0f ? s : 0.0f)) + 6;
+        canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + dx, cy + dy, 3, fg_be);
     }
     spi_blit(spi, box_cx - THINK_EYE_W / 2, box_cy - THINK_EYE_H / 2,
              THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
@@ -1502,10 +1491,10 @@ static void draw_mood_mouth(spi_device_handle_t spi, display_mood_t mood, int64_
     int cy = THINK_MOUTH_H / 2;
 
     if (mood == DISPLAY_MOOD_HAPPY) {
-        // ノーマル顔の一文字口になじむ、控えめで可愛い小さめほほえみ口 (幅26px, ゆるやか3.5pxカーブ)
-        for (int dx = -13; dx <= 13; dx++) {
-            float u = (float)dx / 13.0f;
-            int dy = (int)roundf(3.5f * (1.0f - u * u)) - 2;
+        // プレビュー採用デザイン C: 小さくて可愛い微笑み口 (幅28px, 深さ5.5px, r=2)
+        for (int dx = -14; dx <= 14; dx++) {
+            float u = (float)dx / 14.0f;
+            int dy = (int)roundf(5.5f * (1.0f - u * u)) - 2;
             canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx + dx, cy + dy, 2, fg_be);
         }
     } else if (mood == DISPLAY_MOOD_SAD) {
