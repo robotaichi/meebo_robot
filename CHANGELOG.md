@@ -479,6 +479,22 @@ git checkout <タグ名>
   - バッテリー持ち優先のため秒表示 (`:SS`) を削除し、`HH:MM` のみ表示（キャンバス幅 `112px` → `84px` へスリム化）
   - LCD 書き換えを毎秒 → **1分ごと（および未同期→同期完了時）** へ削減（SPI 描画回数 1/60）
 
+### [Release v3.8] 2026-12-02 00:46 — 24時間クラウドサーバーも自宅 GPU と完全同一の VOICEVOX ずんだもんボイス化
+- **Git タグ**: `release/v3.8-cloud-zundamon`
+- **変更ファイル**:
+  - `cloud_server/Dockerfile`:
+    - **VOICEVOX Core 0.17.1** + **VOICEVOX ONNX Runtime 1.17.3 (CPU)** + **OpenJTalk 辞書** + ずんだもん最小モデル **`0.vvm`** のみを組み込み（`MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=2` で Render 無料枠 512MB 内に収束）
+  - `cloud_server/app.py`:
+    - `VoicevoxZundamonTTS` を実装し、自宅 GPU サーバーと完全同一の **ずんだもん（ノーマル `speaker=3`, `speedScale=0.90`, 24kHz ネイティブ PCM16）** で音声合成
+    - OpenJTalk 誤読補正 (`normalize_for_tts`)・省メモリ文分割合成・32件 LRU PCM キャッシュ・起動時 0.5秒ウォームアップ・万一の Edge-TTS/gTTS 自動フォールバックを搭載
+    - `/api/cloud/status` に `tts_engine` (`voicevox_zundamon`) と `speaker_id` を追加
+- **実機 512MB Docker 検証結果**:
+  - コンテナ常駐メモリ **190.6 MiB / 512 MiB (37.2%)**、ピーク RSS **326.2 MB**（OOM ゼロ）
+  - 合成速度 **0.84〜1.97秒**（初回起動ロード **0.51秒**）
+- **ロールバック方法**:
+  - v3.8 へ戻す: `git checkout release/v3.8-cloud-zundamon`
+  - v3.7 へ戻す: `git checkout release/v3.7-realtime-clock`
+
 
 
 

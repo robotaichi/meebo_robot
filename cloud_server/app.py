@@ -10,15 +10,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime
+import glob
 import io
 import json
 import logging
 import os
 import random
+import re
 import subprocess
+import threading
 import time
 import wave
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Optional
 
 import edge_tts
@@ -48,6 +51,10 @@ USER_NAME = os.environ.get("USER_NAME", "たいち").strip()
 SHEETS_WEBAPP_URL = os.environ.get("SHEETS_WEBAPP_URL", "").strip()
 ENFORCE_HTTPS = os.environ.get("ENFORCE_HTTPS", "1").strip() == "1"
 TTS_VOICE = os.environ.get("MEEBO_EDGE_VOICE", "ja-JP-NanamiNeural").strip()
+VOICEVOX_DIR = os.environ.get("VOICEVOX_DIR", "/opt/voicevox").strip()
+VOICEVOX_SPEAKER_ID = int(os.environ.get("MEEBO_SPEAKER_ID", "3"))  # 3 = ずんだもん（ノーマル）
+VOICEVOX_SPEECH_SPEED = float(os.environ.get("MEEBO_SPEECH_SPEED", "0.90"))
+VOICEVOX_THREADS = int(os.environ.get("VOICEVOX_THREADS", "2"))
 TTS_SAMPLE_RATE = 24000
 PCM_STREAM_CHUNK = 1024
 
@@ -254,6 +261,142 @@ async def gemini_reading(client: httpx.AsyncClient, word: str) -> str:
         return ""
 
 
+# ── VOICEVOX Core (ずんだもん speaker=3, 24kHz) 自前省メモリエンジン ──
+_KON_COMPOUND_NEXT = "日度回週月年朝晩夜後期季春夏秋冬世生般昔次"
+_TTS_REPLACEMENTS: list[tuple[re.Pattern, object]] = [
+    (re.compile(r"([をにでへ、,])?長押し"), lambda m: (m.group(1) or "") + ("、" if (m.group(1) and m.group(1) not in "、,") else "") + "ながおし"),
+    (re.compile(r"℃|°C"), "ど"),
+    (re.compile(r"Wi-?Fi", re.IGNORECASE), "ワイファイ"),
+    (re.compile(rf"今(?![{_KON_COMPOUND_NEXT}])"), "いま"),
+]
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?])+")
+
+
+def normalize_for_tts(text: str) -> str:
+    s = text
+    for pat, repl in _TTS_REPLACEMENTS:
+        s = pat.sub(repl, s)
+    return s
+
+
+def _split_tts_chunks(text: str) -> list[str]:
+    """ピーク RAM を 512MB 枠内に抑えるため、文単位（最大 ~38文字）に分割して合成する。"""
+    parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(text) if p and p.strip()]
+    chunks: list[str] = []
+    for p in parts:
+        while len(p) > 38:
+            cut = p.rfind("、", 0, 38)
+            if cut < 12:
+                cut = 38
+            chunks.append(p[: cut + 1].strip())
+            p = p[cut + 1 :].strip()
+        if p:
+            chunks.append(p)
+    return chunks or [text]
+
+
+class VoicevoxZundamonTTS:
+    """自宅 GPU サーバーと完全同一の VOICEVOX ずんだもん (speaker=3, speed=0.90, 24kHz) 合成器。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._synth = None
+        self._init_done = False
+        self._error: Optional[str] = None
+        self._cache: OrderedDict[str, bytes] = OrderedDict()
+        self._cache_max = 32
+
+    def init_sync(self) -> bool:
+        with self._lock:
+            if self._init_done:
+                return self._synth is not None
+            self._init_done = True
+            try:
+                from voicevox_core.blocking import Onnxruntime, OpenJtalk, Synthesizer, VoiceModelFile
+
+                ort_cands = sorted(glob.glob(f"{VOICEVOX_DIR}/ort/lib/libvoicevox_onnxruntime.so*"))
+                dict_cands = sorted(glob.glob(f"{VOICEVOX_DIR}/dict/open_jtalk_dic*"))
+                vvm_path = os.path.join(VOICEVOX_DIR, "models", "0.vvm")
+                if not ort_cands or not dict_cands or not os.path.exists(vvm_path):
+                    self._error = f"assets missing in {VOICEVOX_DIR}"
+                    log.warning("VOICEVOX Core disabled (%s) — will use Edge-TTS fallback", self._error)
+                    return False
+
+                t0 = time.perf_counter()
+                ort = Onnxruntime.load_once(filename=ort_cands[-1])
+                ojt = OpenJtalk(dict_cands[0])
+                synth = Synthesizer(ort, ojt, cpu_num_threads=VOICEVOX_THREADS)
+                with VoiceModelFile.open(vvm_path) as vm:
+                    synth.load_voice_model(vm)
+                self._synth = synth
+                log.info(
+                    "VOICEVOX Core Zundamon ready! speaker=%d speed=%.2f init=%.2fs",
+                    VOICEVOX_SPEAKER_ID,
+                    VOICEVOX_SPEECH_SPEED,
+                    time.perf_counter() - t0,
+                )
+                return True
+            except Exception as e:
+                self._error = str(e)
+                log.warning("VOICEVOX Core init failed (%s) — falling back to Edge-TTS", e)
+                return False
+
+    @property
+    def ready(self) -> bool:
+        return self._synth is not None
+
+    def synthesize_pcm24k_sync(self, text: str) -> bytes:
+        clean = (text or "").strip()
+        if not clean:
+            return b""
+        if not self._init_done:
+            self.init_sync()
+        if self._synth is None:
+            return b""
+
+        with self._lock:
+            cached = self._cache.get(clean)
+            if cached is not None:
+                self._cache.move_to_end(clean)
+                return cached
+
+            spoken = normalize_for_tts(clean)
+            chunks = _split_tts_chunks(spoken)
+            out = bytearray()
+            t0 = time.perf_counter()
+            for idx, ch in enumerate(chunks):
+                aq = self._synth.create_audio_query(ch, style_id=VOICEVOX_SPEAKER_ID)
+                aq.speed_scale = VOICEVOX_SPEECH_SPEED
+                aq.pre_phoneme_length = 0.0
+                aq.post_phoneme_length = 0.04 if idx == len(chunks) - 1 else 0.08
+                wav = self._synth.synthesis(aq, style_id=VOICEVOX_SPEAKER_ID)
+                pcm = wav[44:]
+                d_idx = wav.find(b"data")
+                if d_idx != -1 and d_idx + 8 <= len(wav):
+                    d_len = int.from_bytes(wav[d_idx + 4 : d_idx + 8], "little")
+                    pcm = wav[d_idx + 8 : d_idx + 8 + d_len]
+                if len(pcm) % 2 == 1:
+                    pcm = pcm[:-1]
+                out.extend(pcm)
+
+            result = bytes(out)
+            log.info(
+                "VOICEVOX Zundamon synth: %d chars (%d chunks) -> %.2fs audio in %.2fs",
+                len(clean),
+                len(chunks),
+                len(result) / (TTS_SAMPLE_RATE * 2),
+                time.perf_counter() - t0,
+            )
+            if result and len(result) < 400_000:
+                self._cache[clean] = result
+                while len(self._cache) > self._cache_max:
+                    self._cache.popitem(last=False)
+            return result
+
+
+vv_tts = VoicevoxZundamonTTS()
+
+
 def _mp3_bytes_to_pcm24k(mp3_bytes: bytes) -> bytes:
     proc = subprocess.run(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
@@ -268,10 +411,18 @@ def _mp3_bytes_to_pcm24k(mp3_bytes: bytes) -> bytes:
 
 
 async def synthesize_cloud_pcm24k(text: str) -> bytes:
-    """無料の Edge Neural TTS (ja-JP-NanamiNeural + 高め可愛い声) -> 24kHz PCM16。失敗時は gTTS へフォールバック。"""
+    """VOICEVOX Core ずんだもん (speaker=3, 24kHz) を最優先で合成。失敗時のみ Edge-TTS -> gTTS へフォールバック。"""
     clean = (text or "").strip()
     if not clean:
         return b""
+
+    try:
+        pcm = await asyncio.to_thread(vv_tts.synthesize_pcm24k_sync, clean)
+        if pcm:
+            return pcm
+    except Exception as e:
+        log.warning("VOICEVOX Zundamon synth error (%s), falling back to edge-tts", e)
+
     try:
         comm = edge_tts.Communicate(clean, voice=TTS_VOICE, pitch="+10Hz", rate="+4%")
         mp3_buf = bytearray()
@@ -426,6 +577,11 @@ async def cloud_security_middleware(request: Request, call_next):
     return resp
 
 
+@app.on_event("startup")
+async def _startup_warmup():
+    asyncio.create_task(asyncio.to_thread(vv_tts.init_sync))
+
+
 @app.api_route("/healthz", methods=["GET", "HEAD"])
 def healthz():
     return {"status": "ok"}
@@ -439,6 +595,8 @@ def cloud_status():
         "core_s3_connected": active_ws is not None,
         "gemini_configured": bool(GEMINI_API_KEY),
         "gemini_model": GEMINI_MODEL,
+        "tts_engine": "voicevox_zundamon" if vv_tts.ready else "edge_tts_fallback",
+        "speaker_id": VOICEVOX_SPEAKER_ID,
         "sheets_configured": bool(SHEETS_WEBAPP_URL),
         "security": sec_guard.get_stats(),
     }
