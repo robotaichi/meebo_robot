@@ -408,6 +408,10 @@ git checkout <タグ名>
   - v3.5.1 へ戻す: `git checkout release/v3.5.1-cute-smile-janken-hand`
   - v3.5 へ戻す: `git checkout release/v3.5-refined-faces-touch-janken`
 
+### [Release v3.5.2] 2026-12-01 23:27 — 「ききとり中...」表示を廃止し即座に「考え中...」へすっきり遷移
+- **変更ファイル**: `server/main.py`, `cloud_server/app.py`
+  - 発話終了直後の冗長な「ききとり中...」吹き出し表示を廃止し、そのまま「考え中...」へ直接遷移するよう整理
+
 
 
 

@@ -197,7 +197,7 @@ class MeeboHub:
             self.is_busy = True
             t_start = time.perf_counter()
             try:
-                await self.send_json({"type": "status", "state": "thinking", "text": "ききとり中..."})
+                await self.send_json({"type": "status", "state": "thinking", "text": "考え中..."})
                 t0 = time.perf_counter()
                 # STT と声紋話者識別 (CAM++) を完全並列実行 → 遅延ゼロ！
                 transcript, vid_res = await asyncio.gather(

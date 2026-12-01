@@ -533,7 +533,7 @@ async def ws_meebo_cloud(websocket: WebSocket):
         nonlocal sleeping, is_busy
         is_busy = True
         try:
-            await send_json({"type": "status", "state": "thinking", "text": "ききとり中..."})
+            await send_json({"type": "status", "state": "thinking", "text": "考え中..."})
             transcript = await gemini_transcribe_pcm16(http_client, pcm)
             log.info("Cloud STT: %r", transcript)
             if not transcript:
