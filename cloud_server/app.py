@@ -323,15 +323,39 @@ def is_sleep_cmd(text: str) -> bool:
 
 
 async def fetch_tokyo_weather(client: httpx.AsyncClient) -> str:
+    """Open-Meteo から現在＋今日・明日・明後日の正確な予報を取得する。"""
     try:
         r = await client.get(
             "https://api.open-meteo.com/v1/forecast",
-            params={"latitude": 35.6895, "longitude": 139.6917, "current": "temperature_2m,weather_code", "timezone": "Asia/Tokyo"},
-            timeout=4.0,
+            params={
+                "latitude": 35.6895,
+                "longitude": 139.6917,
+                "current": "temperature_2m,relative_humidity_2m,weather_code",
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                "timezone": "Asia/Tokyo",
+                "forecast_days": 3,
+            },
+            timeout=5.0,
         )
-        cur = r.json().get("current") or {}
-        w = WMO_JA.get(cur.get("weather_code", 0), "晴れ")
-        return f"東京の現在の天気: {w} 気温{cur.get('temperature_2m', '?')}℃"
+        j = r.json()
+        cur = j.get("current") or {}
+        daily = j.get("daily") or {}
+        w_cur = WMO_JA.get(cur.get("weather_code", 0), "晴れ")
+        parts = [f"東京の天気(Open-Meteo実測): 現在{w_cur} 気温{cur.get('temperature_2m', '?')}度 湿度{cur.get('relative_humidity_2m', '?')}%"]
+        labels = ("今日", "明日", "明後日")
+        codes = daily.get("weather_code") or []
+        dates = daily.get("time") or []
+        tmax = daily.get("temperature_2m_max") or []
+        tmin = daily.get("temperature_2m_min") or []
+        pprob = daily.get("precipitation_probability_max") or []
+        for i, lbl in enumerate(labels):
+            if i < len(codes):
+                d_str = dates[i] if i < len(dates) else ""
+                parts.append(
+                    f"{lbl}({d_str}): {WMO_JA.get(codes[i], 'くもり')} "
+                    f"最高{tmax[i]}度/最低{tmin[i]}度 降水確率{pprob[i]}%"
+                )
+        return " / ".join(parts)
     except Exception:
         return ""
 
@@ -546,7 +570,7 @@ async def ws_meebo_cloud(websocket: WebSocket):
                     ctx_lines.append(f"本体バッテリー残量: {telemetry['battery_pct']}% ({'充電中' if telemetry.get('charging') else 'バッテリー駆動'})")
                 if telemetry.get("ssid"):
                     ctx_lines.append(f"Wi-Fi SSID: {telemetry['ssid']}")
-            if any(k in transcript for k in ("天気", "気温", "雨", "傘", "晴れ")):
+            if any(k in transcript for k in ("天気", "気温", "雨", "傘", "晴れ", "くもり", "曇り", "雪", "降水", "明日", "明後日")):
                 w = await fetch_tokyo_weather(http_client)
                 if w:
                     ctx_lines.append(w)

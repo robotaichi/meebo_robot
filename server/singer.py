@@ -319,7 +319,8 @@ def is_sing_request(text: str) -> bool:
     t = text.replace(" ", "").replace("　", "")
     keywords = (
         "歌って", "うたって", "歌うたって", "歌をうたって", "歌を歌って",
-        "なにか歌", "何か歌", "一曲", "うたきかせて", "歌聞かせて", "歌聴かせて",
+        "うたして", "歌して", "歌ってください", "うたってください",
+        "なにか歌", "何か歌", "何が歌", "一曲", "うたきかせて", "歌聞かせて", "歌聴かせて",
         "ハッピーバースデー", "きらきら星", "キラキラ星", "かえるの歌", "チューリップ",
         "ドレミの歌", "ちょうちょう", "ぞうさん", "どんぐりころころ", "むすんでひらいて",
         "ジングルベル", "たなばたさま", "メリーさんのひつじ",
@@ -333,21 +334,40 @@ def is_whistle_request(text: str) -> bool:
 
 
 def _extract_song_topic(text: str) -> Optional[str]:
-    """「SixTONESのImitation Rain歌って」「SixTONESの曲歌って」「〇〇を歌って」から曲/アーティスト名を抽出。"""
-    t = text.strip()
+    """「SixTONESのImitation Rain歌って」「SixTONESの曲歌って」「〇〇を歌って」から曲/アーティスト名を抽出。
+    「何か歌って」「何か歌を歌って」「楽しい歌を歌って」などの汎用リクエストは None を返し、
+    確実に本家楽譜の内蔵レパートリーから選曲させる。
+    """
+    t_raw = text.strip()
+    t_nospace = re.sub(r"[\s　]+", "", t_raw)
+    # まず先頭の呼びかけや汎用修飾を取り除いた文字列が汎用歌リクエストそのものなら None
+    generic_full = re.sub(
+        r"^(?:ねえ|なあ|ミーボ|みーぼ)?[、,]*"
+        r"(?:ちょっと|なんか|何か|なにか|何が|なにが|ひとつ|1曲|一曲|いい|かわいい|可愛い|楽しい|たのしい|好きな|すきな|おすすめ|おすすめの|オリジナル|また|もう一回|もう1回)*"
+        r"(?:の)?(?:歌|うた|曲|きょく)?(?:を)?(?:歌って|うたって|歌して|うたして|聴かせて|聞かせて|きかせて)(?:ください|くれ|ね|よ)?[！!？?。]*$",
+        "",
+        t_nospace,
+    )
+    if generic_full == "":
+        return None
+
     patterns = [
         r"^(.{1,30}?)(?:の曲|の歌|のうた|について歌|についてうた)(?:を)?(?:歌って|うたって|聴かせて|聞かせて)",
         r"^(.{1,30}?)(?:を歌って|をうたって|歌って|うたって)",
     ]
     ignore = {
-        "何か", "なにか", "ひとつ", "一曲", "いい", "かわいい", "楽しい", "オリジナル",
+        "何か", "なにか", "何が", "なにが", "何か歌", "なにか歌", "何かうた", "なにかうた",
+        "何か曲", "なにか曲", "ひとつ", "一曲", "1曲", "いい", "いい歌", "いい曲",
+        "かわいい", "かわいい歌", "楽しい", "楽しい歌", "オリジナル", "オリジナルの歌",
         "ちょっと", "なんか", "もう一回", "また", "歌", "うた", "曲", "きょく", "ミーボ",
     }
     for pat in patterns:
-        m = re.search(pat, t)
+        m = re.search(pat, t_raw)
         if m:
-            topic = re.sub(r"^(?:ミーボ[、,\s]*|ねえ[、,\s]*)", "", m.group(1)).strip("、。！？!? のを")
-            if topic and topic not in ignore:
+            topic = re.sub(r"^(?:ミーボ[、,\s]*|ねえ[、,\s]*|ちょっと\s*|なんか\s*)", "", m.group(1)).strip("、。！？!? のを")
+            topic_ns = re.sub(r"[\s　]+", "", topic)
+            topic_clean = re.sub(r"(?:の)?(?:歌|うた|曲|きょく)$", "", topic_ns).strip()
+            if topic and topic_ns not in ignore and topic_clean and topic_clean not in ignore:
                 return topic
     return None
 
@@ -376,6 +396,13 @@ def lookup_itunes_jp(query: str) -> Optional[dict]:
             log.debug(f"iTunes lookup failed ({q}): {e}")
     if not results:
         return None
+    # Backing Track / Instrumental / カラオケ版は除外して本物の歌を優先
+    vocal_results = [
+        it for it in results
+        if not any(b in str(it.get("trackName", "")).lower() for b in ("backing track", "instrumental", "karaoke", "カラオケ", "off vocal"))
+    ]
+    if vocal_results:
+        results = vocal_results
     # アーティスト名だけ指定された場合は人気曲上位からランダム選択して毎回楽しめるように！
     top_pool = results[: min(5, len(results))]
     pick = results[0]

@@ -368,6 +368,16 @@ git checkout <タグ名>
   - v3.4.1 へ戻す: `git checkout release/v3.4.1-gemini-3.5-flash`
   - v3.4 へ戻す: `git checkout release/v3.4-cloud-security-games`
 
+### [Release v3.4.2] 2026-12-01 23:06 — 「明日の天気」「何か歌って」「お祝いして」の過剰音声補完バグ＆汎用歌唱誤検索バグ修正
+- **Git タグ**: `release/v3.4.2-stt-weather-sing-fix`
+- **原因と修正内容**:
+  - `server/llm.py` (`repair_transcript`): 直前会話の引きずりにより「明日の天気は何ですか？」→「今日の天気は？」、「何かお祝いして」→「ドレミの歌を歌って」、「何か歌って」→「ドレミの歌を歌って」と過剰書き換えされていたバグを修正。正常文の0msスキップ、直前会話引きずりの排除、時間語（明日/今日/明後日/昨日）および意図語（お祝い/じゃんけん/しりとり）の改変・曲名捏造をブロックする決定論的ガードレールを追加
+  - `server/singer.py` (`_extract_song_topic`, `lookup_itunes_jp`): 「何か歌を歌って」「何 か歌を歌って」「何かうたしてください」等の汎用リクエストが iTunes で無関係な曲（Backing Track 等）として誤検索されていた問題を修正し、確実に本家楽譜の童謡レパートリーから即時歌唱するように改善（Backing Track / カラオケ版も自動除外）
+  - `cloud_server/app.py` (`fetch_tokyo_weather`): クラウドモード（PC OFF時）でも Open-Meteo から現在＋今日・明日・明後日の正確な予報（天気・最高/最低気温・降水確率）を取得して返答するよう拡張
+- **ロールバック方法**:
+  - v3.4.2 へ戻す: `git checkout release/v3.4.2-stt-weather-sing-fix`
+  - v3.4.1 へ戻す: `git checkout release/v3.4.1-gemini-3.5-flash`
+
 
 
 
