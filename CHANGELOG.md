@@ -474,6 +474,11 @@ git checkout <タグ名>
   - v3.7 へ戻す: `git checkout release/v3.7-realtime-clock`
   - v3.6.2 へ戻す: `git checkout release/v3.6.2-sleep-face-bubble`
 
+### [Release v3.7.1] 2026-12-02 00:08 — 時刻表示を秒なし `HH:MM` のみ・1分ごと省電力更新へ最適化
+- **変更ファイル**: `firmware/main/display.c`, `firmware/main/main.c`
+  - バッテリー持ち優先のため秒表示 (`:SS`) を削除し、`HH:MM` のみ表示（キャンバス幅 `112px` → `84px` へスリム化）
+  - LCD 書き換えを毎秒 → **1分ごと（および未同期→同期完了時）** へ削減（SPI 描画回数 1/60）
+
 
 
 

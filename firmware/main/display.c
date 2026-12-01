@@ -1248,18 +1248,15 @@ static void overlay_clock_on_canvas(uint16_t *buf, int cw, int ch,
 {
     if (!s_clock_inited) return;
     if (draw_bg) {
-        // シーン背景の上でもくっきり読める角丸ダークバッジ (x=26..136, y=2..20)
-        canvas_rect(buf, cw, ch, 27 - ox, 2 - oy, 109, 19, 0x0000);
-        canvas_rect(buf, cw, ch, 26 - ox, 3 - oy, 111, 17, 0x0000);
+        // シーン背景の上でもくっきり読めるスリム角丸ダークバッジ (x=26..109, y=2..20)
+        canvas_rect(buf, cw, ch, 27 - ox, 2 - oy, 82, 19, 0x0000);
+        canvas_rect(buf, cw, ch, 26 - ox, 3 - oy, 84, 17, 0x0000);
     }
     if (s_clock_valid) {
         char hm[8];
-        char ss[6];
         snprintf(hm, sizeof(hm), "%02d:%02d", s_clock_h % 24, s_clock_m % 60);
-        snprintf(ss, sizeof(ss), ":%02d", s_clock_s % 60);
-        // 時:分 をくっきり scale=2 (16px高)、:秒 を右隣ベースライン揃え scale=1 (8px高)
+        // 時:分 のみくっきり scale=2 (16px高、秒非表示で省電力＆すっきり表示)
         canvas_draw_ascii_scaled(buf, cw, ch, 28 - ox, 3 - oy, hm, 2, to_be565(0xE7FF));
-        canvas_draw_ascii_scaled(buf, cw, ch, 110 - ox, 10 - oy, ss, 1, to_be565(0x8E7F));
     } else {
         canvas_draw_ascii_scaled(buf, cw, ch, 28 - ox, 3 - oy, "--:--", 2, to_be565(COLOR_GRAY));
     }
@@ -1268,8 +1265,8 @@ static void overlay_clock_on_canvas(uint16_t *buf, int cw, int ch,
 static void display_draw_clock_internal(spi_device_handle_t spi)
 {
     if (!s_clock_inited) return;
-    // 112x19 キャンバス一括転送 (x=26..137, y=2..20 -> 2128px <= 3600px, ちらつき 0%)
-    const int cw = 112, ch = 19;
+    // 84x19 キャンバス一括転送 (x=26..109, y=2..20 -> 1596px <= 3600px, ちらつき 0%)
+    const int cw = 84, ch = 19;
     memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
     overlay_clock_on_canvas(s_think_eye_canvas, cw, ch, 26, 2, false);
     spi_blit(spi, 26, 2, cw, ch, s_think_eye_canvas);
@@ -1277,13 +1274,14 @@ static void display_draw_clock_internal(spi_device_handle_t spi)
 
 void display_draw_clock(spi_device_handle_t spi, int hour, int min, int sec, bool valid)
 {
-    // 画面上部左寄り (x=26..137, y=2..20 — 録音赤丸 x=4..23、おやすみZzz x=148..215、サーバーアイコン x>=222 と完全非干渉!)
+    (void)sec;
+    // 画面上部左寄り (x=26..109, y=2..20 — 録音赤丸 x=4..23、おやすみZzz x=148..215、サーバーアイコン x>=222 と完全非干渉!)
     lcd_lock();
     s_clock_inited = true;
     s_clock_valid  = valid;
     s_clock_h      = hour;
     s_clock_m      = min;
-    s_clock_s      = sec;
+    s_clock_s      = 0;
     display_draw_clock_internal(spi);
     lcd_unlock();
 }

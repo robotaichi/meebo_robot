@@ -233,7 +233,7 @@ static void robot_main_task(void *pvParameters)
     int   last_mouth_open = -1;
     int   smooth_mouth = 0;
     int   last_srv_mode = -1;
-    time_t last_clock_ts = -1;
+    int64_t last_clock_min = -2;
     int64_t last_bat_poll_ms = 0;
     int     last_bat_pct = -99;
     bool    last_bat_chg = false;
@@ -414,11 +414,12 @@ static void robot_main_task(void *pvParameters)
         // ── 顔描画 (設定パネル表示中はスキップ、テスト用音量バーは非表示) ──
         if (!settings_is_open()) {
 
-            // リアルタイム時刻表示の1秒ごと更新 (JST HH:MM:SS)
+            // リアルタイム時刻表示の1分ごと省電力更新 (JST HH:MM のみ、未同期→同期完了時も即反映)
             time_t cur_ts = 0;
             time(&cur_ts);
-            if (cur_ts != last_clock_ts) {
-                last_clock_ts = cur_ts;
+            int64_t cur_min = (cur_ts > 1700000000) ? ((int64_t)cur_ts / 60) : -1;
+            if (cur_min != last_clock_min) {
+                last_clock_min = cur_min;
                 draw_current_clock(lcd_spi);
             }
 
