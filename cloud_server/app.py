@@ -617,6 +617,7 @@ async def ws_meebo_cloud(websocket: WebSocket):
             "robot_name": ROBOT_NAME,
             "user_name": USER_NAME,
             "via": "CLOUD(WSS)",
+            "unix_ts": int(time.time()),
             "registered_faces": 0,
         })
         while True:

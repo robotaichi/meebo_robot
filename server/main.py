@@ -873,6 +873,7 @@ async def ws_meebo(websocket: WebSocket):
             "robot_name": config.ROBOT_NAME,
             "user_name": config.USER_NAME,
             "via": via,
+            "unix_ts": int(time.time()),
             "registered_faces": sum(hub.face_rec.list_registered().values()),
         }
         remote_ws = tunnel.get_remote_ws_url()

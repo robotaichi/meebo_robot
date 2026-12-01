@@ -22,6 +22,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
+#include <sys/time.h>
 
 static const char *TAG = "realtime";
 
@@ -340,6 +341,13 @@ static void handle_server_json(const char *json_str)
         cJSON *curl = cJSON_GetObjectItem(root, "cloud_ws_url");
         if (curl && cJSON_IsString(curl) && curl->valuestring[0]) {
             nvs_save_cloud_url(curl->valuestring);
+        }
+        // サーバーの正確な UNIX 時刻で即座に本体時計を同期 (SNTP 待ちゼロ!)
+        cJSON *uts = cJSON_GetObjectItem(root, "unix_ts");
+        if (uts && cJSON_IsNumber(uts) && uts->valuedouble > 1700000000.0) {
+            struct timeval tv = { .tv_sec = (time_t)uts->valuedouble, .tv_usec = 0 };
+            settimeofday(&tv, NULL);
+            ESP_LOGI(TAG, "Synced system clock from server welcome (ts=%lld)", (long long)tv.tv_sec);
         }
     } else if (strcmp(t, "status") == 0) {
         cJSON *st = cJSON_GetObjectItem(root, "state");

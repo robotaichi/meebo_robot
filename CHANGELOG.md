@@ -453,6 +453,27 @@ git checkout <タグ名>
 - **ロールバック方法**:
   - v3.6.2 へ戻す: `git checkout release/v3.6.2-sleep-face-bubble`
 
+### [Release v3.6.3 / v3.6.4] 2026-12-01 23:57 — おやすみ時のサーバーアイコン保護 ＆ 寝顔の山型口 (`⌒`) 調整
+- **変更ファイル**: `firmware/main/display.c`, `firmware/main/main.c`
+  - おやすみ開始時の上部クリア範囲を `x=0..217` に制限・なでなで手アイコンの右上回避・3秒ごとのサーバーアイコン定期保護を追加し、おやすみ中にサーバーアイコンが消えないように修正
+  - 寝顔の口を安らかな小さな山型 (`⌒`) に反転調整
+
+### [Release v3.7] 2026-12-02 00:05 — 画面上部にリアルタイム JST 時刻表示 (`HH:MM:SS`) を追加
+- **Git タグ**: `release/v3.7-realtime-clock`
+- **変更ファイル**:
+  - `firmware/main/display.h`, `firmware/main/display.c`:
+    - 画面上部左寄り (`x=26..137, y=2..20`) に **`HH:MM`（`scale=2`・アイスホワイト）＋ `:SS`（`scale=1`・ベースライン揃え）** のリアルタイム時計を 112×19 一括 SPI 転送でちらつき 0% 表示
+    - 録音赤丸 (`x=4..23`)・おやすみ `Zzz` (`x=148..215`)・サーバー/Wi-Fi/バッテリーアイコン (`x>=222`) と完全非干渉
+    - 天気/イベントシーン描画 (`render_sky_strip`) 上にも角丸ダークバッジ付きで合成描画し、シーン中・おやすみ中・なでなで中でも常時くっきり表示
+  - `firmware/main/main.c`, `firmware/main/realtime.c`, `firmware/main/settings.c`:
+    - `TZ="JST-9"`（日本標準時）設定 ＋ **二重時刻同期**（WebSocket `welcome.unix_ts` による接続即時 `settimeofday()` 同期 ＋ ESP-IDF SNTP `ntp.nict.jp` / `pool.ntp.org` フォールバック）
+    - 1秒ごとにリアルタイム更新、設定パネルを閉じた際も即座に時計を復元
+  - `server/main.py`, `cloud_server/app.py`:
+    - 自宅 LAN サーバー・24時間クラウドサーバー双方の WebSocket `welcome` メッセージに `"unix_ts": int(time.time())` を追加
+- **ロールバック方法**:
+  - v3.7 へ戻す: `git checkout release/v3.7-realtime-clock`
+  - v3.6.2 へ戻す: `git checkout release/v3.6.2-sleep-face-bubble`
+
 
 
 

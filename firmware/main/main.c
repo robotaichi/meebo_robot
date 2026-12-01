@@ -17,6 +17,8 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <sys/time.h>
 
 static const char *TAG = "robot";
 
@@ -138,9 +140,22 @@ static void stop_listening_and_send(spi_device_handle_t lcd_spi, int64_t now_ms,
     display_draw_balloon(lcd_spi, g_status_msg);
 }
 
+static void draw_current_clock(spi_device_handle_t spi)
+{
+    time_t now = 0;
+    time(&now);
+    bool valid = (now > 1700000000);
+    struct tm tm_now;
+    localtime_r(&now, &tm_now);
+    display_draw_clock(spi, tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec, valid);
+}
+
 static void robot_main_task(void *pvParameters)
 {
     ESP_LOGI(TAG, "=== ミーボ v2: リアルタイム会話 & 顔認識 ===");
+    // 日本標準時 (JST = UTC+9) を設定
+    setenv("TZ", "JST-9", 1);
+    tzset();
 
     // ── NVS 初期化 ──
     esp_err_t ret = nvs_flash_init();
@@ -164,6 +179,7 @@ static void robot_main_task(void *pvParameters)
 
     // ── かわいい顔を表示 (既存表情を完全維持・テスト用音量バーは非表示) ──
     display_draw_face_full(lcd_spi, 100);
+    draw_current_clock(lcd_spi);
     display_draw_server_icon(lcd_spi, 0);
     {
         board_battery_t init_bat;
@@ -180,7 +196,7 @@ static void robot_main_task(void *pvParameters)
     vTaskDelay(pdMS_TO_TICKS(20));
     board_es7210_init();
 
-    // ── WiFi 接続開始 ──
+    // ── WiFi 接続開始 (IP取得時に wifi.c 側で SNTP 時刻同期も自動起動) ──
     ESP_LOGI(TAG, "WiFi接続を開始します...");
     wifi_init_sta(lcd_spi);
 
@@ -217,6 +233,7 @@ static void robot_main_task(void *pvParameters)
     int   last_mouth_open = -1;
     int   smooth_mouth = 0;
     int   last_srv_mode = -1;
+    time_t last_clock_ts = -1;
     int64_t last_bat_poll_ms = 0;
     int     last_bat_pct = -99;
     bool    last_bat_chg = false;
@@ -396,6 +413,14 @@ static void robot_main_task(void *pvParameters)
 
         // ── 顔描画 (設定パネル表示中はスキップ、テスト用音量バーは非表示) ──
         if (!settings_is_open()) {
+
+            // リアルタイム時刻表示の1秒ごと更新 (JST HH:MM:SS)
+            time_t cur_ts = 0;
+            time(&cur_ts);
+            if (cur_ts != last_clock_ts) {
+                last_clock_ts = cur_ts;
+                draw_current_clock(lcd_spi);
+            }
 
             // サーバー接続ステータスアイコン更新 (Wi-Fi左: 灰×=未接続, 緑=自宅LAN, シアン=クラウド/WSS)
             int cur_srv_mode = realtime_get_conn_mode();

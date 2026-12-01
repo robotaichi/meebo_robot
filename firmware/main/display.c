@@ -1215,6 +1215,79 @@ static void spi_blit(spi_device_handle_t spi, int x0, int y0, int w, int h, cons
     spi_device_polling_transmit(spi, &t);
 }
 
+static bool s_clock_inited = false;
+static bool s_clock_valid  = false;
+static int  s_clock_h      = 0;
+static int  s_clock_m      = 0;
+static int  s_clock_s      = 0;
+
+static void canvas_draw_ascii_scaled(uint16_t *buf, int cw, int ch,
+                                     int x0, int y0, const char *str,
+                                     int scale, uint16_t fg_be)
+{
+    int cx = x0;
+    while (*str) {
+        unsigned char c = (unsigned char)*str++;
+        if (c > 127) c = ' ';
+        for (int r = 0; r < 8; r++) {
+            uint8_t line = font8x8_basic[c][r];
+            for (int col = 0; col < 8; col++) {
+                if ((line >> col) & 1) {
+                    canvas_rect(buf, cw, ch,
+                                cx + col * scale, y0 + r * scale,
+                                scale, scale, fg_be);
+                }
+            }
+        }
+        cx += 8 * scale;
+    }
+}
+
+static void overlay_clock_on_canvas(uint16_t *buf, int cw, int ch,
+                                    int ox, int oy, bool draw_bg)
+{
+    if (!s_clock_inited) return;
+    if (draw_bg) {
+        // シーン背景の上でもくっきり読める角丸ダークバッジ (x=26..136, y=2..20)
+        canvas_rect(buf, cw, ch, 27 - ox, 2 - oy, 109, 19, 0x0000);
+        canvas_rect(buf, cw, ch, 26 - ox, 3 - oy, 111, 17, 0x0000);
+    }
+    if (s_clock_valid) {
+        char hm[8];
+        char ss[6];
+        snprintf(hm, sizeof(hm), "%02d:%02d", s_clock_h % 24, s_clock_m % 60);
+        snprintf(ss, sizeof(ss), ":%02d", s_clock_s % 60);
+        // 時:分 をくっきり scale=2 (16px高)、:秒 を右隣ベースライン揃え scale=1 (8px高)
+        canvas_draw_ascii_scaled(buf, cw, ch, 28 - ox, 3 - oy, hm, 2, to_be565(0xE7FF));
+        canvas_draw_ascii_scaled(buf, cw, ch, 110 - ox, 10 - oy, ss, 1, to_be565(0x8E7F));
+    } else {
+        canvas_draw_ascii_scaled(buf, cw, ch, 28 - ox, 3 - oy, "--:--", 2, to_be565(COLOR_GRAY));
+    }
+}
+
+static void display_draw_clock_internal(spi_device_handle_t spi)
+{
+    if (!s_clock_inited) return;
+    // 112x19 キャンバス一括転送 (x=26..137, y=2..20 -> 2128px <= 3600px, ちらつき 0%)
+    const int cw = 112, ch = 19;
+    memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
+    overlay_clock_on_canvas(s_think_eye_canvas, cw, ch, 26, 2, false);
+    spi_blit(spi, 26, 2, cw, ch, s_think_eye_canvas);
+}
+
+void display_draw_clock(spi_device_handle_t spi, int hour, int min, int sec, bool valid)
+{
+    // 画面上部左寄り (x=26..137, y=2..20 — 録音赤丸 x=4..23、おやすみZzz x=148..215、サーバーアイコン x>=222 と完全非干渉!)
+    lcd_lock();
+    s_clock_inited = true;
+    s_clock_valid  = valid;
+    s_clock_h      = hour;
+    s_clock_m      = min;
+    s_clock_s      = sec;
+    display_draw_clock_internal(spi);
+    lcd_unlock();
+}
+
 void display_draw_server_icon(spi_device_handle_t spi, int mode)
 {
     // 24x22 キャンバス (x=222..245, y=0..21 — WiFiアイコンの左隣!)
@@ -1879,6 +1952,11 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
     #undef SKY_RECT
     #undef SKY_CIRC
     #undef SKY_LINE
+
+    // シーン背景の上でもリアルタイム時計をちらつき 0% で常時保護合成
+    if (strip_y < 22) {
+        overlay_clock_on_canvas(s_think_eye_canvas, cw, strip_h, 0, strip_y, true);
+    }
 }
 
 // 左右対称クラッカー描画 (単一 52x56 キャンバス内で完全対称に描画 → 位置ずれゼロ!)
@@ -2270,6 +2348,7 @@ void display_clear_scene(spi_device_handle_t spi)
         draw_cheeks(spi);
         display_draw_eyes(spi, 100);
     }
+    display_draw_clock_internal(spi);
     lcd_unlock();
 }
 
@@ -2443,8 +2522,9 @@ void display_draw_sleeping(spi_device_handle_t spi, int64_t now_ms)
     lcd_lock();
     if (!s_sleep_active) {
         s_sleep_active = true;
-        // サーバーアイコン (x>=222) を守るため上部クリアは x=0..217 に制限
+        // サーバーアイコン (x>=222) を守るため上部クリアは x=0..217 に制限し、時計を即時再描画
         display_fill_rect_internal(spi, 0, 0, 218, 56, COLOR_BLACK);
+        display_draw_clock_internal(spi);
         display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
         display_fill_rect_internal(spi, 162, 110, 36, 34, COLOR_BLACK);
         display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
@@ -2543,12 +2623,11 @@ static void draw_heart_canvas(uint16_t *buf, int cw, int ch, int cx, int cy, int
 
 static void draw_hand_at(spi_device_handle_t spi, int hx, int hy)
 {
-    // 画面内に収めつつ、右上ステータスアイコン (x>=248, y<=24) は避ける
+    // 画面内に収めつつ、上部バー (時計 + サーバー/WiFi/電池 y<24) は避ける
     if (hx < 0) hx = 0;
     if (hx > LCD_WIDTH - HAND_W) hx = LCD_WIDTH - HAND_W;
-    if (hy < 0) hy = 0;
+    if (hy < 24) hy = 24;
     if (hy > LCD_HEIGHT - HAND_H) hy = LCD_HEIGHT - HAND_H;
-    if (hx + HAND_W > 218 && hy < 24) hy = 24;
 
     uint16_t c_skin = to_be565(0xFDB5); // あたたかい肌色/ピーチ
     uint16_t c_edge = to_be565(COLOR_WHITE);
