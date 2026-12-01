@@ -114,6 +114,12 @@ void display_clear_sleeping(spi_device_handle_t spi);
 void display_draw_petting(spi_device_handle_t spi, int tx, int ty, int64_t now_ms);
 void display_clear_petting(spi_device_handle_t spi);
 
+// じゃんけんタッチボタン UI (顔の下 y=176..235 に グー / チョキ / パー / やめる を表示)
+// pressed_idx: -1=通常, 0=グー, 1=チョキ, 2=パー, 3=やめる
+void display_draw_janken_ui(spi_device_handle_t spi, int pressed_idx);
+void display_clear_janken_ui(spi_device_handle_t spi);
+int  display_janken_hit_test(int tx, int ty);
+
 // 拡大した UTF-8 文字列描画 (1バイト/3バイト日本語混在)
 void display_draw_string_utf8_scaled(spi_device_handle_t spi, int x, int y, const char *str, int scale, uint16_t color, uint16_t bg_color);
 
@@ -135,4 +141,5 @@ void display_draw_listening(spi_device_handle_t spi, int64_t now_ms, int mic_lev
 void display_clear_listening(spi_device_handle_t spi);
 
 extern volatile bool g_balloon_active;
+extern volatile bool g_janken_ui_visible;
 extern bool g_lips_open;  // 口パク中フラグ (display_draw_mouth_open で管理)

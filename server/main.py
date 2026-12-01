@@ -387,7 +387,11 @@ class MeeboHub:
                 async def _kana_lookup(word: str) -> str:
                     return await asyncio.to_thread(tts.get_kana, word)
 
+                was_janken_ui = self.games.is_janken_ui_active()
                 game_res = await self.games.handle_turn(transcript, user_name=active_user, reading_fn=_kana_lookup)
+                now_janken_ui = self.games.is_janken_ui_active()
+                if now_janken_ui != was_janken_ui:
+                    await self.send_json({"type": "janken_ui", "active": now_janken_ui})
                 if game_res.handled:
                     gpcm = await asyncio.to_thread(tts.synthesize_pcm16, game_res.reply, False)
                     if gpcm:
@@ -407,6 +411,8 @@ class MeeboHub:
                         await self.send_json(gpayload)
                         await self.send_pcm_stream(gpcm)
                         await self.send_json({"type": "speech_end"})
+                        if now_janken_ui:
+                            await self.send_json({"type": "janken_ui", "active": True})
                         total_ms = int((time.perf_counter() - t_start) * 1000)
                         self.add_log("assistant", game_res.reply, {"stt_ms": stt_ms, "total_ms": total_ms, "game": self.games.active_game or "done"})
                         asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
@@ -937,6 +943,24 @@ async def ws_meebo(websocket: WebSocket):
                             f"なでなで大好きだよ、{who}！",
                         ]
                         await hub.speak_text(random.choice(pet_lines), emotion="happy", mood="happy", role="assistant")
+
+                elif mtype == "janken_choice":
+                    hand = str(data.get("hand") or "").strip().lower()
+                    who = (voice_id.last_result or {}).get("speaker") or config.USER_NAME
+                    gres = hub.games.handle_janken_choice(hand, user_name=who)
+                    await hub.send_json({"type": "janken_ui", "active": hub.games.is_janken_ui_active()})
+                    if gres.handled:
+                        label_map = {"rock": "グー(タッチ)", "scissors": "チョキ(タッチ)", "paper": "パー(タッチ)", "quit": "やめる(タッチ)"}
+                        u_txt = label_map.get(hand, hand)
+                        hub.add_log("user", u_txt, {"touch": True})
+                        await hub.speak_text(
+                            gres.reply,
+                            emotion=gres.emotion,
+                            role="assistant",
+                            mood=gres.mood,
+                            scene=gres.scene or None,
+                        )
+                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, u_txt, gres.reply, who))
 
                 elif mtype == "ping":
                     await hub.send_json({"type": "pong"})

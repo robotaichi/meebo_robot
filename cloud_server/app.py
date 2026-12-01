@@ -549,13 +549,19 @@ async def ws_meebo_cloud(websocket: WebSocket):
                 return
 
             # 確定判定ゲーム (じゃんけん / あっち向いてホイ / しりとり)
+            was_jui = games.is_janken_ui_active()
             gres = await games.handle_turn(
                 transcript,
                 user_name=USER_NAME,
                 reading_fn=lambda w: gemini_reading(http_client, w),
             )
+            now_jui = games.is_janken_ui_active()
+            if now_jui != was_jui:
+                await send_json({"type": "janken_ui", "active": now_jui})
             if gres.handled:
                 await speak(gres.reply, emotion=gres.emotion, mood=gres.mood, scene=gres.scene or "none")
+                if now_jui:
+                    await send_json({"type": "janken_ui", "active": True})
                 asyncio.create_task(push_sheets_turn(http_client, transcript, gres.reply))
                 return
 
@@ -641,6 +647,13 @@ async def ws_meebo_cloud(websocket: WebSocket):
                     audio_buf.clear()
                     if len(pcm) >= 6400 and not is_busy:
                         asyncio.create_task(handle_audio(pcm))
+                elif mtype == "janken_choice":
+                    hand = str(data.get("hand") or "").strip().lower()
+                    gres = games.handle_janken_choice(hand, user_name=USER_NAME)
+                    await send_json({"type": "janken_ui", "active": games.is_janken_ui_active()})
+                    if gres.handled and not is_busy:
+                        asyncio.create_task(speak(gres.reply, emotion=gres.emotion, mood=gres.mood, scene=gres.scene or "none"))
+                        asyncio.create_task(push_sheets_turn(http_client, f"じゃんけん({hand})", gres.reply))
                 elif mtype == "ping":
                     await send_json({"type": "pong"})
 

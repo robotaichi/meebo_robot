@@ -390,6 +390,11 @@ static void handle_server_json(const char *json_str)
         bool is_sl = (sl && cJSON_IsBool(sl) && cJSON_IsTrue(sl));
         ESP_LOGI(TAG, "Server sleep command -> %d", is_sl);
         push_event(RT_EVENT_SLEEP, "", is_sl);
+    } else if (strcmp(t, "janken_ui") == 0) {
+        cJSON *act = cJSON_GetObjectItem(root, "active");
+        bool is_act = (act && cJSON_IsBool(act) && cJSON_IsTrue(act));
+        ESP_LOGI(TAG, "Server janken_ui -> %d", is_act);
+        push_event(RT_EVENT_JANKEN_UI, "", is_act);
     } else if (strcmp(t, "speech_text") == 0) {
         cJSON *tx = cJSON_GetObjectItem(root, "text");
         cJSON *du = cJSON_GetObjectItem(root, "duration_ms");
@@ -1043,4 +1048,12 @@ void realtime_send_sleep_state(bool sleeping)
 {
     ws_send_text_safe(sleeping ? "{\"type\":\"sleep\",\"sleeping\":true}"
                                : "{\"type\":\"sleep\",\"sleeping\":false}");
+}
+
+void realtime_send_janken_choice(const char *hand)
+{
+    if (!hand || !hand[0]) return;
+    char msg[64];
+    snprintf(msg, sizeof(msg), "{\"type\":\"janken_choice\",\"hand\":\"%s\"}", hand);
+    ws_send_text_safe(msg);
 }

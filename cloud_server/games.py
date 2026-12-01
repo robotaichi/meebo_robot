@@ -239,8 +239,9 @@ def parse_direction(text: str) -> Optional[str]:
 def _is_exit_command(text: str) -> bool:
     hira = katakana_to_hiragana(text)
     return any(k in hira or k in text for k in (
-        "やめる", "やめよう", "おわり", "おわろう", "終了", "もういい", "もうやめ",
-        "またね", "ありがとう", "つぎはべつ", "ゲーム終了", "ゲームおわり",
+        "やめ", "辞め", "おわ", "終わ", "終了", "もういい", "おしまい",
+        "ストップ", "すとっぷ", "キャンセル", "きゃんせる", "またね", "バイバイ",
+        "ばいばい", "ありがとう", "別の話", "他の話", "つぎはべつ",
     ))
 
 
@@ -315,6 +316,32 @@ class GameManager:
     def is_active(self) -> bool:
         self._check_timeout()
         return self.active_game is not None
+
+    def is_janken_ui_active(self) -> bool:
+        self._check_timeout()
+        return self.active_game == "janken"
+
+    def handle_janken_choice(self, hand: str, user_name: str = "") -> GameResult:
+        """CoreS3 画面下の グー/チョキ/パー/やめる タッチボタン入力を即座に確定判定する。"""
+        call = f"{user_name}" if user_name else "きみ"
+        h = (hand or "").strip().lower()
+        if h == "quit":
+            summary = f"{self.janken_user_wins}勝{self.janken_meebo_wins}敗"
+            if self.janken_draws:
+                summary += f"{self.janken_draws}分け"
+            self.reset()
+            return GameResult(
+                handled=True,
+                reply=f"じゃんけんおしまいにしよう！結果は{call}の{summary}だったね。楽しかったよ！",
+                mood="happy",
+                emotion="happy",
+            )
+        if h in (HAND_ROCK, HAND_SCISSORS, HAND_PAPER):
+            if self.active_game != "janken":
+                self.reset()
+                self.active_game = "janken"
+            return self._play_janken_round(h, call)
+        return GameResult(handled=False)
 
     async def handle_turn(
         self,
@@ -427,13 +454,16 @@ class GameManager:
                 mood="happy",
                 emotion="happy",
             )
-        # ゲームと無関係な長い質問 (天気・時間・歌など) はゲームを自動終了して通常会話へ通す
-        if any(k in text for k in ("天気", "何時", "何日", "歌", "バッテリー", "充電", "おやすみ")):
+        # ゲームと無関係な質問・話題 (天気・時間・歌・接続確認・一般質問など) は自動でじゃんけん終了して通常会話へ通す
+        if any(k in text for k in (
+            "天気", "何時", "何日", "歌", "バッテリー", "充電", "おやすみ", "お祝い",
+            "サーバー", "つなが", "接続", "Wi-Fi", "ワイファイ", "教えて", "どう", "？", "?",
+        )):
             self.reset()
             return GameResult(handled=False)
         return GameResult(
             handled=True,
-            reply="グー、チョキ、パーのどれを出したか教えてね！やめる時は「やめる」って言ってね。",
+            reply="画面の下のグー、チョキ、パーをタッチするか、声で教えてね！やめる時は「やめる」を押してね。",
             mood="normal",
         )
 

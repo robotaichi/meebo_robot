@@ -81,6 +81,7 @@ static display_scene_t g_scene = DISPLAY_SCENE_NONE;
 static int64_t         g_scene_until_ms = 0;
 static int64_t         g_mood_until_ms = 0;
 static bool            g_pending_sleep = false;
+static bool            g_janken_ui_active = false;
 static bool            g_petting_now = false;
 static int64_t         g_last_pet_notify_ms = 0;
 
@@ -325,6 +326,11 @@ static void robot_main_task(void *pvParameters)
                         display_clear_sleeping(lcd_spi);
                     }
                 }
+            } else if (ev.type == RT_EVENT_JANKEN_UI) {
+                g_janken_ui_active = ev.happy;
+                if (!g_janken_ui_active && !settings_is_open()) {
+                    display_clear_janken_ui(lcd_spi);
+                }
             } else if (ev.type == RT_EVENT_SPEECH_TEXT) {
                 strncpy(g_response_text, ev.text, sizeof(g_response_text) - 1);
                 g_response_text[sizeof(g_response_text) - 1] = '\0';
@@ -415,6 +421,8 @@ static void robot_main_task(void *pvParameters)
                 display_clear_mood(lcd_spi);
                 display_clear_scene(lcd_spi);
                 display_clear_petting(lcd_spi);
+                display_clear_janken_ui(lcd_spi);
+                g_janken_ui_active = false;
                 g_mood = DISPLAY_MOOD_NORMAL;
                 g_scene = DISPLAY_SCENE_NONE;
                 display_draw_sleeping(lcd_spi, now_ms);
@@ -649,6 +657,13 @@ static void robot_main_task(void *pvParameters)
                 }
             }
             else if (g_state == ROBOT_STATE_IDLE) {
+                // じゃんけん中かつ吹き出し非表示時: 顔の下に グー/チョキ/パー/やめる タッチボタンを表示！
+                if (!realtime_is_connected() && g_janken_ui_active) {
+                    g_janken_ui_active = false;
+                    display_clear_janken_ui(lcd_spi);
+                } else if (g_janken_ui_active && !g_janken_ui_visible && !g_balloon_active && !is_sleeping) {
+                    display_draw_janken_ui(lcd_spi, -1);
+                }
                 if (is_sleeping || g_petting_now) {
                     // おやすみ中・なでなで中はそれぞれの専用描画を維持
                 } else if (g_scene == DISPLAY_SCENE_TYPHOON) {
@@ -735,12 +750,13 @@ static void robot_main_task(void *pvParameters)
             continue;
         }
 
-        // タッチ処理: 上端スワイプダウン=設定 / 右上アイコン=Wi-Fi&電池 / 顔タッチ=なでなで (タッチ録音は廃止)
+        // タッチ処理: 上端スワイプダウン=設定 / 右上アイコン=サーバー&Wi-Fi&電池 / じゃんけんボタン / 顔タッチ=なでなで
         static int     s_tap_sx = 0, s_tap_sy = 0;
         static int64_t s_touch_start_ms = 0;
         static bool    s_tap_moved = false;
         static bool    s_tap_settings_fired = false;
         static bool    s_sleep_wake_fired = false;
+        static int     s_janken_pressed = -1;
 
         if (touched && !was_touched) {
             s_tap_sx = tx;
@@ -749,6 +765,15 @@ static void robot_main_task(void *pvParameters)
             s_tap_moved = false;
             s_tap_settings_fired = false;
             s_sleep_wake_fired = false;
+            s_janken_pressed = -1;
+            // じゃんけんタッチボタン押下判定 (即座にハイライト表示)
+            if (g_janken_ui_visible && g_state == ROBOT_STATE_IDLE && !is_sleeping) {
+                int jhit = display_janken_hit_test(tx, ty);
+                if (jhit >= 0) {
+                    s_janken_pressed = jhit;
+                    display_draw_janken_ui(lcd_spi, jhit);
+                }
+            }
         }
         if (touched) {
             int dx = tx - s_tap_sx;
@@ -765,6 +790,7 @@ static void robot_main_task(void *pvParameters)
                     g_petting_now = false;
                     display_clear_petting(lcd_spi);
                 }
+                display_clear_janken_ui(lcd_spi);
                 settings_open(lcd_spi);
                 was_touched = touched;
                 vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
@@ -783,7 +809,9 @@ static void robot_main_task(void *pvParameters)
                 }
             }
             // 通常時: 顔エリアへのタッチ＆なでなで → タッチ位置に手のアイコン＋照れ笑顔＆ハート ♥
-            else if (!(s_tap_sx >= 220 && s_tap_sy <= 30) && s_tap_sy > 30 &&
+            // (じゃんけんボタン押下中はなでなで発動しない)
+            else if (s_janken_pressed < 0 && !(s_tap_sx >= 220 && s_tap_sy <= 30) && s_tap_sy > 30 &&
+                     !(g_janken_ui_visible && s_tap_sy >= 170) &&
                      (g_state == ROBOT_STATE_IDLE || g_state == ROBOT_STATE_THINKING_VOICEVOX)) {
                 g_petting_now = true;
                 display_draw_petting(lcd_spi, tx, ty, now_ms);
@@ -792,7 +820,21 @@ static void robot_main_task(void *pvParameters)
 
         // 指を離した瞬間
         if (!touched && was_touched) {
-            if (g_petting_now) {
+            if (s_janken_pressed >= 0) {
+                static const char *const k_janken_hands[4] = { "rock", "scissors", "paper", "quit" };
+                int chosen = s_janken_pressed;
+                s_janken_pressed = -1;
+                ESP_LOGI(TAG, "Janken touch button -> %s", k_janken_hands[chosen]);
+                if (chosen == 3) {
+                    g_janken_ui_active = false;
+                    display_clear_janken_ui(lcd_spi);
+                } else {
+                    display_draw_janken_ui(lcd_spi, -1);
+                }
+                if (realtime_is_connected()) {
+                    realtime_send_janken_choice(k_janken_hands[chosen]);
+                }
+            } else if (g_petting_now) {
                 g_petting_now = false;
                 display_clear_petting(lcd_spi);
                 g_mood = DISPLAY_MOOD_HAPPY;

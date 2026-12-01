@@ -378,6 +378,22 @@ git checkout <タグ名>
   - v3.4.2 へ戻す: `git checkout release/v3.4.2-stt-weather-sing-fix`
   - v3.4.1 へ戻す: `git checkout release/v3.4.1-gemini-3.5-flash`
 
+### [Release v3.5] 2026-12-01 23:14 — ノーマル顔調和の笑顔/泣き顔/怒り顔＆夜空演出洗練・画面タッチじゃんけんUI・じゃんけん終了バグ修正
+- **Git タグ**: `release/v3.5-refined-faces-touch-janken`
+- **変更ファイル**:
+  - `firmware/main/display.h`, `firmware/main/display.c`:
+    - **笑顔・泣き顔・怒り顔の造形を洗練**: ノーマル顔の愛らしい丸楕円 (`rx=21, ry=25`) シルエットをベースに、滑らかな三日月笑顔目・うるうる曲線ハイライト＆しずく涙の泣き顔・丸みを残した可愛いプンプン怒り目＆丸カーブ💢・丸キャップ口へ統一
+    - **夜空アニメーション (`DISPLAY_SCENE_NIGHT`) 洗練**: 月光ハロー付き三日月＋寄り添う小星＋奥行きのある星くず＋滑らかに瞬く4点ダイヤ星＋定期的な流れ星＋顔下エリアの深い藍色シルエット丘＆星あかりへ刷新
+    - **画面下部タッチじゃんけん UI (`y=176..235`)**: じゃんけん中に顔の下へ ✊グー / ✌️チョキ / 🖐パー / ✕やめる の4つの角丸タッチカードを表示（押下ハイライト付き）
+  - `firmware/main/realtime.h`, `firmware/main/realtime.c`, `firmware/main/main.c`:
+    - `RT_EVENT_JANKEN_UI` 受信と `realtime_send_janken_choice()` 送信、タッチボタン判定・なでなで干渉防止を実装
+  - `server/games.py`, `cloud_server/games.py`, `server/main.py`, `cloud_server/app.py`:
+    - `janken_ui` / `janken_choice` 双方向プロトコルを自宅サーバー・24時間クラウドサーバーの両方に実装
+    - 「やめます」「やめました」「やめて」「おわり」「ストップ」等の終了語を完全認識＆無関係な質問時は自動終了して通常会話へ戻すよう修正
+- **ロールバック方法**:
+  - v3.5 へ戻す: `git checkout release/v3.5-refined-faces-touch-janken`
+  - v3.4.2 へ戻す: `git checkout release/v3.4.2-stt-weather-sing-fix`
+
 
 
 
