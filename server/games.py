@@ -280,6 +280,8 @@ class GameResult:
     mood: str = "normal"
     scene: str = ""
     emotion: str = "normal"
+    meebo_hand: str = ""       # "rock" | "scissors" | "paper" | ""
+    janken_result: str = ""    # "user_win" | "meebo_win" | "draw" | ""
 
 
 @dataclass
@@ -326,13 +328,12 @@ class GameManager:
         call = f"{user_name}" if user_name else "きみ"
         h = (hand or "").strip().lower()
         if h == "quit":
-            summary = f"{self.janken_user_wins}勝{self.janken_meebo_wins}敗"
-            if self.janken_draws:
-                summary += f"{self.janken_draws}分け"
+            total = self.janken_user_wins + self.janken_meebo_wins + self.janken_draws
+            summary = f"{self.janken_user_wins}勝{self.janken_meebo_wins}敗！" if total > 0 else ""
             self.reset()
             return GameResult(
                 handled=True,
-                reply=f"じゃんけんおしまいにしよう！結果は{call}の{summary}だったね。楽しかったよ！",
+                reply=f"{summary}楽しかったね、また遊ぼう！",
                 mood="happy",
                 emotion="happy",
             )
@@ -365,13 +366,12 @@ class GameManager:
         if self.active_game and _is_exit_command(t):
             game = self.active_game
             if game in ("janken", "acchi"):
-                summary = f"{self.janken_user_wins}勝{self.janken_meebo_wins}敗"
-                if self.janken_draws:
-                    summary += f"{self.janken_draws}分け"
+                total = self.janken_user_wins + self.janken_meebo_wins + self.janken_draws
+                summary = f"{self.janken_user_wins}勝{self.janken_meebo_wins}敗！" if total > 0 else ""
                 self.reset()
                 return GameResult(
                     handled=True,
-                    reply=f"じゃんけんおしまいにしよう！結果は{call}の{summary}だったね。また遊ぼうね！",
+                    reply=f"{summary}楽しかったね、また遊ぼう！",
                     mood="happy",
                     emotion="happy",
                 )
@@ -410,7 +410,7 @@ class GameManager:
                 return self._play_janken_round(hand, call)
             return GameResult(
                 handled=True,
-                reply="いいよ、じゃんけんしよう！最初はグー、じゃんけんぽん！グー、チョキ、パーのどれを出した？",
+                reply="じゃんけん、ぽん！",
                 mood="happy",
                 emotion="happy",
             )
@@ -450,7 +450,7 @@ class GameManager:
         if any(k in hira for k in ("もういっかい", "もう1回", "もう一回", "つぎ", "次", "いくよ", "ぽん", "ポン")):
             return GameResult(
                 handled=True,
-                reply="いくよー！最初はグー、じゃんけんぽん！何を出した？",
+                reply="じゃんけん、ぽん！",
                 mood="happy",
                 emotion="happy",
             )
@@ -463,7 +463,7 @@ class GameManager:
             return GameResult(handled=False)
         return GameResult(
             handled=True,
-            reply="画面の下のグー、チョキ、パーをタッチするか、声で教えてね！やめる時は「やめる」を押してね。",
+            reply="グー、チョキ、パーどれ？",
             mood="normal",
         )
 
@@ -479,9 +479,11 @@ class GameManager:
             self.janken_draws += 1
             return GameResult(
                 handled=True,
-                reply=f"{call}は{u_ja}で、ミーボも{m_ja}だったよ！あいこでしょ！次は何を出す？",
+                reply="あいこでしょ！",
                 mood="normal",
                 emotion="normal",
+                meebo_hand=meebo_hand,
+                janken_result="draw",
             )
         elif res == "user_win":
             self.janken_user_wins += 1
@@ -490,16 +492,20 @@ class GameManager:
                 self.acchi_attacker = "user"
                 return GameResult(
                     handled=True,
-                    reply=f"{call}の{u_ja}、ミーボは{m_ja}！{call}の勝ち！あっち向いてホイ、上下左右どっちを指す？",
+                    reply=f"{call}の勝ち！あっち向いてホイ、どっち？",
                     mood="happy",
                     emotion="happy",
+                    meebo_hand=meebo_hand,
+                    janken_result="user_win",
                 )
             return GameResult(
                 handled=True,
-                reply=f"{call}の{u_ja}に対して、ミーボは{m_ja}だったよ！{call}の勝ち！すごいね！もう一回やる？",
+                reply=f"{call}の勝ち！すごい！",
                 mood="happy",
                 scene="celebrate",
                 emotion="happy",
+                meebo_hand=meebo_hand,
+                janken_result="user_win",
             )
         else:
             self.janken_meebo_wins += 1
@@ -508,15 +514,19 @@ class GameManager:
                 self.acchi_attacker = "meebo"
                 return GameResult(
                     handled=True,
-                    reply=f"{call}の{u_ja}に対して、ミーボは{m_ja}！ミーボの勝ち！あっち向いてホイ、上下左右どっちを向く？",
+                    reply="ミーボの勝ち！あっち向いてホイ、どっち？",
                     mood="happy",
                     emotion="happy",
+                    meebo_hand=meebo_hand,
+                    janken_result="meebo_win",
                 )
             return GameResult(
                 handled=True,
-                reply=f"{call}の{u_ja}に対して、ミーボは{m_ja}を出したよ！やったー、ミーボの勝ち！もう一回勝負する？",
+                reply="やったー、ミーボの勝ち！",
                 mood="happy",
                 emotion="happy",
+                meebo_hand=meebo_hand,
+                janken_result="meebo_win",
             )
 
     def _handle_acchi_turn(self, text: str, call: str) -> GameResult:

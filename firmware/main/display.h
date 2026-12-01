@@ -120,6 +120,11 @@ void display_draw_janken_ui(spi_device_handle_t spi, int pressed_idx);
 void display_clear_janken_ui(spi_device_handle_t spi);
 int  display_janken_hit_test(int tx, int ty);
 
+// ミーボが出したじゃんけんの手アイコン (顔右側 x=260..313, y=72..135 に大きく表示)
+// hand: 0=消去, 1=グー, 2=チョキ, 3=パー / result: 0=なし, 1=ユーザー勝ち, 2=ミーボ勝ち, 3=あいこ
+void display_draw_janken_meebo_hand(spi_device_handle_t spi, int hand, int result);
+void display_clear_janken_meebo_hand(spi_device_handle_t spi);
+
 // 拡大した UTF-8 文字列描画 (1バイト/3バイト日本語混在)
 void display_draw_string_utf8_scaled(spi_device_handle_t spi, int x, int y, const char *str, int scale, uint16_t color, uint16_t bg_color);
 

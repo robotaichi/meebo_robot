@@ -42,6 +42,7 @@ static void display_draw_balloon_internal(spi_device_handle_t spi, const char *t
 
 volatile bool g_balloon_active = false;
 volatile bool g_janken_ui_visible = false;
+static volatile bool s_janken_hand_visible = false;
 
 // ── 顔パーツ座標 (目の大きさをほんの少し小さく 42x50 に調整) ──
 #define EYE_W      42
@@ -1320,34 +1321,29 @@ static int64_t        s_mood_last_ms = 0;
 
 static void draw_mood_eyes_happy(spi_device_handle_t spi, int box_cx, int box_cy, int bounce_y)
 {
-    // ノーマルの愛らしい楕円目 (rx=21, ry=25) のシルエットを活かした、ふっくら滑らかな三日月笑顔目 (⌒)
+    // ノーマルの愛らしい丸楕円目 (rx=20, ry=22) のふっくら感をそのまま保ち、
+    // ほっぺがニコッと持ち上がって下端だけがやさしく丸く上がった自然な可愛い笑顔目 (不気味さゼロ!)
     uint16_t fg_be = to_be565(COLOR_WHITE);
     memset(s_think_eye_canvas, 0, sizeof(s_think_eye_canvas));
     int cx = THINK_EYE_W / 2;
-    int cy = THINK_EYE_H / 2 + 2 + bounce_y;
-    const float rx = 21.0f, ry = 23.0f;
-    // 下から大きな滑らかな円 (cy+19, r=23) でくり抜く → 上はふっくら厚く、両端が丸く可愛い理想の笑顔目！
-    const float cut_cy = (float)cy + 19.0f;
-    const float cut_r2 = 23.0f * 23.0f;
+    int cy = THINK_EYE_H / 2 + 1 + bounce_y;
+    const float rx = 20.0f, ry = 22.0f;
 
     for (int row = 0; row < THINK_EYE_H; row++) {
         float dy = (float)(row - cy);
-        float cdy = (float)row - cut_cy;
         for (int col = 0; col < THINK_EYE_W; col++) {
             float dx = (float)(col - cx);
-            float in_eye = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
-            if (in_eye <= 1.0f) {
-                float d2_cut = dx * dx + cdy * cdy;
-                if (d2_cut > cut_r2 && row <= cy + 6) {
-                    s_think_eye_canvas[row * THINK_EYE_W + col] = fg_be;
-                }
+            float e = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
+            if (e > 1.0f) continue;
+
+            // 下縁はほっぺに押されてほんのり 4px だけ上にカーブ (厚み21pxのふっくらドーム型!)
+            float u = dx / rx; // -1 .. +1
+            float bot_y = (float)cy + 7.0f - 4.5f * (1.0f - u * u);
+            if ((float)row <= bot_y) {
+                s_think_eye_canvas[row * THINK_EYE_W + col] = fg_be;
             }
         }
     }
-    // 左右の端を丸く整える小さなキャップ
-    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx - 18, cy + 3, 3, fg_be);
-    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + 18, cy + 3, 3, fg_be);
-
     spi_blit(spi, box_cx - THINK_EYE_W / 2, box_cy - THINK_EYE_H / 2,
              THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
 }
@@ -1506,10 +1502,10 @@ static void draw_mood_mouth(spi_device_handle_t spi, display_mood_t mood, int64_
     int cy = THINK_MOUTH_H / 2;
 
     if (mood == DISPLAY_MOOD_HAPPY) {
-        // ノーマル顔に調和する上品で丸みのあるニコッと口 (幅32px, r=2丸キャップ)
-        for (int dx = -16; dx <= 16; dx++) {
-            float u = (float)dx / 16.0f;
-            int dy = (int)roundf(5.5f * (1.0f - u * u)) - 3;
+        // ノーマル顔の一文字口になじむ、控えめで可愛い小さめほほえみ口 (幅26px, ゆるやか3.5pxカーブ)
+        for (int dx = -13; dx <= 13; dx++) {
+            float u = (float)dx / 13.0f;
+            int dy = (int)roundf(3.5f * (1.0f - u * u)) - 2;
             canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx + dx, cy + dy, 2, fg_be);
         }
     } else if (mood == DISPLAY_MOOD_SAD) {
@@ -2100,9 +2096,11 @@ void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t 
         spi_blit(spi, 0, sy, 218, 14, s_think_eye_canvas);
     }
 
-    // 左右マージン (全シーンで下まで連続描画!)
+    // 左右マージン (ミーボの手アイコン表示中は右マージンを上書きしない!)
     render_side_margin(spi, scene, true, now_ms, draw_bottom);
-    render_side_margin(spi, scene, false, now_ms, draw_bottom);
+    if (!s_janken_hand_visible) {
+        render_side_margin(spi, scene, false, now_ms, draw_bottom);
+    }
 
     // 顔の下エリア (吹き出し非表示時のみ描画して顔の下側までしっかり演出!)
     if (draw_bottom) {
@@ -2610,5 +2608,53 @@ int display_janken_hit_test(int tx, int ty)
         }
     }
     return -1;
+}
+
+// ── ミーボが出したじゃんけんの手アイコン (顔右側 x=260..313, y=72..137) ──
+void display_draw_janken_meebo_hand(spi_device_handle_t spi, int hand, int result)
+{
+    if (hand < 1 || hand > 3) {
+        display_clear_janken_meebo_hand(spi);
+        return;
+    }
+    lcd_lock();
+    s_janken_hand_visible = true;
+
+    // 結果に応じた枠色: 1=ユーザー勝ち(ピンク金), 2=ミーボ勝ち(ゴールド), 3=あいこ(シアン), 0=白
+    uint16_t bg_col = (result == 1) ? 0x3882 : ((result == 2) ? 0x39A0 : ((result == 3) ? 0x01EE : 0x18E3));
+    uint16_t bd_col = (result == 1) ? 0xFB56 : ((result == 2) ? 0xFFE0 : ((result == 3) ? 0x07FF : COLOR_WHITE));
+
+    const int bx = 260, by = 72, bw = 54, bh = 64;
+    display_fill_rect_internal(spi, bx - 1, by - 1, bw + 2, bh + 2, COLOR_BLACK);
+    draw_rounded_rect(spi, bx, by, bw, bh, 10, bg_col, bd_col);
+
+    // 32x30 手アイコン (hand: 1=rock->idx 0, 2=scissors->idx 1, 3=paper->idx 2)
+    draw_janken_icon_in_canvas(hand - 1, bg_col);
+    spi_blit(spi, bx + (bw - 32) / 2, by + 6, 32, 30, s_think_eye_canvas);
+
+    // 下に大きく手名ラベル (グー / チョキ / パー, scale=2 or 1)
+    static const char *const k_lbls[3] = { "グー", "チョキ", "パー" };
+    const char *lbl = k_lbls[hand - 1];
+    int scale = (hand == 2) ? 2 : 2;
+    int chars = (hand == 2) ? 3 : 2;
+    int tw = chars * 8 * scale;
+    if (tw > bw - 4) {
+        scale = 1;
+        tw = chars * 8;
+    }
+    int tx = bx + (bw - tw) / 2;
+    int ty = by + 42 + (scale == 1 ? 4 : 0);
+    display_draw_string_utf8_scaled_internal(spi, tx, ty, lbl, scale, COLOR_WHITE, bg_col);
+
+    lcd_unlock();
+}
+
+void display_clear_janken_meebo_hand(spi_device_handle_t spi)
+{
+    if (!s_janken_hand_visible) return;
+    s_janken_hand_visible = false;
+    lcd_lock();
+    display_fill_rect_internal(spi, 259, 71, 56, 66, COLOR_BLACK);
+    lcd_unlock();
 }
 

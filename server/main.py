@@ -390,8 +390,13 @@ class MeeboHub:
                 was_janken_ui = self.games.is_janken_ui_active()
                 game_res = await self.games.handle_turn(transcript, user_name=active_user, reading_fn=_kana_lookup)
                 now_janken_ui = self.games.is_janken_ui_active()
-                if now_janken_ui != was_janken_ui:
-                    await self.send_json({"type": "janken_ui", "active": now_janken_ui})
+                if now_janken_ui != was_janken_ui or game_res.meebo_hand:
+                    await self.send_json({
+                        "type": "janken_ui",
+                        "active": now_janken_ui,
+                        "meebo_hand": game_res.meebo_hand,
+                        "result": game_res.janken_result,
+                    })
                 if game_res.handled:
                     gpcm = await asyncio.to_thread(tts.synthesize_pcm16, game_res.reply, False)
                     if gpcm:
@@ -412,7 +417,12 @@ class MeeboHub:
                         await self.send_pcm_stream(gpcm)
                         await self.send_json({"type": "speech_end"})
                         if now_janken_ui:
-                            await self.send_json({"type": "janken_ui", "active": True})
+                            await self.send_json({
+                                "type": "janken_ui",
+                                "active": True,
+                                "meebo_hand": game_res.meebo_hand,
+                                "result": game_res.janken_result,
+                            })
                         total_ms = int((time.perf_counter() - t_start) * 1000)
                         self.add_log("assistant", game_res.reply, {"stt_ms": stt_ms, "total_ms": total_ms, "game": self.games.active_game or "done"})
                         asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
@@ -948,7 +958,12 @@ async def ws_meebo(websocket: WebSocket):
                     hand = str(data.get("hand") or "").strip().lower()
                     who = (voice_id.last_result or {}).get("speaker") or config.USER_NAME
                     gres = hub.games.handle_janken_choice(hand, user_name=who)
-                    await hub.send_json({"type": "janken_ui", "active": hub.games.is_janken_ui_active()})
+                    await hub.send_json({
+                        "type": "janken_ui",
+                        "active": hub.games.is_janken_ui_active(),
+                        "meebo_hand": gres.meebo_hand,
+                        "result": gres.janken_result,
+                    })
                     if gres.handled:
                         label_map = {"rock": "グー(タッチ)", "scissors": "チョキ(タッチ)", "paper": "パー(タッチ)", "quit": "やめる(タッチ)"}
                         u_txt = label_map.get(hand, hand)

@@ -556,12 +556,22 @@ async def ws_meebo_cloud(websocket: WebSocket):
                 reading_fn=lambda w: gemini_reading(http_client, w),
             )
             now_jui = games.is_janken_ui_active()
-            if now_jui != was_jui:
-                await send_json({"type": "janken_ui", "active": now_jui})
+            if now_jui != was_jui or gres.meebo_hand:
+                await send_json({
+                    "type": "janken_ui",
+                    "active": now_jui,
+                    "meebo_hand": gres.meebo_hand,
+                    "result": gres.janken_result,
+                })
             if gres.handled:
                 await speak(gres.reply, emotion=gres.emotion, mood=gres.mood, scene=gres.scene or "none")
                 if now_jui:
-                    await send_json({"type": "janken_ui", "active": True})
+                    await send_json({
+                        "type": "janken_ui",
+                        "active": True,
+                        "meebo_hand": gres.meebo_hand,
+                        "result": gres.janken_result,
+                    })
                 asyncio.create_task(push_sheets_turn(http_client, transcript, gres.reply))
                 return
 
@@ -650,7 +660,12 @@ async def ws_meebo_cloud(websocket: WebSocket):
                 elif mtype == "janken_choice":
                     hand = str(data.get("hand") or "").strip().lower()
                     gres = games.handle_janken_choice(hand, user_name=USER_NAME)
-                    await send_json({"type": "janken_ui", "active": games.is_janken_ui_active()})
+                    await send_json({
+                        "type": "janken_ui",
+                        "active": games.is_janken_ui_active(),
+                        "meebo_hand": gres.meebo_hand,
+                        "result": gres.janken_result,
+                    })
                     if gres.handled and not is_busy:
                         asyncio.create_task(speak(gres.reply, emotion=gres.emotion, mood=gres.mood, scene=gres.scene or "none"))
                         asyncio.create_task(push_sheets_turn(http_client, f"じゃんけん({hand})", gres.reply))

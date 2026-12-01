@@ -394,6 +394,20 @@ git checkout <タグ名>
   - v3.5 へ戻す: `git checkout release/v3.5-refined-faces-touch-janken`
   - v3.4.2 へ戻す: `git checkout release/v3.4.2-stt-weather-sing-fix`
 
+### [Release v3.5.1] 2026-12-01 23:24 — 笑顔の不気味さ解消（ふっくら丸ドーム笑顔目）・ミーボのじゃんけん手アイコン表示＆セリフ短縮
+- **Git タグ**: `release/v3.5.1-cute-smile-janken-hand`
+- **変更ファイル**:
+  - `firmware/main/display.h`, `firmware/main/display.c`:
+    - 笑顔目を細い三日月カットから、ノーマル丸楕円目のふっくら感を保ったままほっぺに押されて下縁だけ 4.5px 柔らかく持ち上がる **ふっくらドーム型笑顔目**＋控えめ可愛い小さめほほえみ口へ刷新（不気味さを完全解消）
+    - ミーボが出したじゃんけんの手アイコンを大きく表示する `display_draw_janken_meebo_hand()` を顔右側 (`x=260..313, y=72..135`) に追加（勝敗に応じた枠色＋✊/✌️/🖐＋ラベル表示）
+  - `firmware/main/realtime.c`, `firmware/main/main.c`:
+    - `janken_ui` パケットの `meebo_hand` / `result` を受信して即座にミーボの手アイコンを描画・終了時に自動消去
+  - `server/games.py`, `cloud_server/games.py`, `server/main.py`, `cloud_server/app.py`:
+    - じゃんけんセリフを「じゃんけん、ぽん！」「あいこでしょ！」「たいちの勝ち！すごい！」「やったー、ミーボの勝ち！」へ大幅短縮し、見てすぐわかるテンポの良いじゃんけんへ改善
+- **ロールバック方法**:
+  - v3.5.1 へ戻す: `git checkout release/v3.5.1-cute-smile-janken-hand`
+  - v3.5 へ戻す: `git checkout release/v3.5-refined-faces-touch-janken`
+
 
 
 

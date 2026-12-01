@@ -328,8 +328,15 @@ static void robot_main_task(void *pvParameters)
                 }
             } else if (ev.type == RT_EVENT_JANKEN_UI) {
                 g_janken_ui_active = ev.happy;
-                if (!g_janken_ui_active && !settings_is_open()) {
-                    display_clear_janken_ui(lcd_spi);
+                if (!settings_is_open()) {
+                    if (!g_janken_ui_active) {
+                        display_clear_janken_ui(lcd_spi);
+                        display_clear_janken_meebo_hand(lcd_spi);
+                    } else if (ev.mood >= 1 && ev.mood <= 3) {
+                        display_draw_janken_meebo_hand(lcd_spi, ev.mood, ev.scene);
+                    } else {
+                        display_clear_janken_meebo_hand(lcd_spi);
+                    }
                 }
             } else if (ev.type == RT_EVENT_SPEECH_TEXT) {
                 strncpy(g_response_text, ev.text, sizeof(g_response_text) - 1);
@@ -422,6 +429,7 @@ static void robot_main_task(void *pvParameters)
                 display_clear_scene(lcd_spi);
                 display_clear_petting(lcd_spi);
                 display_clear_janken_ui(lcd_spi);
+                display_clear_janken_meebo_hand(lcd_spi);
                 g_janken_ui_active = false;
                 g_mood = DISPLAY_MOOD_NORMAL;
                 g_scene = DISPLAY_SCENE_NONE;
@@ -661,6 +669,7 @@ static void robot_main_task(void *pvParameters)
                 if (!realtime_is_connected() && g_janken_ui_active) {
                     g_janken_ui_active = false;
                     display_clear_janken_ui(lcd_spi);
+                    display_clear_janken_meebo_hand(lcd_spi);
                 } else if (g_janken_ui_active && !g_janken_ui_visible && !g_balloon_active && !is_sleeping) {
                     display_draw_janken_ui(lcd_spi, -1);
                 }
@@ -791,6 +800,7 @@ static void robot_main_task(void *pvParameters)
                     display_clear_petting(lcd_spi);
                 }
                 display_clear_janken_ui(lcd_spi);
+                display_clear_janken_meebo_hand(lcd_spi);
                 settings_open(lcd_spi);
                 was_touched = touched;
                 vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
@@ -828,6 +838,7 @@ static void robot_main_task(void *pvParameters)
                 if (chosen == 3) {
                     g_janken_ui_active = false;
                     display_clear_janken_ui(lcd_spi);
+                    display_clear_janken_meebo_hand(lcd_spi);
                 } else {
                     display_draw_janken_ui(lcd_spi, -1);
                 }
