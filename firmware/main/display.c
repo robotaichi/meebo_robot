@@ -2548,7 +2548,7 @@ static void draw_hand_at(spi_device_handle_t spi, int hx, int hy)
     if (hx > LCD_WIDTH - HAND_W) hx = LCD_WIDTH - HAND_W;
     if (hy < 0) hy = 0;
     if (hy > LCD_HEIGHT - HAND_H) hy = LCD_HEIGHT - HAND_H;
-    if (hx + HAND_W > 246 && hy < 24) hy = 24;
+    if (hx + HAND_W > 218 && hy < 24) hy = 24;
 
     uint16_t c_skin = to_be565(0xFDB5); // あたたかい肌色/ピーチ
     uint16_t c_edge = to_be565(COLOR_WHITE);

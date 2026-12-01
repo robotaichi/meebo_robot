@@ -404,9 +404,10 @@ static void robot_main_task(void *pvParameters)
                 display_draw_server_icon(lcd_spi, cur_srv_mode);
             }
 
-            // バッテリー残量ステータスアイコンの定期更新 (3秒ごとに実測反映、変化時のみ描画)
+            // バッテリー残量＆サーバー接続ステータスアイコンの定期更新 (3秒ごと、常時保護)
             if ((now_ms - last_bat_poll_ms) >= 3000) {
                 last_bat_poll_ms = now_ms;
+                display_draw_server_icon(lcd_spi, cur_srv_mode);
                 board_battery_t bat;
                 if (board_read_battery(&bat)) {
                     if (bat.pct != last_bat_pct || bat.charging != last_bat_chg ||
