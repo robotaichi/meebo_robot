@@ -1495,10 +1495,10 @@ static void draw_mood_mouth(spi_device_handle_t spi, display_mood_t mood, int64_
     int cy = THINK_MOUTH_H / 2;
 
     if (mood == DISPLAY_MOOD_HAPPY) {
-        // プレビュー採用デザイン C: 小さくて可愛い微笑み口 (幅28px, 深さ5.5px, r=2)
-        for (int dx = -14; dx <= 14; dx++) {
-            float u = (float)dx / 14.0f;
-            int dy = (int)roundf(5.5f * (1.0f - u * u)) - 2;
+        // 目のバランスにぴったり合う、のびやかで可愛い U字スマイル口 (幅44px, 深さ8px, r=2)
+        for (int dx = -22; dx <= 22; dx++) {
+            float u = (float)dx / 22.0f;
+            int dy = (int)roundf(8.0f * (1.0f - u * u)) - 4;
             canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx + dx, cy + dy, 2, fg_be);
         }
     } else if (mood == DISPLAY_MOOD_SAD) {
@@ -1817,6 +1817,62 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
             SKY_LINE(cstars[i][0] - r, cstars[i][1], cstars[i][0] + r, cstars[i][1], 1, c_gold);
             SKY_LINE(cstars[i][0], cstars[i][1] - r, cstars[i][0], cstars[i][1] + r, 1, c_gold);
         }
+    } else if (scene == DISPLAY_SCENE_SNOW) {
+        // 雪: ふんわり冬雲＋ゆらゆら舞い落ちる雪粒とキラキラ雪結晶 (❄)
+        uint16_t c_ice   = to_be565(0x9F7F); // ペールアイスブルー
+        uint16_t c_cloud = to_be565(0x636F); // やわらかい冬の雲
+        // 上部のふんわり雪雲
+        SKY_CIRC(36, 10, 12, c_cloud); SKY_CIRC(52, 8, 14, c_cloud); SKY_CIRC(68, 11, 11, c_cloud);
+        SKY_CIRC(142, 9, 13, c_cloud); SKY_CIRC(160, 7, 15, c_cloud); SKY_CIRC(178, 10, 12, c_cloud);
+        // 結晶つき雪片 (6個) + 細かい雪 (12個)
+        for (int i = 0; i < 18; i++) {
+            int sway = (int)(sinf((float)(tick + i * 7) * 0.14f) * 7.0f);
+            int sx = (i * 13 + 8 + sway) % 214;
+            if (sx < 2) sx += 210;
+            int sy = (tick * (1 + (i % 2)) + i * 11) % 54;
+            if (i % 3 == 0) {
+                // きらめく雪の結晶 (十字＋斜め)
+                SKY_LINE(sx - 3, sy, sx + 3, sy, 1, c_white);
+                SKY_LINE(sx, sy - 3, sx, sy + 3, 1, c_white);
+                SKY_PX(sx - 2, sy - 2, c_ice); SKY_PX(sx + 2, sy - 2, c_ice);
+                SKY_PX(sx - 2, sy + 2, c_ice); SKY_PX(sx + 2, sy + 2, c_ice);
+            } else {
+                SKY_CIRC(sx, sy, (i % 2 == 0) ? 2 : 1, (i % 4 == 1) ? c_ice : c_white);
+            }
+        }
+    } else if (scene == DISPLAY_SCENE_THUNDER) {
+        // 雷・雷雨: 暗い雷雲＋ピカッと走る黄色と白の稲妻⚡＋激しい斜め雨！
+        uint16_t c_dark  = to_be565(0x2967); // 暗い雷雲
+        uint16_t c_dark2 = to_be565(0x422B); // 雲のハイライト
+        int flash_phase = (int)((now_ms / 85) % 28);
+        bool bolt1 = (flash_phase == 2 || flash_phase == 3 || flash_phase == 5);
+        bool bolt2 = (flash_phase == 16 || flash_phase == 17);
+        uint16_t cl_col = (bolt1 || bolt2) ? c_dark2 : c_dark;
+
+        // 濃い雷雲 (上部全体)
+        for (int cx = 18; cx <= 202; cx += 26) {
+            SKY_CIRC(cx, 12, 16, cl_col);
+            SKY_CIRC(cx + 12, 8, 13, c_dark);
+        }
+        // 激しい斜め雨
+        for (int i = 0; i < 16; i++) {
+            int rx = (i * 14 + 5) % 212;
+            int ry = 18 + ((tick * 5 + i * 13) % 38);
+            SKY_LINE(rx, ry, rx - 5, ry + 11, 1, c_cyan);
+        }
+        // ピカッと走るジグザグ稲妻 ⚡
+        if (bolt1) {
+            SKY_LINE(66, 16, 54, 30, 3, c_gold);
+            SKY_LINE(54, 30, 68, 34, 3, c_gold);
+            SKY_LINE(68, 34, 52, 53, 2, c_white);
+            SKY_LINE(66, 16, 56, 29, 1, c_white);
+        }
+        if (bolt2) {
+            SKY_LINE(162, 15, 174, 29, 3, c_gold);
+            SKY_LINE(174, 29, 158, 35, 3, c_gold);
+            SKY_LINE(158, 35, 172, 53, 2, c_white);
+            SKY_LINE(162, 15, 172, 28, 1, c_white);
+        }
     }
 
     #undef SKY_PX
@@ -1928,6 +1984,35 @@ static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, b
             if (r >= 2) canvas_px(s_think_eye_canvas, cw, ch, sx, sy, c_white);
             canvas_px(s_think_eye_canvas, cw, ch, (sx + 19) % (cw - 4) + 2, (sy + 23) % (ch - 4) + 2, c_dimst);
             canvas_px(s_think_eye_canvas, cw, ch, (sx + 33) % (cw - 4) + 2, (sy + 37) % (ch - 4) + 2, c_dimst);
+        } else if (scene == DISPLAY_SCENE_SNOW) {
+            // 雪: サイドをふわふわ舞い落ちる大小の雪片＆雪結晶
+            uint16_t c_ice = to_be565(0x9F7F);
+            for (int i = 0; i < 6; i++) {
+                int sway = (int)(sinf((float)(tick + i * 6 + part * 5) * 0.15f) * 5.0f);
+                int sx = 8 + ((i * 9 + sway + (is_left ? 0 : 13)) % (cw - 14));
+                if (sx < 4) sx += cw - 14;
+                int sy = (tick + i * 11 + part * 15) % ch;
+                if (i % 3 == 0) {
+                    canvas_line(s_think_eye_canvas, cw, ch, sx - 3, sy, sx + 3, sy, 1, c_white);
+                    canvas_line(s_think_eye_canvas, cw, ch, sx, sy - 3, sx, sy + 3, 1, c_white);
+                } else {
+                    canvas_circle(s_think_eye_canvas, cw, ch, sx, sy, (i % 2) ? 2 : 1, (i % 2) ? c_white : c_ice);
+                }
+            }
+        } else if (scene == DISPLAY_SCENE_THUNDER) {
+            // 雷雨: 激しい斜め雨 ＋ サイドを走る稲妻フラッシュ⚡
+            int flash_phase = (int)((now_ms / 85) % 28);
+            bool side_bolt = is_left ? (flash_phase == 3 || flash_phase == 5) : (flash_phase == 17);
+            for (int i = 0; i < 7; i++) {
+                int rx = 6 + (i * 8) % (cw - 8);
+                int ry = (tick * 5 + i * 17 + part * 11) % (ch + 14) - 7;
+                canvas_line(s_think_eye_canvas, cw, ch, rx, ry, rx - 5, ry + 12, 1, c_cyan);
+            }
+            if (side_bolt && part <= 1) {
+                canvas_line(s_think_eye_canvas, cw, ch, 26, 0, 14, 24, 3, c_gold);
+                canvas_line(s_think_eye_canvas, cw, ch, 14, 24, 34, 30, 3, c_gold);
+                canvas_line(s_think_eye_canvas, cw, ch, 34, 30, 18, 55, 2, c_white);
+            }
         } else if (scene == DISPLAY_SCENE_CELEBRATE) {
             if (part == 1) {
                 draw_cracker_in_box(s_think_eye_canvas, cw, ch, is_left, tick);
@@ -2024,6 +2109,46 @@ static void render_bottom_strip(spi_device_handle_t spi, display_scene_t scene, 
                 int sx = (i * 18 + tick / 2) % cw;
                 int sy = (tick + i * 11) % 48;
                 BOT_CIRC(sx, sy, (i % 3 == 0) ? 2 : 1, c_white);
+            }
+        } else if (scene == DISPLAY_SCENE_SNOW) {
+            // 雪: ふかふかの雪原＋可愛いミニ雪だるま (赤いマフラー＆にんじん鼻!) ＋舞う雪
+            uint16_t c_ice = to_be565(0xBDF7);
+            uint16_t c_red = to_be565(0xF800);
+            for (int x = 0; x < cw; x++) {
+                int h = 44 + (int)(sinf((float)x * 0.045f) * 3.0f);
+                BOT_RECT(x, h, 1, 60 - h, c_white);
+                BOT_RECT(x, h + 6, 1, 60 - (h + 6), c_ice);
+            }
+            // 可愛いミニ雪だるま (右下寄り x=166)
+            BOT_CIRC(166, 40, 10, c_white);
+            BOT_CIRC(166, 26, 7, c_white);
+            BOT_RECT(159, 32, 15, 3, c_red);     // 赤いマフラー
+            BOT_RECT(170, 34, 3, 7, c_red);      // マフラー垂れ
+            BOT_RECT(163, 24, 2, 2, 0x0000);     // 左目
+            BOT_RECT(168, 24, 2, 2, 0x0000);     // 右目
+            BOT_RECT(166, 26, 4, 2, c_orange);   // にんじん鼻
+            // 舞い落ちる雪
+            for (int i = 0; i < 14; i++) {
+                int sway = (int)(sinf((float)(tick + i * 5) * 0.16f) * 5.0f);
+                int sx = (i * 16 + sway + 6) % cw;
+                if (sx < 2) sx += cw - 4;
+                int sy = (tick + i * 9) % 44;
+                BOT_CIRC(sx, sy, (i % 3 == 0) ? 2 : 1, (i % 2) ? c_white : c_ice);
+            }
+        } else if (scene == DISPLAY_SCENE_THUNDER) {
+            // 雷雨: 激しい雨粒＋稲妻の閃光が映る水たまりと高速波紋！
+            int flash_phase = (int)((now_ms / 85) % 28);
+            bool flash = (flash_phase == 2 || flash_phase == 3 || flash_phase == 16 || flash_phase == 17);
+            for (int i = 0; i < 14; i++) {
+                int rx = (i * 15 + 6) % (cw - 6);
+                int ry = (tick * 5 + i * 13) % 46;
+                BOT_LINE(rx, ry, rx - 4, ry + 11, 1, flash ? c_white : c_cyan);
+            }
+            BOT_RECT(0, 49, cw, 11, flash ? to_be565(0x3297) : to_be565(0x012B));
+            static const int px[3] = { 38, 104, 170 };
+            for (int i = 0; i < 3; i++) {
+                int r = ((tick * 2 + i * 6) % 18) + 2;
+                BOT_RECT(px[i] - r, 52, r * 2, 2, flash ? c_gold : c_sky);
             }
         } else if (scene == DISPLAY_SCENE_NIGHT || scene == DISPLAY_SCENE_TANABATA) {
             // 顔の下エリア: 深い藍色のゆるやかな夜の丘シルエット＋ゆらめく星あかり・蛍の光

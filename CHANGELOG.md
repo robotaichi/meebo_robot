@@ -428,6 +428,19 @@ git checkout <タグ名>
   - v3.5.4 へ戻す: `git checkout release/v3.5.4-sad-angry-faces`
   - v3.5.3 へ戻す: `git checkout release/v3.5.3-nikkori-arch-smile`
 
+### [Release v3.6] 2026-12-01 23:41 — 雪＆雷/雷雨アニメーション追加・笑顔のU字口サイズ拡大調整
+- **Git タグ**: `release/v3.6-snow-thunder-smile-mouth`
+- **変更ファイル**:
+  - `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/realtime.c`, `firmware/main/main.c`:
+    - 笑顔の U 字口を幅 `28px` → **`44px`（深さ 8px）** へバランス良く拡大（`◠ ◠` 目はそのまま維持）
+    - **雪シーン (`DISPLAY_SCENE_SNOW`)** を追加：上部冬雲＋結晶付き雪片＋左右の舞う雪＋顔下エリアのふかふか雪原＆赤いマフラーのミニ雪だるま
+    - **雷・雷雨シーン (`DISPLAY_SCENE_THUNDER`)** を追加：暗い雷雲＋ピカッと走る黄色/白の稲妻⚡＋激しい斜め雨＋顔下エリアの稲妻反射つき水たまり＆波紋
+  - `server/mood_scene.py`, `cloud_server/app.py`:
+    - 会話文脈（「雪」「雪だるま」「吹雪」「雷」「雷雨」「カミナリ」「稲妻」等）および実際の Open-Meteo 天気（雪／雷雨）に応じて `snow` / `thunder` シーンを自動発動
+- **ロールバック方法**:
+  - v3.6 へ戻す: `git checkout release/v3.6-snow-thunder-smile-mouth`
+  - v3.5.4 へ戻す: `git checkout release/v3.5.4-sad-angry-faces`
+
 
 
 

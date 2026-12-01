@@ -96,6 +96,8 @@ typedef enum {
     DISPLAY_SCENE_RAIN,       // 雨: 傘＋ザーザー降る雨
     DISPLAY_SCENE_TYPHOON,    // 台風: ビュービュー強風＋渦巻き目(@_@)
     DISPLAY_SCENE_CELEBRATE,  // お祝い: 左右クラッカー＋紙吹雪＋キラキラ星
+    DISPLAY_SCENE_SNOW,       // 雪: ふんわり雪結晶＋雪原＆ミニ雪だるま
+    DISPLAY_SCENE_THUNDER,    // 雷・雷雨: 雷雲＋ピカッと走る稲妻⚡＋激しい雨
 } display_scene_t;
 
 // 気分アニメーション描画（IDLE/発話時の目・口・涙・💢を描画、mouth_busy=true時は口パクを優先）

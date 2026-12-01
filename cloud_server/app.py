@@ -307,8 +307,12 @@ def detect_cloud_scene(text: str) -> str:
         return "christmas"
     if any(k in text for k in ("七夕", "たなばた")):
         return "tanabata"
+    if any(k in text for k in ("雷雨", "雷", "かみなり", "カミナリ", "稲妻")):
+        return "thunder"
     if any(k in text for k in ("台風", "暴風")):
         return "typhoon"
+    if any(k in text for k in ("雪", "吹雪", "雪だるま")):
+        return "snow"
     if any(k in text for k in ("雨", "傘")):
         return "rain"
     if any(k in text for k in ("快晴", "晴れ", "いい天気")):

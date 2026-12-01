@@ -284,7 +284,7 @@ static void robot_main_task(void *pvParameters)
                         display_clear_mood(lcd_spi);
                     }
                 }
-                if (ev.scene > DISPLAY_SCENE_NONE && ev.scene <= DISPLAY_SCENE_CELEBRATE) {
+                if (ev.scene > DISPLAY_SCENE_NONE && ev.scene <= DISPLAY_SCENE_THUNDER) {
                     g_scene = (display_scene_t)ev.scene;
                     g_scene_until_ms = now_ms + (ev.duration_ms > 0 ? ev.duration_ms : 12000);
                 }
@@ -302,7 +302,7 @@ static void robot_main_task(void *pvParameters)
                         display_clear_mood(lcd_spi);
                     }
                 }
-                if (ev.scene >= 0 && ev.scene <= DISPLAY_SCENE_CELEBRATE) {
+                if (ev.scene >= 0 && ev.scene <= DISPLAY_SCENE_THUNDER) {
                     g_scene = (display_scene_t)ev.scene;
                     g_scene_until_ms = (g_scene == DISPLAY_SCENE_NONE)
                         ? 0 : (now_ms + (ev.duration_ms > 0 ? ev.duration_ms : 12000));

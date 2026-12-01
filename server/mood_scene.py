@@ -66,7 +66,9 @@ _SCENE_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("birthday", ("誕生日", "たんじょうび", "バースデー", "ハッピーバースデー", "歳になった", "才になった")),
     ("christmas", ("クリスマス", "サンタ", "トナカイ", "メリークリスマス", "クリスマスツリー", "イブ")),
     ("tanabata", ("七夕", "たなばた", "織姫", "おりひめ", "彦星", "ひこぼし", "天の川", "あまのがわ", "短冊", "たんざく")),
+    ("thunder", ("雷雨", "らいう", "雷", "かみなり", "カミナリ", "稲妻", "いなずま", "ゴロゴロ", "落雷", "サンダー")),
     ("typhoon", ("台風", "たいふう", "暴風", "嵐", "あらし", "ビュービュー", "強風", "目が回る", "めがまわる", "目がまわ")),
+    ("snow", ("大雪", "吹雪", "ふぶき", "雪だるま", "ゆきだるま", "雪合戦", "粉雪", "雪景色", "雪が降", "雪降", "雪")),
     ("rain", ("雨", "あめ", "ザーザー", "ざーざー", "傘", "かさ", "どしゃ降り", "梅雨", "にわか雨", "霧雨")),
     ("sunny", ("快晴", "かいせい", "いい天気", "晴天", "青空", "あおぞら", "晴れ", "はれ", "ぽかぽか", "ピクニック", "鳥が飛")),
     ("night", ("夜空", "よぞら", "星空", "ほしぞら", "三日月", "満月", "お月様", "こんばんは", "夜だね", "ねむい", "眠い", "星がきれい")),
@@ -222,7 +224,11 @@ class MoodSceneManager:
         if any(k in t for k in _WEATHER_TALK_WORDS):
             if current_weather:
                 cw = str(current_weather.get("current_weather") or "")
-                if "雷" in cw or "暴風" in cw:
+                if "雷" in cw:
+                    return "thunder"
+                if "雪" in cw or "あられ" in cw:
+                    return "snow"
+                if "暴風" in cw:
                     return "typhoon"
                 if "雨" in cw or "みぞれ" in cw:
                     return "rain"
@@ -249,7 +255,7 @@ class MoodSceneManager:
                 self.score = {"happy": 75, "normal": 15, "sad": -50, "angry": -55}[mood]
                 self.reason = f"手動テスト ({mood})"
                 self.last_update_ts = now
-            if scene in ("none", "birthday", "christmas", "tanabata", "night", "sunny", "rain", "typhoon", "celebrate"):
+            if scene in ("none", "birthday", "christmas", "tanabata", "night", "sunny", "rain", "typhoon", "celebrate", "snow", "thunder"):
                 self.active_scene = scene
                 self.scene_until_ts = now + (12.0 if scene != "none" else 0.0)
 

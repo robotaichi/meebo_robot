@@ -250,6 +250,8 @@ static int parse_scene_str(const char *s)
     if (strcmp(s, "rain") == 0)      return 6;
     if (strcmp(s, "typhoon") == 0)   return 7;
     if (strcmp(s, "celebrate") == 0) return 8;
+    if (strcmp(s, "snow") == 0)      return 9;
+    if (strcmp(s, "thunder") == 0)   return 10;
     return 0;
 }
 
