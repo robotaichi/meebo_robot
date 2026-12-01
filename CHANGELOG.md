@@ -353,6 +353,21 @@ git checkout <タグ名>
   - v3.4 へ戻す: `git checkout release/v3.4-cloud-security-games`
   - v3.3 へ戻す: `git checkout release/v3.3-lyric-balloon-sync`
 
+### [Release v3.4.1] 2026-12-01 22:59 — クラウドサーバー Gemini モデルを `gemini-3.5-flash` へアップグレード＆思考トークン最適化
+- **Git タグ**: `release/v3.4.1-gemini-3.5-flash`
+- **変更ファイル**:
+  - `cloud_server/app.py`, `cloud_server/render.yaml`:
+    - クラウドサーバーのデフォルトモデルを `gemini-2.5-flash` → **`gemini-3.5-flash`** (GA 安定版) へ引き上げ
+    - モデル世代に応じた最適 `thinkingConfig` (`gemini-3.5-flash` は `thinkingLevel: minimal`) と `_extract_gemini_text()`（思考トークン除外・空レスポンス保護）を実装
+    - `/healthz` を `GET / HEAD` 両対応化（UptimeRobot 10分監視対応）および `/api/cloud/status` に `gemini_model` を追加
+- **実測ベンチマーク比較 (同一 API キー・実音声検証)**:
+  - `gemini-2.5-flash`: 会話 `1050ms` / 日本語STT `2902ms`（「ミーボ」欠落）
+  - **`gemini-3.5-flash (minimal)`**: 会話 **`1240ms`** / 日本語STT **`1997ms`**（「こんにちはミーボ」完全一致・最速バランス）
+  - `gemini-3.8-flash (low)`: 会話 `5500ms` / 日本語STT `2363ms`
+- **ロールバック方法**:
+  - v3.4.1 へ戻す: `git checkout release/v3.4.1-gemini-3.5-flash`
+  - v3.4 へ戻す: `git checkout release/v3.4-cloud-security-games`
+
 
 
 

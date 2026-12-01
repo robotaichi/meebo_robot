@@ -20,4 +20,4 @@ services:
       - key: SHEETS_WEBAPP_URL
         sync: false
       - key: GEMINI_MODEL
-        value: gemini-2.5-flash
+        value: gemini-3.5-flash
