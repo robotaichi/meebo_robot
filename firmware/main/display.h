@@ -64,6 +64,10 @@ void display_draw_string(spi_device_handle_t spi, int x, int y, const char *str,
 // text: 表示するメッセージ。NULL の場合は吹き出し領域をクリアして消去。
 void display_draw_balloon(spi_device_handle_t spi, const char *text);
 
+// ── サーバー接続ステータスアイコン描画（WiFiアイコンの左隣）──
+// mode: 0=未接続(赤×), 1=自宅LAN接続中(緑), 2=クラウド/外出先WSS接続中(シアン)
+void display_draw_server_icon(spi_device_handle_t spi, int mode);
+
 // ── WiFi アイコン描画（扇形の電波マーク、バッテリーアイコンの左に配置）──
 // status: 0=未接続/切断(グレー), 1=接続中(黄色アニメーション), 2=接続完了(緑)
 // step: 接続中アニメーションの進捗 (0~2)

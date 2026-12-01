@@ -325,6 +325,35 @@ git checkout <タグ名>
   - v3.3 へ戻す: `git checkout release/v3.3-lyric-balloon-sync`
   - v3.2 へ戻す: `git checkout release/v3.2-tts-pronunciation-fix`
 
+### [Release v3.4] 2026-12-01 18:41 — 終盤早口/字幕加速バグ修正・24時間PC-OFFクラウドサーバー＆セキュリティ強化・サーバー接続アイコン・顔下部アニメーション拡張＆お祝い位置補正・じゃんけん/しりとり確定判定エンジン
+- **Git タグ**: `release/v3.4-cloud-security-games`
+- **変更ファイル**:
+  - `firmware/main/realtime.h`, `firmware/main/realtime.c`:
+    - スピーカー用 PSRAM リングバッファを `384KB (8.2秒)` → **`1.5MB (32.7秒 @ 24kHz)`** へ 4倍拡張し、長い歌やセリフの終盤でバッファ溢れによる早口・音飛びが発生する問題を根本解消
+    - 3段階自動接続フォールバック (`自宅LAN → 24時間クラウドWSS → お出かけWSS`) と `realtime_get_conn_mode()` / `realtime_is_cloud()`、`welcome.cloud_ws_url` の NVS 自動同期を実装
+  - `firmware/main/main.c`, `firmware/main/settings.c`:
+    - 音声終了後の吹き出しスクロールが `220px/s` へ急加速していた問題を修正し、再生中と同じ一定速度 (`last_scroll_vel`) のまま自然に閉じ切る滑らかスクロールへ改善
+    - サーバー接続ステータスアイコンを Wi-Fi アイコン左側にリアルタイム描画（右上ステータス判定領域を `x>=220` へ拡張）
+  - `firmware/main/display.h`, `firmware/main/display.c`:
+    - Wi-Fi マーク左隣 (`x=222..245`) にサーバー接続ステータスアイコン（灰×=未接続 / 緑=自宅LAN / 水色=クラウド・WSS）を追加
+    - 晴れ（草原＋揺れる花）・雨（降り落ちる雨＋水たまりの波紋）・台風（強風ライン＋舞う葉）・お祝い/誕生日（下部紙吹雪）・クリスマス（雪原）・夜/七夕（星屑）を **顔の下側エリア (`y=176..235`) まで全面拡張**
+    - お祝いクラッカー (`DISPLAY_SCENE_CELEBRATE`) を完全左右鏡面対称描画へ刷新し、左右の位置ずれを完全解消
+  - `server/games.py` *(新規)*, `server/tts.py`, `server/main.py`:
+    - LLM 任せの誤判定を排除した **100% 決定論的ミニゲームエンジン** (`じゃんけん` / `あっち向いてホイ` / `しりとり`) を実装（じゃんけん全9通りの厳密判定、しりとりの頭文字・既出・「ん」負け・小文字/長音「ー」・VOICEVOX 漢字読み取得に完全対応）
+    - `send_pcm_stream()` を先頭 72KB バースト＋以降 12ms/chunk ペーシングへ最適化
+  - `server/security.py` *(新規)*, `server/main.py`:
+    - DDoS 対策スライド窓レート制限 (`90 HTTP/min`, `12 WS/min` / `CF-Connecting-IP` 対応)、5回認証失敗で15分自動 IP BAN、定数時間トークン照合、WS フレームサイズ＆速度制限、HTTP セキュリティヘッダー (`HSTS`, `nosniff`, `X-Frame-Options: DENY` 等) を実装
+  - `cloud_server/` *(新規: `app.py`, `security.py`, `games.py`, `Dockerfile`, `render.yaml`, `requirements.txt`, `README.md`)*:
+    - PC 電源 OFF でも 24時間稼働可能な無料枠対応クラウドサーバー（Render / Cloud Run / Docker 共通、Gemini 2.5 Flash + 無料 Edge TTS + Google スプレッドシート共通連携 + 上記全セキュリティ対策＋非root実行）
+- **実機＆自動テスト検証結果**:
+  - CoreS3 ビルド・書き込み（0エラー、残 PSRAM 6,057KB）、サーバー接続アイコン＆テレメトリ正常反映確認
+  - じゃんけん 9×9 全組み合わせ完全一致、しりとり漢字読み・小文字・長音・「ん」負け全パス
+  - 外部認証失敗4回 `403` → 5回目 `429` 自動BAN、セキュリティヘッダー全付与、Docker イメージビルド正常完了を確認
+- **ロールバック方法**:
+  - v3.4 へ戻す: `git checkout release/v3.4-cloud-security-games`
+  - v3.3 へ戻す: `git checkout release/v3.3-lyric-balloon-sync`
+
+
 
 
 

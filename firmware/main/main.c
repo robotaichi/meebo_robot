@@ -163,6 +163,7 @@ static void robot_main_task(void *pvParameters)
 
     // ── かわいい顔を表示 (既存表情を完全維持・テスト用音量バーは非表示) ──
     display_draw_face_full(lcd_spi, 100);
+    display_draw_server_icon(lcd_spi, 0);
     {
         board_battery_t init_bat;
         if (board_read_battery(&init_bat)) {
@@ -210,9 +211,11 @@ static void robot_main_task(void *pvParameters)
     // 吹き出しスクロール状態 (SPEAKING 用)
     bool  balloon_cleared = false;
     float speech_scroll_pos = 0.0f;
+    float last_scroll_vel = 85.0f;
     int   last_speech_scroll_px = -1;
     int   last_mouth_open = -1;
     int   smooth_mouth = 0;
+    int   last_srv_mode = -1;
     int64_t last_bat_poll_ms = 0;
     int     last_bat_pct = -99;
     bool    last_bat_chg = false;
@@ -381,6 +384,13 @@ static void robot_main_task(void *pvParameters)
         // ── 顔描画 (設定パネル表示中はスキップ、テスト用音量バーは非表示) ──
         if (!settings_is_open()) {
 
+            // サーバー接続ステータスアイコン更新 (Wi-Fi左: 灰×=未接続, 緑=自宅LAN, シアン=クラウド/WSS)
+            int cur_srv_mode = realtime_get_conn_mode();
+            if (cur_srv_mode != last_srv_mode) {
+                last_srv_mode = cur_srv_mode;
+                display_draw_server_icon(lcd_spi, cur_srv_mode);
+            }
+
             // バッテリー残量ステータスアイコンの定期更新 (3秒ごとに実測反映、変化時のみ描画)
             if ((now_ms - last_bat_poll_ms) >= 3000) {
                 last_bat_poll_ms = now_ms;
@@ -501,6 +511,7 @@ static void robot_main_task(void *pvParameters)
                     display_draw_balloon(lcd_spi, "");
                     // 発話開始時に1文字目が中央付近からすぐ読める初期オフセット (140px)
                     speech_scroll_pos = (g_speech_duration_ms > 0) ? 140.0f : 0.0f;
+                    last_scroll_vel = 85.0f;
                     last_speech_scroll_px = -1;
                     g_lip_sync_active = true;
                     display_set_tilt_state(0);
@@ -514,6 +525,9 @@ static void robot_main_task(void *pvParameters)
                 size_t char_count = get_utf8_char_count(g_response_text);
                 int text_w = (int)char_count * (8 * FONT_SCALE);
                 int loop_w = 280 + text_w;
+                // カラオケ同期時は最後の文字が中央を過ぎて自然に消える位置で終了（余韻で急加速させない）
+                int end_px = (g_speech_duration_ms > 0) ? (140 + text_w + 90) : loop_w;
+                if (end_px > loop_w) end_px = loop_w;
 
                 if (g_speech_duration_ms > 0) {
                     // カラオケ連動スクロール: 実スピーカー再生経過時間 (played_ms / total_ms) に同期し、
@@ -527,20 +541,26 @@ static void robot_main_task(void *pvParameters)
                         if (target_px > speech_scroll_pos) {
                             // 急ジャンプを防ぎつつ滑らかにターゲットへ追従
                             float diff = target_px - speech_scroll_pos;
-                            float step = diff * 0.25f;
-                            if (step < dt * 20.0f) step = dt * 20.0f;
+                            float step = diff * 0.22f;
+                            if (step < dt * 15.0f) step = dt * 15.0f;
                             if (step > diff) step = diff;
                             speech_scroll_pos += step;
+                            if (dt > 0.001f) {
+                                float inst_vel = step / dt;
+                                if (inst_vel < 55.0f)  inst_vel = 55.0f;
+                                if (inst_vel > 125.0f) inst_vel = 125.0f;
+                                last_scroll_vel = 0.85f * last_scroll_vel + 0.15f * inst_vel;
+                            }
                         }
                     } else {
-                        // 音声再生終了後: 最後の数文字をスッと流し切って自然に吹き出しを閉じる
-                        speech_scroll_pos += dt * 220.0f;
+                        // 音声再生終了後: 急加速(220px/s)せず、再生中と同じ一定速度のまま滑らかに閉じ切る！
+                        speech_scroll_pos += dt * last_scroll_vel;
                     }
-                    if (speech_scroll_pos > (float)loop_w) speech_scroll_pos = (float)loop_w;
+                    if (speech_scroll_pos > (float)end_px) speech_scroll_pos = (float)end_px;
                 } else {
-                    const float scroll_speed = 115.0f;
+                    const float scroll_speed = 105.0f;
                     speech_scroll_pos += dt * scroll_speed;
-                    if (speech_scroll_pos > (float)loop_w) speech_scroll_pos = (float)loop_w;
+                    if (speech_scroll_pos > (float)end_px) speech_scroll_pos = (float)end_px;
                 }
 
                 int scroll_px = (int)speech_scroll_pos;
@@ -550,7 +570,7 @@ static void robot_main_task(void *pvParameters)
                 }
 
                 // 音声再生終了 かつ 吹き出しスクロール完了 → IDLE
-                if (!realtime_is_speaking() && speech_scroll_pos >= (float)loop_w) {
+                if (!realtime_is_speaking() && speech_scroll_pos >= (float)end_px) {
                     balloon_cleared = false;
                     last_speech_scroll_px = -1;
                     speech_scroll_pos = 0.0f;
@@ -763,7 +783,7 @@ static void robot_main_task(void *pvParameters)
                 }
             }
             // 通常時: 顔エリアへのタッチ＆なでなで → タッチ位置に手のアイコン＋照れ笑顔＆ハート ♥
-            else if (!(s_tap_sx >= 248 && s_tap_sy <= 30) && s_tap_sy > 30 &&
+            else if (!(s_tap_sx >= 220 && s_tap_sy <= 30) && s_tap_sy > 30 &&
                      (g_state == ROBOT_STATE_IDLE || g_state == ROBOT_STATE_THINKING_VOICEVOX)) {
                 g_petting_now = true;
                 display_draw_petting(lcd_spi, tx, ty, now_ms);
@@ -786,8 +806,8 @@ static void robot_main_task(void *pvParameters)
             } else if (!s_tap_moved && !s_tap_settings_fired && !s_sleep_wake_fired) {
                 int sx = s_tap_sx;
                 int sy = s_tap_sy;
-                // WiFi/バッテリーアイコン (右上: x>=248, y<=30) → 接続状態 + 実測バッテリー残量スクロール表示
-                if (sx >= 248 && sy <= 30) {
+                // サーバー/WiFi/バッテリーアイコン (右上: x>=220, y<=30) → 接続状態 + 実測バッテリー残量スクロール表示
+                if (sx >= 220 && sy <= 30) {
                     char ssid_msg[128];
                     board_battery_t btmp;
                     char bat_part[32] = "";
@@ -796,11 +816,12 @@ static void robot_main_task(void *pvParameters)
                     } else {
                         snprintf(bat_part, sizeof(bat_part), " USB");
                     }
+                    const char *srv_lbl = realtime_is_cloud() ? "CLOUD" : (realtime_is_remote() ? "WSS" : "LAN");
                     if (wifi_is_connected()) {
                         snprintf(ssid_msg, sizeof(ssid_msg), "WiFi:%s%s %s:%s",
                                  wifi_get_ssid(),
                                  bat_part,
-                                 realtime_is_remote() ? "WSS" : "LAN",
+                                 srv_lbl,
                                  realtime_is_connected() ? "OK" : "NG");
                     } else {
                         snprintf(ssid_msg, sizeof(ssid_msg), "WiFi:Offline%s", bat_part);

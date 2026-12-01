@@ -32,9 +32,10 @@ static const char *TAG = "realtime";
 #define PKT_AUDIO_STREAM  0x04
 #define PKT_AUDIO_DOWN    0x10
 
-// NVS 保存キー (自宅 LAN 接続時に最新のお出かけ WSS URL を自動同期)
+// NVS 保存キー (自宅 LAN 接続時に最新のお出かけ/クラウド WSS URL を自動同期)
 #define NVS_NET_NS        "meebo_net"
 #define NVS_KEY_REMOTE    "remote_ws"
+#define NVS_KEY_CLOUD     "cloud_ws"
 
 // お出かけ時 (WSS 経由) のカメラ送信間隔 (ギガ節約 & 音声帯域優先)
 #define FACE_CHECK_INTERVAL_REMOTE_MS 4500
@@ -122,15 +123,17 @@ static esp_websocket_client_handle_t s_ws = NULL;
 static SemaphoreHandle_t s_ws_tx_mux = NULL;
 static volatile bool     s_ws_connected = false;
 static volatile bool     s_using_remote = false;
+static volatile bool     s_using_cloud  = false;
 static volatile bool     s_force_remote = false;
 static volatile bool     s_reconnect_req = false;
 static volatile bool     s_started = false;
 
 static char              s_lan_ws_url[160] = "";
 static char              s_remote_ws_url[256] = "";
+static char              s_cloud_ws_url[256] = "";
 static char              s_active_url[256] = "";
 
-// 下りスピーカー再生用リング (384KB = 8秒 @ 24kHz PCM16)
+// 下りスピーカー再生用リング (1.5MB PSRAM = 32.7秒 @ 24kHz PCM16: 長い歌でも絶対に音飛び・早口化しない)
 static byte_ring_t       s_spk_ring;
 static volatile bool     s_stream_active = false;
 static volatile bool     s_stream_eos = false;
@@ -174,6 +177,10 @@ static void nvs_load_remote_url(void)
                 ESP_LOGI(TAG, "Loaded remote WSS URL from NVS (len=%u)", (unsigned)strlen(s_remote_ws_url));
             }
         }
+        sz = sizeof(s_cloud_ws_url);
+        if (nvs_get_str(h, NVS_KEY_CLOUD, s_cloud_ws_url, &sz) == ESP_OK && s_cloud_ws_url[0]) {
+            ESP_LOGI(TAG, "Loaded cloud WSS URL from NVS (len=%u)", (unsigned)strlen(s_cloud_ws_url));
+        }
         nvs_close(h);
     }
 #ifdef MEEBO_REMOTE_WS_URL
@@ -181,6 +188,28 @@ static void nvs_load_remote_url(void)
         strncpy(s_remote_ws_url, MEEBO_REMOTE_WS_URL, sizeof(s_remote_ws_url) - 1);
     }
 #endif
+#ifdef MEEBO_CLOUD_WS_URL
+    if (s_cloud_ws_url[0] == '\0' && MEEBO_CLOUD_WS_URL[0] != '\0') {
+        strncpy(s_cloud_ws_url, MEEBO_CLOUD_WS_URL, sizeof(s_cloud_ws_url) - 1);
+    }
+#endif
+}
+
+static void nvs_save_cloud_url(const char *url)
+{
+    if (!url || strncmp(url, "wss://", 6) != 0) return;
+    if (strcmp(s_cloud_ws_url, url) == 0) return;
+
+    strncpy(s_cloud_ws_url, url, sizeof(s_cloud_ws_url) - 1);
+    s_cloud_ws_url[sizeof(s_cloud_ws_url) - 1] = '\0';
+
+    nvs_handle_t h;
+    if (nvs_open(NVS_NET_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, NVS_KEY_CLOUD, s_cloud_ws_url);
+        nvs_commit(h);
+        nvs_close(h);
+        ESP_LOGI(TAG, "Synced & saved 24/7 Cloud WSS URL to NVS!");
+    }
 }
 
 static void nvs_save_remote_url(const char *url)
@@ -301,10 +330,14 @@ static void handle_server_json(const char *json_str)
     if (strcmp(t, "welcome") == 0) {
         cJSON *via = cJSON_GetObjectItem(root, "via");
         ESP_LOGI(TAG, "Server welcome via %s", (via && cJSON_IsString(via)) ? via->valuestring : "?");
-        // 自宅サーバーから最新のお出かけ用 WSS URL が送られてきたら NVS に自動同期
+        // 自宅サーバーから最新のお出かけ/クラウド用 WSS URL が送られてきたら NVS に自動同期
         cJSON *rurl = cJSON_GetObjectItem(root, "remote_ws_url");
         if (rurl && cJSON_IsString(rurl) && rurl->valuestring[0]) {
             nvs_save_remote_url(rurl->valuestring);
+        }
+        cJSON *curl = cJSON_GetObjectItem(root, "cloud_ws_url");
+        if (curl && cJSON_IsString(curl) && curl->valuestring[0]) {
+            nvs_save_cloud_url(curl->valuestring);
         }
     } else if (strcmp(t, "status") == 0) {
         cJSON *st = cJSON_GetObjectItem(root, "state");
@@ -423,8 +456,11 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
                     }
                     size_t even_len = len & ~1u;
                     if (even_len > 0) {
-                        ring_write(&s_spk_ring, p, even_len);
-                        s_rx_audio_bytes += (uint32_t)even_len;
+                        size_t wr = ring_write(&s_spk_ring, p, even_len);
+                        if (wr < even_len) {
+                            ESP_LOGW(TAG, "Speaker ring overflow! dropped=%uB", (unsigned)(even_len - wr));
+                        }
+                        s_rx_audio_bytes += (uint32_t)wr;
                     }
                     if (len & 1u) {
                         s_rx_odd_byte = p[even_len];
@@ -443,8 +479,8 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
     }
 }
 
-// ── WebSocket クライアント安全再起動 (LAN <-> WSS 切替用) ──
-static void ws_recreate(const char *url, bool is_remote)
+// ── WebSocket クライアント安全再起動 (LAN <-> お出かけWSS <-> 24hクラウドWSS 切替用) ──
+static void ws_recreate(const char *url, bool is_remote, bool is_cloud)
 {
     if (s_ws_tx_mux) xSemaphoreTake(s_ws_tx_mux, portMAX_DELAY);
     esp_websocket_client_handle_t old = s_ws;
@@ -460,6 +496,7 @@ static void ws_recreate(const char *url, bool is_remote)
     strncpy(s_active_url, url, sizeof(s_active_url) - 1);
     s_active_url[sizeof(s_active_url) - 1] = '\0';
     s_using_remote = is_remote;
+    s_using_cloud  = is_cloud;
 
     esp_websocket_client_config_t ws_cfg = {
         .uri = s_active_url,
@@ -473,7 +510,8 @@ static void ws_recreate(const char *url, bool is_remote)
         .crt_bundle_attach = is_remote ? esp_crt_bundle_attach : NULL,
     };
 
-    ESP_LOGI(TAG, "Starting WebSocket (%s)...", is_remote ? "REMOTE WSS" : "LAN WS");
+    ESP_LOGI(TAG, "Starting WebSocket (%s)...",
+             is_cloud ? "24/7 CLOUD WSS" : (is_remote ? "REMOTE WSS" : "LAN WS"));
     esp_websocket_client_handle_t cli = esp_websocket_client_init(&ws_cfg);
     if (!cli) {
         ESP_LOGE(TAG, "esp_websocket_client_init failed");
@@ -525,13 +563,28 @@ static void send_device_telemetry(void)
 }
 
 // ── 接続先自動切替タスク (Core 0, prio 3) ──
-// 自宅 Wi-Fi → LAN 優先、テザリング → WSS 優先、未接続継続時は自動フォールバック
+// 自宅 Wi-Fi → 自宅LAN(GPU)優先、PC電源OFF時は6秒で24時間クラウドWSSへ自動切替！
+// テザリング → お出かけWSS / クラウドWSS優先、未接続継続時は利用可能なルートを自動巡回
+typedef enum { ROUTE_LAN = 0, ROUTE_REMOTE = 1, ROUTE_CLOUD = 2 } rt_route_t;
+
+static void connect_route(rt_route_t r)
+{
+    if (r == ROUTE_CLOUD && s_cloud_ws_url[0]) {
+        ws_recreate(s_cloud_ws_url, true, true);
+    } else if (r == ROUTE_REMOTE && s_remote_ws_url[0]) {
+        ws_recreate(s_remote_ws_url, true, false);
+    } else {
+        ws_recreate(s_lan_ws_url, false, false);
+    }
+}
+
 static void realtime_conn_task(void *pv)
 {
     char last_ssid[64] = "";
     int64_t disconnected_since_ms = 0;
     int64_t last_telemetry_ms = 0;
     bool was_ws_connected = false;
+    rt_route_t cur_route = ROUTE_LAN;
 
     while (1) {
         if (!wifi_is_connected()) {
@@ -544,6 +597,7 @@ static void realtime_conn_task(void *pv)
         bool ssid_changed = (strcmp(cur_ssid, last_ssid) != 0);
         bool is_home_wifi = (strcmp(cur_ssid, WIFI_SSID_1) == 0);
         bool has_remote = (s_remote_ws_url[0] != '\0');
+        bool has_cloud  = (s_cloud_ws_url[0] != '\0');
 
         if (ssid_changed || s_reconnect_req || s_ws == NULL) {
             strncpy(last_ssid, cur_ssid, sizeof(last_ssid) - 1);
@@ -551,8 +605,12 @@ static void realtime_conn_task(void *pv)
             s_reconnect_req = false;
             was_ws_connected = false;
 
-            bool want_remote = (s_force_remote || !is_home_wifi) && has_remote;
-            ws_recreate(want_remote ? s_remote_ws_url : s_lan_ws_url, want_remote);
+            if (s_force_remote || !is_home_wifi) {
+                cur_route = has_remote ? ROUTE_REMOTE : (has_cloud ? ROUTE_CLOUD : ROUTE_LAN);
+            } else {
+                cur_route = ROUTE_LAN;
+            }
+            connect_route(cur_route);
             disconnected_since_ms = esp_timer_get_time() / 1000;
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
@@ -569,12 +627,30 @@ static void realtime_conn_task(void *pv)
         } else {
             was_ws_connected = false;
             if (disconnected_since_ms == 0) disconnected_since_ms = now_ms;
-            // 9秒以上繋がらず、代替ルート(LAN <-> WSS)がある場合は自動切替フォールバック
-            if ((now_ms - disconnected_since_ms) >= 9000 && has_remote && !s_force_remote) {
-                bool next_remote = !s_using_remote;
-                ESP_LOGW(TAG, "Connection timeout -> fallback switching to %s",
-                         next_remote ? "REMOTE WSS" : "LAN WS");
-                ws_recreate(next_remote ? s_remote_ws_url : s_lan_ws_url, next_remote);
+            // 6秒以上繋がらず、代替ルート(自宅LAN <-> 24hクラウドWSS <-> お出かけWSS)がある場合は自動切替
+            if ((now_ms - disconnected_since_ms) >= 6000 && (has_remote || has_cloud)) {
+                rt_route_t next = cur_route;
+                if (s_force_remote) {
+                    if (cur_route == ROUTE_REMOTE && has_cloud) next = ROUTE_CLOUD;
+                    else if (cur_route == ROUTE_CLOUD && has_remote) next = ROUTE_REMOTE;
+                } else {
+                    // 自宅: LAN -> CLOUD -> REMOTE -> LAN (PC OFF 時に即クラウドへ!)
+                    for (int step = 0; step < 3; step++) {
+                        if (next == ROUTE_LAN) next = ROUTE_CLOUD;
+                        else if (next == ROUTE_CLOUD) next = ROUTE_REMOTE;
+                        else next = ROUTE_LAN;
+                        if (next == ROUTE_LAN || (next == ROUTE_CLOUD && has_cloud) || (next == ROUTE_REMOTE && has_remote)) {
+                            break;
+                        }
+                    }
+                }
+                if (next != cur_route) {
+                    cur_route = next;
+                    ESP_LOGW(TAG, "Connection timeout -> auto-switching route to %s",
+                             cur_route == ROUTE_CLOUD ? "24/7 CLOUD WSS" :
+                             (cur_route == ROUTE_REMOTE ? "REMOTE WSS" : "LAN WS"));
+                    connect_route(cur_route);
+                }
                 disconnected_since_ms = now_ms;
             }
         }
@@ -800,7 +876,7 @@ esp_err_t realtime_start(void)
 {
     if (s_started) return ESP_OK;
 
-    if (!ring_init(&s_spk_ring, 384 * 1024)) {
+    if (!ring_init(&s_spk_ring, 1536 * 1024)) {
         ESP_LOGE(TAG, "Failed to alloc speaker ring buffer");
         return ESP_ERR_NO_MEM;
     }
@@ -825,14 +901,20 @@ esp_err_t realtime_start(void)
     xTaskCreatePinnedToCore(realtime_cam_task,  "rt_cam_task",  6144, NULL, 2, NULL, 0);
 
     s_started = true;
-    ESP_LOGI(TAG, "Realtime engine started (LAN=%s, remote_saved=%d)",
-             s_lan_ws_url, s_remote_ws_url[0] ? 1 : 0);
+    ESP_LOGI(TAG, "Realtime engine started (LAN=%s, remote_saved=%d, cloud_saved=%d)",
+             s_lan_ws_url, s_remote_ws_url[0] ? 1 : 0, s_cloud_ws_url[0] ? 1 : 0);
     return ESP_OK;
 }
 
 bool realtime_is_connected(void)    { return s_ws_connected; }
 bool realtime_is_remote(void)       { return s_using_remote; }
-bool realtime_has_remote_url(void)  { return s_remote_ws_url[0] != '\0'; }
+bool realtime_is_cloud(void)        { return s_using_cloud; }
+int  realtime_get_conn_mode(void)
+{
+    if (!s_ws_connected) return 0;
+    return s_using_remote ? 2 : 1;
+}
+bool realtime_has_remote_url(void)  { return (s_remote_ws_url[0] != '\0') || (s_cloud_ws_url[0] != '\0'); }
 bool realtime_get_force_remote(void){ return s_force_remote; }
 
 void realtime_set_force_remote(bool force)

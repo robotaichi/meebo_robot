@@ -214,6 +214,7 @@ void settings_close(spi_device_handle_t spi)
     s_active_slider = -1;
     nvs_save();
     display_draw_face_full(spi, 100);
+    display_draw_server_icon(spi, realtime_get_conn_mode());
     display_draw_wifi_icon(spi, wifi_is_connected() ? 2 : 0, 0);
     board_battery_t bat;
     if (board_read_battery(&bat)) {

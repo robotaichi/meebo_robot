@@ -32,9 +32,11 @@ typedef struct {
 // WiFi 接続完了後に呼ぶこと
 esp_err_t realtime_start(void);
 
-// サーバーと WebSocket 接続中か / 現在お出かけ WSS 経由か
+// サーバーと WebSocket 接続中か / 接続モード (0=未接続, 1=自宅LAN, 2=クラウド/お出かけWSS)
 bool realtime_is_connected(void);
 bool realtime_is_remote(void);
+bool realtime_is_cloud(void);
+int  realtime_get_conn_mode(void);
 bool realtime_has_remote_url(void);
 
 // 接続モード切替 (false=自動: 自宅LAN / 外出WSS, true=強制お出かけWSSテスト)

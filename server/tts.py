@@ -124,6 +124,24 @@ def synthesize_pcm16(text: str, use_cache: bool = True) -> bytes:
     return pcm
 
 
+def get_kana(text: str) -> str:
+    """VOICEVOX /audio_query を使って任意の漢字・英単語の正確な読み仮名(カタカナ)を取得する。"""
+    key = (text or "").strip()
+    if not key:
+        return ""
+    try:
+        url = get_active_voicevox_url()
+        q = _client.post(
+            f"{url}/audio_query",
+            params={"text": normalize_for_tts(key), "speaker": SPEAKER_ID},
+            timeout=3.0,
+        ).json()
+        return str(q.get("kana") or "")
+    except Exception as e:
+        log.debug("get_kana failed for %r: %s", key, e)
+        return ""
+
+
 def warmup():
     """起動時暖機: 接続先選択 + GPU 推論カーネルの初回初期化"""
     url = get_active_voicevox_url()

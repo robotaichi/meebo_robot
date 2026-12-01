@@ -20,8 +20,14 @@ server/voice_data/
 server/models/
 server/.auth_token
 server/.tunnel_url
+server/.cloud_ws_url
 server/.sheets_config.json
 server/google_service_account.json
+
+# クラウドサーバー
+cloud_server/.env
+cloud_server/__pycache__/
+cloud_server/*.pyc
 
 # 共通
 .DS_Store

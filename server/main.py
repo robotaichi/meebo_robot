@@ -2,12 +2,14 @@ import asyncio
 import io
 import json
 import logging
+import os
 import random
 import struct
 import time
 import wave
 from collections import deque
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect, Request
@@ -27,6 +29,8 @@ from sheets_memory import sheets_memory
 from context_info import context_info
 from voice_id import voice_id, extract_voice_register_name
 from mood_scene import mood_scene, is_sleep_command
+from games import GameManager
+from security import SecurityGuard, WsFrameLimiter, apply_security_headers, get_client_ip
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("miibo.server")
@@ -60,6 +64,7 @@ class MeeboHub:
         self.history: deque[dict] = deque(maxlen=40)
         self.face_rec = FaceRecognizer()
         self.vad = RealtimeSpeechDetector()
+        self.games = GameManager()
         self.auto_repair_stt: bool = True
         self.sleeping: bool = False
 
@@ -79,10 +84,14 @@ class MeeboHub:
                 await self.ws.send_text(json.dumps(data, ensure_ascii=False))
 
     async def send_pcm_stream(self, pcm: bytes):
-        """PCM を小チャンクに分割して WebSocket でストリーミング配信する。"""
+        """PCM を小チャンクに分割して WebSocket でストリーミング配信する。
+        先頭 72KB (1.5秒分) は即再生のため高速バーストし、その後は 12ms/chunk (~85KB/s) で
+        ペーシングすることで、長時間の歌やセリフでも CoreS3 リングバッファ溢れ (終盤早口化) を完全に防ぐ。
+        """
         if not self.ws or not pcm:
             return
         bps = config.TTS_SAMPLE_RATE * 2
+        burst_limit = int(bps * 1.5)  # 72KB @ 24kHz
         log.info(f"Streaming {len(pcm)}B PCM ({len(pcm)/bps:.2f}s @ {config.TTS_SAMPLE_RATE}Hz) in {PCM_STREAM_CHUNK}B chunks")
         for offset in range(0, len(pcm), PCM_STREAM_CHUNK):
             chunk = pcm[offset : offset + PCM_STREAM_CHUNK]
@@ -90,7 +99,7 @@ class MeeboHub:
                 if not self.ws:
                     return
                 await self.ws.send_bytes(bytes([PKT_AUDIO_DOWN]) + chunk)
-            await asyncio.sleep(0.004)
+            await asyncio.sleep(0.004 if offset < burst_limit else 0.012)
 
     async def cancel_speaking(self):
         if self.speaking_task and not self.speaking_task.done():
@@ -349,6 +358,7 @@ class MeeboHub:
 
                 # 「歌って！」無茶ぶり → VOICEVOX 厳密ビート＆音階歌唱モード（本家童謡 + SixTONES等全アーティスト対応）
                 if singer.is_sing_request(transcript):
+                    self.games.reset()
                     await self.send_json({"type": "status", "state": "thinking", "text": "うたうよ!"})
                     song_text, song_pcm = await asyncio.to_thread(
                         singer.sing, transcript, llm.compose_song_score, active_user
@@ -371,6 +381,37 @@ class MeeboHub:
                         asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
                         asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", song_text))
                         asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, song_text, active_user))
+                        return
+
+                # 確定判定ミニゲーム (じゃんけん / あっち向いてホイ / しりとり)
+                async def _kana_lookup(word: str) -> str:
+                    return await asyncio.to_thread(tts.get_kana, word)
+
+                game_res = await self.games.handle_turn(transcript, user_name=active_user, reading_fn=_kana_lookup)
+                if game_res.handled:
+                    gpcm = await asyncio.to_thread(tts.synthesize_pcm16, game_res.reply, False)
+                    if gpcm:
+                        gdur_ms = int(len(gpcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
+                        gpayload = {
+                            "type": "speech_start",
+                            "text": game_res.reply,
+                            "emotion": game_res.emotion,
+                            "mood": game_res.mood,
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": gdur_ms,
+                        }
+                        if game_res.scene:
+                            gpayload["scene"] = game_res.scene
+                        elif cur_scene != "none":
+                            gpayload["scene"] = cur_scene
+                        await self.send_json(gpayload)
+                        await self.send_pcm_stream(gpcm)
+                        await self.send_json({"type": "speech_end"})
+                        total_ms = int((time.perf_counter() - t_start) * 1000)
+                        self.add_log("assistant", game_res.reply, {"stt_ms": stt_ms, "total_ms": total_ms, "game": self.games.active_game or "done"})
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", game_res.reply))
+                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, game_res.reply, active_user))
                         return
 
                 await self.send_json({"type": "status", "state": "thinking", "text": "考え中..."})
@@ -713,24 +754,58 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan)
+sec_guard = SecurityGuard()
+
+
+def _get_cloud_ws_url() -> str:
+    """24時間稼働クラウドサーバーの WSS URL (環境変数または .cloud_ws_url から取得)"""
+    env_url = os.environ.get("MEEBO_CLOUD_WS_URL", "").strip()
+    if env_url.startswith("wss://"):
+        return env_url
+    p = Path(__file__).parent / ".cloud_ws_url"
+    if p.exists():
+        val = p.read_text(encoding="utf-8").strip()
+        if val.startswith("wss://"):
+            return val
+    return ""
 
 
 @app.middleware("http")
 async def remote_auth_middleware(request: Request, call_next):
-    """自宅 LAN からの直接アクセスはそのまま許可し、Cloudflare 経由の外部アクセスはトークン必須にする。"""
+    """自宅 LAN は許可し、外部アクセスには DDoS レート制限・ブルートフォース自動BAN・トークン認証・セキュリティヘッダーを適用する。"""
     client_host = request.client.host if request.client else None
-    if tunnel.is_local_request(request.headers, client_host):
-        return await call_next(request)
+    is_local = tunnel.is_local_request(request.headers, client_host)
+    if is_local:
+        resp = await call_next(request)
+        apply_security_headers(resp.headers, is_https=False)
+        return resp
+
+    client_ip = get_client_ip(request.headers, client_host)
+    allowed, reason = sec_guard.check_http_rate(client_ip)
+    if not allowed:
+        resp = JSONResponse({"detail": reason}, status_code=429)
+        apply_security_headers(resp.headers, is_https=True)
+        return resp
 
     q_tok = request.query_params.get("token")
     c_tok = request.cookies.get("meebo_token")
     h_tok = request.headers.get("x-meebo-token")
     if tunnel.verify_token(q_tok) or tunnel.verify_token(c_tok) or tunnel.verify_token(h_tok):
+        sec_guard.record_auth_success(client_ip)
         resp = await call_next(request)
+        apply_security_headers(resp.headers, is_https=True)
         if q_tok and tunnel.verify_token(q_tok):
-            resp.set_cookie("meebo_token", q_tok, httponly=True, samesite="lax", max_age=86400 * 7)
+            resp.set_cookie("meebo_token", q_tok, httponly=True, secure=True, samesite="lax", max_age=86400 * 7)
         return resp
-    return JSONResponse({"detail": "Unauthorized (remote token required)"}, status_code=403)
+
+    banned = sec_guard.record_auth_failure(client_ip)
+    status_code = 429 if banned else 403
+    resp = JSONResponse(
+        {"detail": "Too many failed auth attempts (IP temporarily banned)" if banned else "Unauthorized (remote token required)"},
+        status_code=status_code,
+    )
+    apply_security_headers(resp.headers, is_https=True)
+    return resp
 
 
 @app.get("/health")
@@ -742,7 +817,9 @@ def health():
         "voicevox_url": tts.get_active_voicevox_url(),
         "llm_model": config.LLM_MODEL,
         "remote_base_url": tunnel.get_remote_base_url(),
+        "cloud_ws_configured": bool(_get_cloud_ws_url()),
         "registered_faces": hub.face_rec.list_registered(),
+        "security": sec_guard.get_stats(),
     }
 
 
@@ -750,18 +827,27 @@ def health():
 async def ws_meebo(websocket: WebSocket):
     client_host = websocket.client.host if websocket.client else None
     is_local = tunnel.is_local_request(websocket.headers, client_host)
+    client_ip = get_client_ip(websocket.headers, client_host)
     if not is_local:
+        allowed, reason = sec_guard.check_ws_rate(client_ip)
+        if not allowed:
+            log.warning(f"Rate-limited/banned remote WebSocket from {client_ip}: {reason}")
+            await websocket.close(code=4429)
+            return
         tok = websocket.query_params.get("token") or websocket.headers.get("x-meebo-token")
         if not tunnel.verify_token(tok):
-            log.warning(f"Rejected unauthorized remote WebSocket from {client_host}")
+            sec_guard.record_auth_failure(client_ip)
+            log.warning(f"Rejected unauthorized remote WebSocket from {client_ip}")
             await websocket.close(code=4403)
             return
+        sec_guard.record_auth_success(client_ip)
 
     await websocket.accept()
     via = "LAN" if is_local else "REMOTE(WSS)"
-    log.info(f"CoreS3 WebSocket connected via {via} from {websocket.client}")
+    log.info(f"CoreS3 WebSocket connected via {via} from {client_ip}")
     hub.ws = websocket
     hub.connected_at = time.time()
+    frame_limiter = WsFrameLimiter()
     audio_buf = bytearray()
     receiving_audio = False
 
@@ -776,6 +862,9 @@ async def ws_meebo(websocket: WebSocket):
         remote_ws = tunnel.get_remote_ws_url()
         if remote_ws:
             welcome_msg["remote_ws_url"] = remote_ws
+        cloud_ws = _get_cloud_ws_url()
+        if cloud_ws:
+            welcome_msg["cloud_ws_url"] = cloud_ws
         await hub.send_json(welcome_msg)
 
         while True:
@@ -784,6 +873,11 @@ async def ws_meebo(websocket: WebSocket):
                 break
 
             if "text" in msg and msg["text"] is not None:
+                ok_f, f_err = frame_limiter.allow_frame(len(msg["text"].encode("utf-8")), is_binary=False)
+                if not ok_f:
+                    log.warning(f"WS text guard triggered ({client_ip}): {f_err}")
+                    await websocket.close(code=1009)
+                    break
                 try:
                     data = json.loads(msg["text"])
                 except Exception:
@@ -849,6 +943,11 @@ async def ws_meebo(websocket: WebSocket):
 
             elif "bytes" in msg and msg["bytes"] is not None:
                 raw = msg["bytes"]
+                ok_f, f_err = frame_limiter.allow_frame(len(raw), is_binary=True)
+                if not ok_f:
+                    log.warning(f"WS binary guard triggered ({client_ip}): {f_err}")
+                    await websocket.close(code=1009)
+                    break
                 if len(raw) < 2:
                     continue
                 pkt_type = raw[0]

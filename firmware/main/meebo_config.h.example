@@ -16,6 +16,8 @@
 #define MEEBO_WS_PATH     "/ws/meebo"
 // お出かけ用固定 URL がある場合のみ設定（未設定時は自宅 LAN 接続時に自動同期＆NVS保存）
 // #define MEEBO_REMOTE_WS_URL "wss://meebo.yourdomain.com/ws/meebo?token=YOUR_TOKEN"
+// 24時間稼働クラウドサーバー (PC電源OFF時に自動切替 / 自宅サーバーの welcome からも自動同期)
+// #define MEEBO_CLOUD_WS_URL  "wss://your-meebo-cloud.onrender.com/ws/meebo?token=YOUR_TOKEN"
 
 // ── 表示・レイアウト設定 ──
 // 吹き出し内の文字のフォントサイズ (1: 8x8px, 2: 16x16px, 3: 24x24px)

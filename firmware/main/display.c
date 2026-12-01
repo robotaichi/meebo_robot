@@ -1212,6 +1212,48 @@ static void spi_blit(spi_device_handle_t spi, int x0, int y0, int w, int h, cons
     spi_device_polling_transmit(spi, &t);
 }
 
+void display_draw_server_icon(spi_device_handle_t spi, int mode)
+{
+    // 24x22 キャンバス (x=222..245, y=0..21 — WiFiアイコンの左隣!)
+    const int cw = 24, ch = 22;
+    lcd_lock();
+    memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
+
+    uint16_t c_border = to_be565(mode == 0 ? COLOR_GRAY : (mode == 2 ? 0x07FF : COLOR_LIME));
+    uint16_t c_fill   = to_be565(mode == 0 ? 0x2104     : (mode == 2 ? 0x039F : 0x03A0));
+    uint16_t c_led    = to_be565(mode == 0 ? 0xF800     : (mode == 2 ? 0x07FF : 0x07E0));
+    uint16_t c_white  = to_be565(COLOR_WHITE);
+    uint16_t c_red    = to_be565(0xF800);
+
+    // サーバーラック 2段アイコン (x=3..20, 上段 y=4..10, 下段 y=12..18)
+    // 上段ボックス
+    canvas_rect(s_think_eye_canvas, cw, ch, 3, 4, 18, 7, c_fill);
+    canvas_rect(s_think_eye_canvas, cw, ch, 3, 4, 18, 1, c_border);
+    canvas_rect(s_think_eye_canvas, cw, ch, 3, 10, 18, 1, c_border);
+    canvas_rect(s_think_eye_canvas, cw, ch, 3, 4, 1, 7, c_border);
+    canvas_rect(s_think_eye_canvas, cw, ch, 20, 4, 1, 7, c_border);
+    canvas_rect(s_think_eye_canvas, cw, ch, 6, 7, 6, 1, c_white);
+    canvas_rect(s_think_eye_canvas, cw, ch, 16, 6, 2, 2, c_led);
+
+    // 下段ボックス
+    canvas_rect(s_think_eye_canvas, cw, ch, 3, 12, 18, 7, c_fill);
+    canvas_rect(s_think_eye_canvas, cw, ch, 3, 12, 18, 1, c_border);
+    canvas_rect(s_think_eye_canvas, cw, ch, 3, 18, 18, 1, c_border);
+    canvas_rect(s_think_eye_canvas, cw, ch, 3, 12, 1, 7, c_border);
+    canvas_rect(s_think_eye_canvas, cw, ch, 20, 12, 1, 7, c_border);
+    canvas_rect(s_think_eye_canvas, cw, ch, 6, 15, 6, 1, c_white);
+    canvas_rect(s_think_eye_canvas, cw, ch, 16, 14, 2, 2, c_led);
+
+    // 未接続時は右下に赤い×マーク
+    if (mode == 0) {
+        canvas_line(s_think_eye_canvas, cw, ch, 13, 11, 21, 19, 2, c_red);
+        canvas_line(s_think_eye_canvas, cw, ch, 21, 11, 13, 19, 2, c_red);
+    }
+
+    spi_blit(spi, 222, 0, cw, ch, s_think_eye_canvas);
+    lcd_unlock();
+}
+
 void display_draw_battery_icon(spi_device_handle_t spi, int pct, bool charging, bool vbus, bool battery_present)
 {
     // 36x22 キャンバス (x=282..317, y=0..21) — s_think_eye_canvas (3600px) を安全に再利用
@@ -1528,13 +1570,15 @@ void display_clear_mood(spi_device_handle_t spi)
 
 // ══════════════════════════════════════════════════════════════
 //  特別イベント・天気・時間帯シーンアニメーション (ちらつき 0%)
-//  上部スカイ (x=0..245, y=0..55) + 左右マージン (x=4..55 / x=264..315, y=56..163)
-//  WiFi/バッテリーアイコン (x>=250, y<=22) および顔パーツと完全非干渉！
+//  上部スカイ (x=0..217, y=0..55 — サーバー/WiFi/バッテリーアイコン x>=222 と完全非干渉!)
+//  左右マージン (x=4..55 / x=264..315, y=56..235 — 吹き出し表示中は y<=165 で自動クリップ)
+//  顔の下エリア (x=56..263, y=176..235 — 吹き出し非表示時は顔の下まで全面演出!)
 // ══════════════════════════════════════════════════════════════
 
 static bool            s_scene_active = false;
 static display_scene_t s_scene_last   = DISPLAY_SCENE_NONE;
 static int64_t         s_scene_last_ms = 0;
+static bool            s_scene_had_bottom = false;
 
 // 台風シーン専用: ぐるぐる目が回る渦巻き目 (@_@)
 static void draw_typhoon_dizzy_eye(spi_device_handle_t spi, int box_cx, int box_cy, float angle_off)
@@ -1546,7 +1590,7 @@ static void draw_typhoon_dizzy_eye(spi_device_handle_t spi, int box_cx, int box_
     int cy = THINK_EYE_H / 2;
 
     for (float th = 0.0f; th < 4.4f * (float)M_PI; th += 0.10f) {
-        float r = 1.6f * th; // 0 .. ~22px
+        float r = 1.6f * th;
         int px = cx + (int)(cosf(th + angle_off) * r);
         int py = cy + (int)(sinf(th + angle_off) * r);
         uint16_t col = (th > 3.2f * (float)M_PI) ? cy_be : fg_be;
@@ -1556,13 +1600,12 @@ static void draw_typhoon_dizzy_eye(spi_device_handle_t spi, int box_cx, int box_
              THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
 }
 
-// スカイストリップ (x=0..245, y=strip_y..strip_y+strip_h-1) にシーン要素を描くヘルパー
+// スカイストリップ (x=0..217, y=strip_y..strip_y+strip_h-1) にシーン要素を描くヘルパー
 static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, int64_t now_ms)
 {
-    const int cw = 246;
+    const int cw = 218;
     memset(s_think_eye_canvas, 0, (size_t)(cw * strip_h) * 2);
 
-    // 絶対座標 (x, y) を現在ストリップにマップして描画するマクロ
     #define SKY_PX(ax, ay, col)   canvas_px(s_think_eye_canvas, cw, strip_h, (ax), (ay) - strip_y, (col))
     #define SKY_RECT(ax, ay, w, h, col) canvas_rect(s_think_eye_canvas, cw, strip_h, (ax), (ay) - strip_y, (w), (h), (col))
     #define SKY_CIRC(ax, ay, r, col)    canvas_circle(s_think_eye_canvas, cw, strip_h, (ax), (ay) - strip_y, (r), (col))
@@ -1576,7 +1619,6 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
     uint16_t c_cyan   = to_be565(0x07FF);
     uint16_t c_sky    = to_be565(0x3DDF);
     uint16_t c_lime   = to_be565(0x07E0);
-    uint16_t c_purple = to_be565(0xB81F);
 
     int tick = (int)(now_ms / 45);
 
@@ -1589,57 +1631,49 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
         }
         SKY_CIRC(160, 8, 4, c_white);
         SKY_RECT(140, 48, 41, 4, c_cyan);
-        // 舞い落ちるカラフル紙吹雪
         static const uint16_t conf_raw[5] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xFD20 };
-        for (int i = 0; i < 16; i++) {
-            int cx = (i * 17 + (int)(sinf((float)(tick + i * 5) * 0.15f) * 6.0f)) % 240;
-            if (cx < 4) cx += 240;
+        for (int i = 0; i < 14; i++) {
+            int cx = (i * 17 + (int)(sinf((float)(tick + i * 5) * 0.15f) * 6.0f)) % 210;
+            if (cx < 4) cx += 210;
             int cy = (tick * (1 + (i % 2)) + i * 19) % 54;
             SKY_RECT(cx, cy, 4, 3, to_be565(conf_raw[i % 5]));
         }
     } else if (scene == DISPLAY_SCENE_CHRISTMAS) {
-        // 上端の点滅クリスマスイルミネーション
-        for (int i = 0; i < 12; i++) {
+        for (int i = 0; i < 11; i++) {
             int lx = 10 + i * 20;
             uint16_t lc = ((i + tick / 5) % 3 == 0) ? c_red : (((i + tick / 5) % 3 == 1) ? c_lime : c_gold);
             SKY_CIRC(lx, 5, 3, lc);
         }
-        // サンタ帽 (中央上 x=160, y=14..51)
         for (int y = 14; y <= 46; y++) {
             int half = ((y - 14) * 22) / 32;
             SKY_RECT(160 - half, y, half * 2 + 1, 1, c_red);
         }
-        SKY_RECT(135, 45, 51, 7, c_white); // 白いふわふわ縁
-        SKY_CIRC(176, 16, 5, c_white);     // 垂れたポンポン
-        // 舞う雪
-        for (int i = 0; i < 14; i++) {
-            int sx = (i * 23 + tick / 2) % 242;
+        SKY_RECT(135, 45, 51, 7, c_white);
+        SKY_CIRC(176, 16, 5, c_white);
+        for (int i = 0; i < 12; i++) {
+            int sx = (i * 21 + tick / 2) % 214;
             int sy = (tick + i * 13) % 54;
             SKY_CIRC(sx, sy, (i % 3 == 0) ? 2 : 1, c_white);
         }
     } else if (scene == DISPLAY_SCENE_TANABATA) {
-        // 天の川 (斜めの淡い星帯)
-        for (int i = 0; i < 36; i++) {
-            int sx = (i * 7 + (i % 3) * 2) % 242;
-            int sy = 44 - (sx * 34) / 242 + ((i * 5) % 13) - 6;
+        for (int i = 0; i < 32; i++) {
+            int sx = (i * 7 + (i % 3) * 2) % 214;
+            int sy = 44 - (sx * 34) / 214 + ((i * 5) % 13) - 6;
             uint16_t sc = (i % 3 == 0) ? c_cyan : ((i % 3 == 1) ? c_white : c_gold);
             if (((tick / 4 + i) % 5) != 0) SKY_PX(sx, sy, sc);
         }
-        // 織姫星・彦星 + キラキラ星
-        static const int stars[6][2] = {{30,14},{75,34},{120,16},{165,28},{208,12},{230,36}};
-        for (int i = 0; i < 6; i++) {
+        static const int stars[5][2] = {{28,14},{70,34},{115,16},{158,28},{198,14}};
+        for (int i = 0; i < 5; i++) {
             int r = ((tick / 4 + i) % 3 == 0) ? 4 : 2;
             uint16_t sc = (i == 1) ? c_pink : ((i == 4) ? c_cyan : c_gold);
             SKY_LINE(stars[i][0] - r, stars[i][1], stars[i][0] + r, stars[i][1], 1, sc);
             SKY_LINE(stars[i][0], stars[i][1] - r, stars[i][0], stars[i][1] + r, 1, sc);
         }
     } else if (scene == DISPLAY_SCENE_NIGHT) {
-        // 光る三日月 (左上 x=36, y=26)
         SKY_CIRC(36, 26, 14, c_gold);
         SKY_CIRC(43, 22, 12, 0x0000);
-        // きらめく夜空の星たち
-        static const int nstars[9][2] = {{82,14},{114,34},{146,12},{176,38},{204,16},{228,32},{64,40},{132,46},{190,46}};
-        for (int i = 0; i < 9; i++) {
+        static const int nstars[8][2] = {{78,14},{108,34},{138,12},{166,38},{194,16},{206,36},{64,42},{132,46}};
+        for (int i = 0; i < 8; i++) {
             int tw = (tick / 5 + i * 2) % 4;
             int r = (tw == 0) ? 4 : ((tw == 1) ? 2 : 1);
             uint16_t sc = (i % 2 == 0) ? c_gold : c_white;
@@ -1647,7 +1681,6 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
             SKY_LINE(nstars[i][0], nstars[i][1] - r, nstars[i][0], nstars[i][1] + r, 1, sc);
         }
     } else if (scene == DISPLAY_SCENE_SUNNY) {
-        // 左上のあたたかい太陽 + 回転する光線
         SKY_CIRC(28, 26, 11, c_gold);
         SKY_CIRC(28, 26, 8, c_orange);
         float ang0 = (float)(now_ms % 4000) / 4000.0f * 2.0f * (float)M_PI;
@@ -1661,7 +1694,7 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
         }
         // 快晴の空を羽ばたいて飛ぶ 3 羽のかわいい鳥
         for (int b = 0; b < 3; b++) {
-            int bx = 56 + ((tick * (2 + (b % 2)) + b * 68) % 184);
+            int bx = 56 + ((tick * (2 + (b % 2)) + b * 56) % 154);
             int by = 14 + b * 13 + (int)(sinf((float)(tick + b * 7) * 0.25f) * 3.0f);
             int flap = ((tick / 3 + b) % 2 == 0) ? -5 : 4;
             uint16_t bc = (b == 1) ? c_cyan : c_white;
@@ -1676,65 +1709,55 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
             int half = (int)(36.0f * sqrtf(t));
             int y = 40 + dy;
             SKY_RECT(160 - half, y, half * 2 + 1, 1, c_sky);
-            // 真ん中に白いおしゃれストライプ
             int sh = half / 3;
             SKY_RECT(160 - sh, y, sh * 2 + 1, 1, c_white);
         }
-        // 傘の先端石突き & 柄
         SKY_RECT(159, 12, 3, 6, c_gold);
         SKY_RECT(159, 41, 3, 12, c_gold);
-        // ザーザー降る斜め雨
-        for (int i = 0; i < 16; i++) {
-            int rx = (i * 16 + 6) % 242;
+        for (int i = 0; i < 15; i++) {
+            int rx = (i * 15 + 6) % 212;
             int ry = (tick * 4 + i * 17) % 54;
-            // 傘の真下は濡れないように雨をよける！
             if (rx >= 122 && rx <= 198 && ry >= 32) continue;
             SKY_LINE(rx, ry, rx - 4, ry + 10, 1, c_cyan);
         }
     } else if (scene == DISPLAY_SCENE_TYPHOON) {
-        // ビュービュー吹き荒れる強風ライン (右→左へ高速移動)
         for (int i = 0; i < 9; i++) {
-            int wx = 246 - ((tick * 8 + i * 33) % 280);
+            int wx = 218 - ((tick * 8 + i * 29) % 250);
             int wy = 6 + i * 6;
-            int len = 26 + (i % 3) * 10;
+            int len = 24 + (i % 3) * 10;
             uint16_t wc = (i % 2 == 0) ? c_cyan : c_white;
             SKY_LINE(wx, wy, wx - len, wy + 5, 2, wc);
         }
-        // 飛ばされる木の葉
         for (int i = 0; i < 4; i++) {
-            int lx = 246 - ((tick * 6 + i * 65) % 260);
+            int lx = 218 - ((tick * 6 + i * 58) % 230);
             int ly = 12 + i * 11 + (int)(sinf((float)(tick + i * 4) * 0.4f) * 6.0f);
             SKY_CIRC(lx, ly, 3, (i % 2 == 0) ? c_lime : c_orange);
         }
     } else if (scene == DISPLAY_SCENE_CELEBRATE) {
-        // お祝いシーン: 空いっぱいに弾けるクラッカーテープ＋紙吹雪＋キラキラ星！
+        // 位置ずれ修正済み: 上部中央に向かって弧を描く紙テープ＋カラフル紙吹雪＋キラキラ星！
         static const uint16_t cel_cols[6] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xFD20, 0xF800 };
-        // 左右から中央上部へ飛び出すカラフル紙テープ
-        for (int i = 0; i < 6; i++) {
-            int prog = (tick * 3 + i * 11) % 36;
-            int lx = 12 + prog * 3;
-            int ly = 48 - (prog * 12) / 10 + (int)(sinf((float)(prog + i) * 0.4f) * 4.0f);
-            SKY_LINE(lx, ly, lx - 10, ly + 6, 2, to_be565(cel_cols[i % 6]));
-            int rx = 234 - prog * 3;
-            int ry = 48 - (prog * 12) / 10 + (int)(cosf((float)(prog + i) * 0.4f) * 4.0f);
-            SKY_LINE(rx, ry, rx + 10, ry + 6, 2, to_be565(cel_cols[(i + 2) % 6]));
+        for (int i = 0; i < 5; i++) {
+            int prog = (tick * 2 + i * 10) % 34;
+            int lx = 14 + prog * 3;
+            int ly = 48 - (prog * 11) / 10 + (int)(sinf((float)(prog + i) * 0.35f) * 4.0f);
+            SKY_LINE(lx, ly, lx - 9, ly + 5, 2, to_be565(cel_cols[i % 6]));
+            int rx = 204 - prog * 3;
+            int ry = 48 - (prog * 11) / 10 + (int)(cosf((float)(prog + i) * 0.35f) * 4.0f);
+            SKY_LINE(rx, ry, rx + 9, ry + 5, 2, to_be565(cel_cols[(i + 2) % 6]));
         }
-        // 舞い散る紙吹雪
-        for (int i = 0; i < 20; i++) {
-            int cx = (i * 13 + (int)(sinf((float)(tick + i * 3) * 0.22f) * 8.0f)) % 240;
-            if (cx < 4) cx += 240;
+        for (int i = 0; i < 18; i++) {
+            int cx = (i * 13 + (int)(sinf((float)(tick + i * 3) * 0.22f) * 7.0f)) % 210;
+            if (cx < 4) cx += 210;
             int cy = (tick * (1 + (i % 2)) + i * 17) % 54;
             SKY_RECT(cx, cy, 5, 3, to_be565(cel_cols[i % 6]));
         }
-        // キラキラ星
-        static const int cstars[4][2] = {{64,16},{122,12},{168,22},{206,14}};
+        static const int cstars[4][2] = {{42,16},{96,12},{148,20},{194,14}};
         for (int i = 0; i < 4; i++) {
             int r = ((tick / 3 + i) % 2 == 0) ? 5 : 2;
             SKY_LINE(cstars[i][0] - r, cstars[i][1], cstars[i][0] + r, cstars[i][1], 1, c_gold);
             SKY_LINE(cstars[i][0], cstars[i][1] - r, cstars[i][0], cstars[i][1] + r, 1, c_gold);
         }
     }
-    (void)c_purple;
 
     #undef SKY_PX
     #undef SKY_RECT
@@ -1742,11 +1765,42 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
     #undef SKY_LINE
 }
 
-static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, bool is_left, int64_t now_ms)
+// 左右対称クラッカー描画 (単一 52x56 キャンバス内で完全対称に描画 → 位置ずれゼロ!)
+static void draw_cracker_in_box(uint16_t *buf, int cw, int ch, bool is_left, int tick)
 {
-    // 左右マージン (左: x=4..55, 右: x=264..315, y=56..155 -> 2分割 52x50=2600px)
-    const int cw = 52, ch = 50;
+    static const uint16_t cel_cols[5] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xF800 };
+    uint16_t c_gold = to_be565(0xFFE0);
+    uint16_t c_red  = to_be565(0xF800);
+    // 左側: 頂点(8, 48) -> 口元(30, 26) へ右上に広がる綺麗な三角コーン
+    // 右側: 完全に左右反転 (x -> cw - 1 - x) で 1px のズレもなく対称！
+    for (int s = 0; s <= 22; s++) {
+        int half = (s * 8) / 22 + 1;
+        uint16_t col = ((s / 4) % 2 == 0) ? c_gold : c_red;
+        for (int d = -half; d <= half; d++) {
+            int lx = 8 + s - d / 2;
+            int ly = 48 - s - d / 2;
+            int px = is_left ? lx : (cw - 1 - lx);
+            canvas_px(buf, cw, ch, px, ly, col);
+        }
+    }
+    // 口元から勢いよく弾けるカラフル火花＆紙テープ (完全左右対称)
+    int b = tick % 12;
+    for (int j = 0; j < 5; j++) {
+        int lx = 26 + b + j * 4;
+        int ly = 24 - b - (j % 3) * 5;
+        int px = is_left ? lx : (cw - 1 - lx);
+        canvas_circle(buf, cw, ch, px, ly, 2, to_be565(cel_cols[j % 5]));
+    }
+}
+
+static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, bool is_left, int64_t now_ms, bool include_lower)
+{
+    // 左右マージン (左: x=4..55, 右: x=264..315)
+    // 吹き出し非表示時は y=56..223 (3段 52x56=2912px) まで下いっぱいに描画！
+    // 吹き出し表示時は y=56..167 (2段 52x56) で自動クリップして吹き出しを保護
+    const int cw = 52, ch = 56;
     int x_off = is_left ? 4 : 264;
+    int parts = include_lower ? 3 : 2;
     int tick = (int)(now_ms / 45);
 
     uint16_t c_white  = to_be565(COLOR_WHITE);
@@ -1755,37 +1809,44 @@ static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, b
     uint16_t c_pink   = to_be565(0xFB56);
     uint16_t c_lime   = to_be565(0x07E0);
 
-    for (int part = 0; part < 2; part++) {
+    for (int part = 0; part < parts; part++) {
         int y_base = 56 + part * ch;
         memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
 
         if (scene == DISPLAY_SCENE_RAIN) {
             for (int i = 0; i < 6; i++) {
                 int rx = 6 + (i * 9) % (cw - 8);
-                int ry = (tick * 4 + i * 19 + (is_left ? 0 : 11)) % (ch + 16) - 8;
+                int ry = (tick * 4 + i * 19 + part * 13 + (is_left ? 0 : 11)) % (ch + 14) - 7;
                 canvas_line(s_think_eye_canvas, cw, ch, rx, ry, rx - 4, ry + 11, 1, c_cyan);
+            }
+        } else if (scene == DISPLAY_SCENE_SUNNY) {
+            // 晴れ: サイドを舞う小さなキラキラ光と蝶々・花びら
+            for (int i = 0; i < 3; i++) {
+                int sx = 10 + ((i * 15 + (int)(sinf((float)(tick + i * 5 + part * 3) * 0.16f) * 6.0f)) % (cw - 16));
+                int sy = (tick + i * 19 + part * 17) % ch;
+                uint16_t col = (i == 0) ? c_gold : ((i == 1) ? c_pink : c_white);
+                canvas_circle(s_think_eye_canvas, cw, ch, sx, sy, 2, col);
             }
         } else if (scene == DISPLAY_SCENE_TYPHOON) {
             for (int i = 0; i < 5; i++) {
-                int wx = cw + 12 - ((tick * 7 + i * 17 + (is_left ? 9 : 0)) % (cw + 28));
-                int wy = 6 + i * 10;
+                int wx = cw + 12 - ((tick * 7 + i * 17 + part * 11 + (is_left ? 9 : 0)) % (cw + 28));
+                int wy = 6 + i * 11;
                 canvas_line(s_think_eye_canvas, cw, ch, wx, wy, wx - 20, wy + 5, 2, (i % 2) ? c_white : c_cyan);
             }
         } else if (scene == DISPLAY_SCENE_BIRTHDAY) {
             static const uint16_t cols[4] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0 };
             for (int i = 0; i < 5; i++) {
-                int cx = 8 + ((i * 11 + (int)(sinf((float)(tick + i * 4) * 0.2f) * 4.0f)) % (cw - 14));
-                int cy = (tick * 2 + i * 13 + (is_left ? 0 : 7)) % ch;
+                int cx = 8 + ((i * 11 + (int)(sinf((float)(tick + i * 4 + part * 3) * 0.2f) * 4.0f)) % (cw - 14));
+                int cy = (tick * 2 + i * 13 + part * 9 + (is_left ? 0 : 7)) % ch;
                 canvas_rect(s_think_eye_canvas, cw, ch, cx, cy, 4, 3, to_be565(cols[i % 4]));
             }
         } else if (scene == DISPLAY_SCENE_CHRISTMAS) {
             for (int i = 0; i < 5; i++) {
                 int sx = 6 + ((i * 11 + tick / 2) % (cw - 10));
-                int sy = (tick + i * 14 + (is_left ? 0 : 9)) % ch;
+                int sy = (tick + i * 14 + part * 11 + (is_left ? 0 : 9)) % ch;
                 canvas_circle(s_think_eye_canvas, cw, ch, sx, sy, 2, c_white);
             }
         } else if (scene == DISPLAY_SCENE_TANABATA && part == 0) {
-            // 揺れるカラフル短冊 (2枚ずつ)
             int sway = (int)(sinf((float)(now_ms % 1800) / 1800.0f * 2.0f * (float)M_PI) * 3.0f);
             uint16_t t1 = is_left ? c_pink : c_cyan;
             uint16_t t2 = is_left ? c_gold : c_lime;
@@ -1796,38 +1857,120 @@ static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, b
         } else if (scene == DISPLAY_SCENE_NIGHT && part == 0) {
             int r = ((tick / 5 + (is_left ? 0 : 2)) % 2 == 0) ? 3 : 1;
             int sx = is_left ? 22 : 28;
-            canvas_line(s_think_eye_canvas, cw, ch, sx - r, 20, sx + r, 20, 1, c_gold);
-            canvas_line(s_think_eye_canvas, cw, ch, sx, 20 - r, sx, 20 + r, 1, c_gold);
+            canvas_line(s_think_eye_canvas, cw, ch, sx - r, 22, sx + r, 22, 1, c_gold);
+            canvas_line(s_think_eye_canvas, cw, ch, sx, 22 - r, sx, 22 + r, 1, c_gold);
         } else if (scene == DISPLAY_SCENE_CELEBRATE) {
-            static const uint16_t cel_cols[5] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xF800 };
             if (part == 1) {
-                // 下段にパーティー用クラッカー本体 (🎉 三角コーン) を描画！
-                uint16_t c_red = to_be565(0xF800);
-                for (int k = 0; k < 22; k++) {
-                    int w_cone = (k * 16) / 22 + 2;
-                    int px = is_left ? (8 + k) : (cw - 8 - k - w_cone);
-                    int py = 42 - k;
-                    uint16_t col = ((k / 4) % 2 == 0) ? c_gold : c_red;
-                    canvas_rect(s_think_eye_canvas, cw, ch, px, py, w_cone, 2, col);
-                }
-                // 飛び出す火花
-                int burst = (tick % 10);
-                for (int j = 0; j < 4; j++) {
-                    int fx = is_left ? (26 + burst * 2 + j * 3) : (cw - 26 - burst * 2 - j * 3);
-                    int fy = 18 - burst - j * 3;
-                    canvas_circle(s_think_eye_canvas, cw, ch, fx, fy, 2, to_be565(cel_cols[j % 5]));
-                }
+                draw_cracker_in_box(s_think_eye_canvas, cw, ch, is_left, tick);
             } else {
-                // 上段に舞い落ちる紙吹雪
-                for (int i = 0; i < 6; i++) {
-                    int cx = 6 + ((i * 9 + (int)(sinf((float)(tick + i * 3) * 0.25f) * 5.0f)) % (cw - 12));
-                    int cy = (tick * 2 + i * 11 + (is_left ? 0 : 7)) % ch;
+                static const uint16_t cel_cols[5] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xF800 };
+                for (int i = 0; i < 5; i++) {
+                    int cx = 6 + ((i * 9 + (int)(sinf((float)(tick + i * 3 + part * 4) * 0.25f) * 5.0f)) % (cw - 12));
+                    int cy = (tick * 2 + i * 11 + part * 13 + (is_left ? 0 : 7)) % ch;
                     canvas_rect(s_think_eye_canvas, cw, ch, cx, cy, 4, 3, to_be565(cel_cols[i % 5]));
                 }
             }
         }
 
         spi_blit(spi, x_off, y_base, cw, ch, s_think_eye_canvas);
+    }
+}
+
+// 顔の下エリア (x=56..263, y=176..235 — 吹き出し非表示時のみ描画!)
+static void render_bottom_strip(spi_device_handle_t spi, display_scene_t scene, int64_t now_ms)
+{
+    const int cw = 208, strip_h = 15; // 208x15 = 3120px <= 3600px, 4ストリップで y=176..235 (60px)
+    int tick = (int)(now_ms / 45);
+    uint16_t c_white  = to_be565(COLOR_WHITE);
+    uint16_t c_cyan   = to_be565(0x07FF);
+    uint16_t c_sky    = to_be565(0x3DDF);
+    uint16_t c_gold   = to_be565(0xFFE0);
+    uint16_t c_pink   = to_be565(0xFB56);
+    uint16_t c_lime   = to_be565(0x07E0);
+    uint16_t c_green  = to_be565(0x0520);
+    uint16_t c_orange = to_be565(0xFD20);
+
+    for (int sy = 0; sy < 60; sy += strip_h) {
+        memset(s_think_eye_canvas, 0, (size_t)(cw * strip_h) * 2);
+
+        #define BOT_RECT(ax, ay, w, h, col) canvas_rect(s_think_eye_canvas, cw, strip_h, (ax), (ay) - sy, (w), (h), (col))
+        #define BOT_CIRC(ax, ay, r, col)    canvas_circle(s_think_eye_canvas, cw, strip_h, (ax), (ay) - sy, (r), (col))
+        #define BOT_LINE(x0, y0, x1, y1, th, col) canvas_line(s_think_eye_canvas, cw, strip_h, (x0), (y0) - sy, (x1), (y1) - sy, (th), (col))
+
+        if (scene == DISPLAY_SCENE_SUNNY) {
+            // 顔の下に広がる明るい草原と揺れるかわいいお花たち
+            BOT_RECT(0, 44, cw, 16, c_green);
+            for (int g = 0; g < cw; g += 8) {
+                int sway = (int)(sinf((float)(tick + g) * 0.14f) * 2.0f);
+                BOT_LINE(g, 46, g + sway, 38, 2, c_lime);
+            }
+            static const int flx[5] = { 24, 66, 104, 146, 184 };
+            for (int i = 0; i < 5; i++) {
+                int sw = (int)(sinf((float)(tick + i * 6) * 0.15f) * 2.0f);
+                BOT_LINE(flx[i], 46, flx[i] + sw, 30, 2, c_lime);
+                uint16_t fc = (i % 2 == 0) ? c_pink : c_white;
+                BOT_CIRC(flx[i] + sw, 27, 4, fc);
+                BOT_CIRC(flx[i] + sw, 27, 2, c_gold);
+            }
+        } else if (scene == DISPLAY_SCENE_RAIN) {
+            // 顔の下まで降り注ぐ雨粒＋水たまりに広がる波紋！
+            for (int i = 0; i < 12; i++) {
+                int rx = (i * 18 + 8) % (cw - 8);
+                int ry = (tick * 4 + i * 15) % 44;
+                BOT_LINE(rx, ry, rx - 3, ry + 9, 1, c_cyan);
+            }
+            BOT_RECT(0, 50, cw, 10, to_be565(0x01AF));
+            // 広がる波紋 (3か所)
+            static const int px[3] = { 42, 106, 168 };
+            for (int i = 0; i < 3; i++) {
+                int r = ((tick + i * 7) % 16) + 2;
+                BOT_RECT(px[i] - r, 52, r * 2, 2, c_sky);
+                if (r < 10) BOT_RECT(px[i] - r / 2, 48 - (10 - r) / 2, 2, 2, c_cyan);
+            }
+        } else if (scene == DISPLAY_SCENE_TYPHOON) {
+            // 顔の下もビュービュー吹き荒れる強風＋舞う木の葉
+            for (int i = 0; i < 6; i++) {
+                int wx = cw + 16 - ((tick * 8 + i * 37) % (cw + 40));
+                int wy = 8 + i * 9;
+                BOT_LINE(wx, wy, wx - 28, wy + 4, 2, (i % 2) ? c_white : c_cyan);
+            }
+            for (int i = 0; i < 4; i++) {
+                int lx = cw - ((tick * 6 + i * 52) % (cw + 16));
+                int ly = 14 + i * 11 + (int)(sinf((float)(tick + i * 5) * 0.4f) * 6.0f);
+                BOT_CIRC(lx, ly, 3, (i % 2) ? c_lime : c_orange);
+            }
+        } else if (scene == DISPLAY_SCENE_CELEBRATE || scene == DISPLAY_SCENE_BIRTHDAY) {
+            // 顔の下まで舞い落ちる紙吹雪＋キラキラ！
+            static const uint16_t cols[5] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xFD20 };
+            for (int i = 0; i < 16; i++) {
+                int cx = (i * 14 + (int)(sinf((float)(tick + i * 4) * 0.2f) * 7.0f)) % (cw - 6);
+                if (cx < 2) cx += cw - 6;
+                int cy = (tick * 2 + i * 13) % 56;
+                BOT_RECT(cx, cy, 5, 3, to_be565(cols[i % 5]));
+            }
+        } else if (scene == DISPLAY_SCENE_CHRISTMAS) {
+            // 雪の積もった地面＋舞い落ちる雪
+            BOT_RECT(0, 48, cw, 12, c_white);
+            for (int i = 0; i < 12; i++) {
+                int sx = (i * 18 + tick / 2) % cw;
+                int sy = (tick + i * 11) % 48;
+                BOT_CIRC(sx, sy, (i % 3 == 0) ? 2 : 1, c_white);
+            }
+        } else if (scene == DISPLAY_SCENE_NIGHT || scene == DISPLAY_SCENE_TANABATA) {
+            for (int i = 0; i < 8; i++) {
+                int sx = 14 + i * 26;
+                int sy = 14 + (i % 3) * 14;
+                int r = ((tick / 5 + i) % 3 == 0) ? 3 : 1;
+                uint16_t sc = (i % 2 == 0) ? c_gold : c_cyan;
+                BOT_LINE(sx - r, sy, sx + r, sy, 1, sc);
+                BOT_LINE(sx, sy - r, sx, sy + r, 1, sc);
+            }
+        }
+
+        #undef BOT_RECT
+        #undef BOT_CIRC
+        #undef BOT_LINE
+        spi_blit(spi, 56, 176 + sy, cw, strip_h, s_think_eye_canvas);
     }
 }
 
@@ -1842,26 +1985,35 @@ void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t 
     }
     s_scene_last_ms = now_ms;
 
+    bool draw_bottom = !g_balloon_active;
+
     lcd_lock();
     if (!s_scene_active || s_scene_last != scene) {
-        // 前のシーン領域を完全クリア (WiFi/バッテリー x>=250,y<=22 には絶対に触れない!)
-        display_fill_rect_internal(spi, 0, 0, 246, 56, COLOR_BLACK);
-        display_fill_rect_internal(spi, 4, 56, 52, 100, COLOR_BLACK);
-        display_fill_rect_internal(spi, 264, 56, 52, 100, COLOR_BLACK);
+        // 前のシーン領域を完全クリア (サーバー/WiFi/バッテリー x>=222,y<=22 には一切触れない!)
+        display_fill_rect_internal(spi, 0, 0, 218, 56, COLOR_BLACK);
+        display_fill_rect_internal(spi, 4, 56, 52, draw_bottom ? 168 : 112, COLOR_BLACK);
+        display_fill_rect_internal(spi, 264, 56, 52, draw_bottom ? 168 : 112, COLOR_BLACK);
+        if (draw_bottom) {
+            display_fill_rect_internal(spi, 56, 176, 208, 60, COLOR_BLACK);
+        }
         s_scene_active = true;
         s_scene_last = scene;
     }
 
-    // 上部スカイ (y=0..55 を高さ14px×4ストリップで一括SPI転送 → ちらつきゼロ)
+    // 上部スカイ (x=0..217, y=0..55 を高さ14px×4ストリップで一括SPI転送 → ちらつきゼロ)
     for (int sy = 0; sy < 56; sy += 14) {
         render_sky_strip(scene, sy, 14, now_ms);
-        spi_blit(spi, 0, sy, 246, 14, s_think_eye_canvas);
+        spi_blit(spi, 0, sy, 218, 14, s_think_eye_canvas);
     }
 
-    // 左右マージン (雨・台風・紙吹雪・雪・七夕短冊・夜空星)
-    if (scene != DISPLAY_SCENE_SUNNY) {
-        render_side_margin(spi, scene, true, now_ms);
-        render_side_margin(spi, scene, false, now_ms);
+    // 左右マージン (全シーンで下まで連続描画!)
+    render_side_margin(spi, scene, true, now_ms, draw_bottom);
+    render_side_margin(spi, scene, false, now_ms, draw_bottom);
+
+    // 顔の下エリア (吹き出し非表示時のみ描画して顔の下側までしっかり演出!)
+    if (draw_bottom) {
+        render_bottom_strip(spi, scene, now_ms);
+        s_scene_had_bottom = true;
     }
 
     // 台風シーン: ビュービュー風に吹かれて目がぐるぐる回る！
@@ -1878,12 +2030,17 @@ void display_clear_scene(spi_device_handle_t spi)
 {
     if (!s_scene_active) return;
     bool was_typhoon = (s_scene_last == DISPLAY_SCENE_TYPHOON);
+    bool clr_bot = s_scene_had_bottom && !g_balloon_active;
     s_scene_active = false;
     s_scene_last = DISPLAY_SCENE_NONE;
+    s_scene_had_bottom = false;
     lcd_lock();
-    display_fill_rect_internal(spi, 0, 0, 246, 56, COLOR_BLACK);
-    display_fill_rect_internal(spi, 4, 56, 52, 100, COLOR_BLACK);
-    display_fill_rect_internal(spi, 264, 56, 52, 100, COLOR_BLACK);
+    display_fill_rect_internal(spi, 0, 0, 218, 56, COLOR_BLACK);
+    display_fill_rect_internal(spi, 4, 56, 52, clr_bot ? 168 : 112, COLOR_BLACK);
+    display_fill_rect_internal(spi, 264, 56, 52, clr_bot ? 168 : 112, COLOR_BLACK);
+    if (clr_bot) {
+        display_fill_rect_internal(spi, 56, 176, 208, 60, COLOR_BLACK);
+    }
     if (was_typhoon) {
         display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
         draw_cheeks(spi);

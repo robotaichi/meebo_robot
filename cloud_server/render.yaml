@@ -1,0 +1,23 @@
+# Render 1クリックデプロイ用 Blueprint (無料枠対応)
+services:
+  - type: web
+    name: meebo-cloud-server
+    runtime: docker
+    rootDir: cloud_server
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: MEEBO_AUTH_TOKEN
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ROBOT_NAME
+        value: ミーボ
+      - key: USER_NAME
+        value: たいち
+      - key: ENFORCE_HTTPS
+        value: "1"
+      - key: SHEETS_WEBAPP_URL
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
