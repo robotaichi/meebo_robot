@@ -2459,14 +2459,14 @@ void display_draw_sleeping(spi_device_handle_t spi, int64_t now_ms)
     draw_sleep_eye(spi, EYE_L_X, EYE_Y, breath_y);
     draw_sleep_eye(spi, EYE_R_X, EYE_Y, breath_y);
 
-    // 安らかな小さな微笑み口
+    // 安らかな小さな山型すやすや口 (⌒)
     uint16_t fg_be = to_be565(0xDF1D);
     memset(s_think_mouth_canvas, 0, sizeof(s_think_mouth_canvas));
     int mcx = THINK_MOUTH_W / 2;
     int mcy = THINK_MOUTH_H / 2 + breath_y / 2;
     for (int dx = -13; dx <= 13; dx++) {
         float u = (float)dx / 13.0f;
-        int dy = (int)roundf(4.5f * (1.0f - u * u)) - 2;
+        int dy = -(int)roundf(4.5f * (1.0f - u * u)) + 2;
         canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, mcx + dx, mcy + dy, 2, fg_be);
     }
     spi_blit(spi, MOUTH_CX - THINK_MOUTH_W / 2, MOUTH_Y - THINK_MOUTH_H / 2,
