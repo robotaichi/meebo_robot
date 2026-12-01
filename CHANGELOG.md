@@ -419,6 +419,15 @@ git checkout <タグ名>
 - **ロールバック方法**:
   - v3.5.3 へ戻す: `git checkout release/v3.5.3-nikkori-arch-smile`
 
+### [Release v3.5.4] 2026-12-01 23:37 — 泣き顔 (S1: `> <` えーん＋しずく涙) ＆ 怒り顔 (A2: ノーマル丸目＋怒り眉 `\ /`＋💢) をプレビュー完全一致で実装
+- **Git タグ**: `release/v3.5.4-sad-angry-faces`
+- **変更ファイル**: `firmware/main/display.c`
+  - **泣き顔 (採用デザイン S1)**: ぎゅっと閉じた `> <` えーん目（丸キャップ `r=3`・かすかな震え付き）＋目尻＆落下する艶のある水色しずく涙
+  - **怒り顔 (採用デザイン A2)**: ノーマルの可愛い丸楕円目 (`rx=17, ry=18`) のすぐ上にキリッとした丸線の怒り眉 (`\ /`) ＋脈打つコーラルレッド 💢
+- **ロールバック方法**:
+  - v3.5.4 へ戻す: `git checkout release/v3.5.4-sad-angry-faces`
+  - v3.5.3 へ戻す: `git checkout release/v3.5.3-nikkori-arch-smile`
+
 
 
 

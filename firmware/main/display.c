@@ -1337,96 +1337,100 @@ static void draw_mood_eyes_happy(spi_device_handle_t spi, int box_cx, int box_cy
              THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
 }
 
+static void canvas_thick_line(uint16_t *buf, int cw, int ch, int x0, int y0, int x1, int y1, int r, uint16_t col_be)
+{
+    int steps = abs(x1 - x0);
+    if (abs(y1 - y0) > steps) steps = abs(y1 - y0);
+    if (steps < 1) steps = 1;
+    steps *= 2;
+    for (int i = 0; i <= steps; i++) {
+        float t = (float)i / (float)steps;
+        int x = (int)roundf((float)x0 + (float)(x1 - x0) * t);
+        int y = (int)roundf((float)y0 + (float)(y1 - y0) * t);
+        canvas_circle(buf, cw, ch, x, y, r, col_be);
+    }
+}
+
 static void draw_mood_eyes_sad(spi_device_handle_t spi, int box_cx, int box_cy, bool is_left, int64_t now_ms)
 {
-    // ノーマルの可愛い丸楕円 (rx=21, ry=24) をベースに、やわらかく垂れた上まぶた＋うるうる曲線涙
+    // プレビュー採用デザイン S1: ぎゅっと閉じた > < えーん泣き顔 ＋ ぽろぽろ水色しずく涙
     uint16_t fg_be    = to_be565(COLOR_WHITE);
-    uint16_t tear_be  = to_be565(0x6F3F); // やさしいうるうるアクア
-    uint16_t tear2_be = to_be565(0x2E5F); // 深い水色
+    uint16_t tear_be  = to_be565(0x6F3F); // やさしい水色しずく
+    uint16_t tear2_be = to_be565(0x2E5F); // 濃い水色しずく
     memset(s_think_eye_canvas, 0, sizeof(s_think_eye_canvas));
 
     int cx = THINK_EYE_W / 2;
-    int cy = THINK_EYE_H / 2 + 1;
-    const float rx = 20.5f, ry = 23.0f;
-    float shimmer = sinf((float)(now_ms % 1200) / 1200.0f * 2.0f * (float)M_PI);
+    int cy = THINK_EYE_H / 2;
+    int quiver = (int)roundf(sinf((float)(now_ms % 600) / 600.0f * 2.0f * (float)M_PI) * 1.0f);
 
-    for (int row = 0; row < THINK_EYE_H; row++) {
-        float dy = (float)(row - cy);
-        for (int col = 0; col < THINK_EYE_W; col++) {
-            float dx = (float)(col - cx);
-            float e = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
-            if (e > 1.0f) continue;
-
-            // 外側 (左目: dx<0, 右目: dx>0) に向かってゆるやかな曲線で優しく下がる垂れ目まぶた
-            float out_u = (is_left ? -dx : dx) / rx; // -1(内側) .. +1(外側)
-            float u01 = (out_u + 1.0f) * 0.5f;       // 0 .. 1
-            float lid_y = (float)cy - 18.0f + 13.0f * (u01 * u01);
-            if ((float)row < lid_y) continue;
-
-            // 目の下縁に溜まるうるうる曲線ハイライト (角張った四角ではなく楕円に沿う滑らかな水面)
-            float pool_y = (float)cy + 12.0f + shimmer * 1.2f - 2.0f * (dx / rx) * (dx / rx);
-            if ((float)row >= pool_y) {
-                s_think_eye_canvas[row * THINK_EYE_W + col] = (row >= cy + 16) ? tear2_be : tear_be;
-            } else {
-                s_think_eye_canvas[row * THINK_EYE_W + col] = fg_be;
-            }
-        }
+    if (is_left) {
+        // 左目: ぎゅっと閉じた「>」
+        canvas_thick_line(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx - 16, cy - 12 + quiver, cx + 14, cy + quiver, 3, fg_be);
+        canvas_thick_line(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + 14, cy + quiver, cx - 16, cy + 12 + quiver, 3, fg_be);
+        // 目尻に溜まるうるうる粒
+        canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx - 16, cy + 18, 3, tear_be);
+        canvas_px(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx - 17, cy + 17, fg_be);
+    } else {
+        // 右目: ぎゅっと閉じた「<」
+        canvas_thick_line(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + 16, cy - 12 + quiver, cx - 14, cy + quiver, 3, fg_be);
+        canvas_thick_line(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx - 14, cy + quiver, cx + 16, cy + 12 + quiver, 3, fg_be);
+        canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + 16, cy + 18, 3, tear_be);
+        canvas_px(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + 15, cy + 17, fg_be);
     }
-    // 水面にきらっと光る小さな白いハイライト粒
-    int spx = is_left ? (cx - 5) : (cx + 5);
-    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, spx, cy + 15, 2, fg_be);
-    canvas_px(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, spx + (is_left ? 8 : -8), cy + 17, fg_be);
 
     spi_blit(spi, box_cx - THINK_EYE_W / 2, box_cy - THINK_EYE_H / 2,
              THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
 
-    // 目の下をぽろっと落ちる滑らかなしずく涙 (x=box_cx-12..+12, y=110..143 — 頬に一切触れない!)
+    // 目の下をぽろぽろ落ちる艶のあるしずく涙 (x=box_cx-12..+12, y=110..143 — 頬に一切触れない!)
     const int tw = 24, th = 34;
     memset(s_think_eye_canvas, 0, (size_t)(tw * th) * 2);
     int phase1 = (int)((now_ms / 34) % th);
     int phase2 = (int)(((now_ms / 34) + th / 2) % th);
-    int tx1 = is_left ? 10 : 13;
+    int tx1 = is_left ? 8 : 15;
     int tx2 = is_left ? 16 : 7;
-    // しずく涙 1 (丸い底＋尖った上＋白ハイライト)
-    canvas_circle(s_think_eye_canvas, tw, th, tx1, phase1, 3, tear_be);
-    canvas_rect(s_think_eye_canvas, tw, th, tx1 - 1, phase1 - 4, 3, 2, tear_be);
-    canvas_px(s_think_eye_canvas, tw, th, tx1, phase1 - 5, tear_be);
+    // しずく涙 1
+    canvas_circle(s_think_eye_canvas, tw, th, tx1, phase1, 4, tear_be);
+    canvas_rect(s_think_eye_canvas, tw, th, tx1 - 2, phase1 - 5, 5, 2, tear_be);
+    canvas_rect(s_think_eye_canvas, tw, th, tx1 - 1, phase1 - 7, 3, 2, tear_be);
     canvas_px(s_think_eye_canvas, tw, th, tx1 - 1, phase1 - 1, fg_be);
-    // しずく涙 2 (小さめ)
-    canvas_circle(s_think_eye_canvas, tw, th, tx2, phase2, 2, tear2_be);
-    canvas_px(s_think_eye_canvas, tw, th, tx2, phase2 - 3, tear_be);
+    // しずく涙 2
+    canvas_circle(s_think_eye_canvas, tw, th, tx2, phase2, 3, tear2_be);
+    canvas_rect(s_think_eye_canvas, tw, th, tx2 - 1, phase2 - 4, 3, 2, tear_be);
     canvas_px(s_think_eye_canvas, tw, th, tx2 - 1, phase2 - 1, fg_be);
     spi_blit(spi, box_cx - tw / 2, 110, tw, th, s_think_eye_canvas);
 }
 
 static void draw_mood_eyes_angry(spi_device_handle_t spi, int box_cx, int box_cy, bool is_left)
 {
-    // ノーマルの丸楕円 (rx=21, ry=24) の可愛さを残しつつ、内側に向かってキリッと曲線を引いたプンプン目
+    // プレビュー採用デザイン A2: ノーマルの可愛い丸楕円目 ＋ すぐ上にキリッと怒り眉 (\ /)
+    (void)box_cy;
     uint16_t fg_be = to_be565(COLOR_WHITE);
     memset(s_think_eye_canvas, 0, sizeof(s_think_eye_canvas));
 
+    // キャンバス上端を y=56 に配置 (56..105: ほっぺ y>=110 や上部スカイ y<=55 に一切干渉しない!)
     int cx = THINK_EYE_W / 2;
-    int cy = THINK_EYE_H / 2 + 1;
-    const float rx = 20.5f, ry = 23.0f;
+    int ey = 31; // 画面 y = 56 + 31 = 87
+    const float rx = 17.0f, ry = 18.0f;
 
+    // 1. ノーマルの可愛い丸楕円目 (rx=17, ry=18)
     for (int row = 0; row < THINK_EYE_H; row++) {
-        float dy = (float)(row - cy);
+        float dy = (float)(row - ey);
         for (int col = 0; col < THINK_EYE_W; col++) {
             float dx = (float)(col - cx);
-            float e = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
-            if (e > 1.0f) continue;
-
-            // 内側 (左目: dx>0, 右目: dx<0) に向かって滑らかなカーブで下がる可愛い怒りまぶた
-            float in_u = (is_left ? dx : -dx) / rx; // -1(外側) .. +1(内側)
-            float u01 = (in_u + 1.0f) * 0.5f;       // 0 .. 1
-            float lid_y = (float)cy - 17.0f + 15.0f * powf(u01, 1.35f);
-            if ((float)row < lid_y) continue;
-
-            s_think_eye_canvas[row * THINK_EYE_W + col] = fg_be;
+            if ((dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0f) {
+                s_think_eye_canvas[row * THINK_EYE_W + col] = fg_be;
+            }
         }
     }
-    spi_blit(spi, box_cx - THINK_EYE_W / 2, box_cy - THINK_EYE_H / 2,
-             THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
+
+    // 2. すぐ上のキリッと可愛い怒り眉 (\ /)
+    if (is_left) {
+        canvas_thick_line(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx - 18, 4, cx + 16, 13, 3, fg_be);
+    } else {
+        canvas_thick_line(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + 18, 4, cx - 16, 13, 3, fg_be);
+    }
+
+    spi_blit(spi, box_cx - THINK_EYE_W / 2, 56, THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
 }
 
 static void draw_angry_mark(spi_device_handle_t spi, int64_t now_ms)
