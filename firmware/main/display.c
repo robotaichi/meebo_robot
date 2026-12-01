@@ -2412,16 +2412,17 @@ static int64_t s_sleep_last_ms = 0;
 
 static void draw_sleep_eye(spi_device_handle_t spi, int box_cx, int box_cy, int breath_y)
 {
-    uint16_t fg_be = to_be565(0xCE79); // やさしい眠りのオフホワイト
+    // プレビュー採用デザイン Z2: 笑顔 C と対になる綺麗な真円弧のすやすや目 (◡ ◡)
+    uint16_t fg_be = to_be565(0xDF1D); // やさしい眠りのオフホワイト
     memset(s_think_eye_canvas, 0, sizeof(s_think_eye_canvas));
     int cx = THINK_EYE_W / 2;
     int cy = THINK_EYE_H / 2 + breath_y;
 
-    // すやすや下向き弧 (⌣)
-    for (int dx = -15; dx <= 15; dx++) {
-        float u = (float)dx / 15.0f;
-        int dy = (int)roundf(7.0f * (1.0f - u * u)) - 2;
-        canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + dx, cy + dy, 2, fg_be);
+    for (int dx = -18; dx <= 18; dx++) {
+        float u = (float)dx / 18.0f;
+        float s = 1.0f - u * u;
+        int dy = (int)roundf(10.0f * sqrtf(s > 0.0f ? s : 0.0f)) - 4;
+        canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + dx, cy + dy, 3, fg_be);
     }
     spi_blit(spi, box_cx - THINK_EYE_W / 2, box_cy - THINK_EYE_H / 2,
              THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
@@ -2436,44 +2437,69 @@ static void draw_canvas_z(uint16_t *buf, int cw, int ch, int x, int y, int sz, u
 
 void display_draw_sleeping(spi_device_handle_t spi, int64_t now_ms)
 {
-    if (s_sleep_active && (now_ms - s_sleep_last_ms) < 80) return;
+    if (s_sleep_active && (now_ms - s_sleep_last_ms) < 70) return;
     s_sleep_last_ms = now_ms;
 
     lcd_lock();
     if (!s_sleep_active) {
         s_sleep_active = true;
-        display_fill_rect_internal(spi, 0, 0, 246, 56, COLOR_BLACK);
+        // サーバーアイコン (x>=222) を守るため上部クリアは x=0..217 に制限
+        display_fill_rect_internal(spi, 0, 0, 218, 56, COLOR_BLACK);
         display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+        display_fill_rect_internal(spi, 162, 110, 36, 34, COLOR_BLACK);
         display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
         draw_cheeks(spi);
     }
 
     // ゆったり 3.2 秒周期の寝息
     float ph = (float)(now_ms % 3200) / 3200.0f * 2.0f * (float)M_PI;
+    float breathe = 0.5f + 0.5f * sinf(ph); // 0.0 .. 1.0
     int breath_y = (int)roundf(sinf(ph) * 2.0f);
 
     draw_sleep_eye(spi, EYE_L_X, EYE_Y, breath_y);
     draw_sleep_eye(spi, EYE_R_X, EYE_Y, breath_y);
 
-    // すやすや小さな丸口 (寝息でぷくっと伸縮)
+    // 安らかな小さな微笑み口
+    uint16_t fg_be = to_be565(0xDF1D);
     memset(s_think_mouth_canvas, 0, sizeof(s_think_mouth_canvas));
-    int r_m = 3 + ((sinf(ph) > 0.25f) ? 2 : 0);
-    canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H,
-                  THINK_MOUTH_W / 2, THINK_MOUTH_H / 2 + breath_y / 2, r_m, to_be565(0xCE79));
+    int mcx = THINK_MOUTH_W / 2;
+    int mcy = THINK_MOUTH_H / 2 + breath_y / 2;
+    for (int dx = -13; dx <= 13; dx++) {
+        float u = (float)dx / 13.0f;
+        int dy = (int)roundf(4.5f * (1.0f - u * u)) - 2;
+        canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, mcx + dx, mcy + dy, 2, fg_be);
+    }
     spi_blit(spi, MOUTH_CX - THINK_MOUTH_W / 2, MOUTH_Y - THINK_MOUTH_H / 2,
              THINK_MOUTH_W, THINK_MOUTH_H, s_think_mouth_canvas);
 
-    // 浮かび上がる「Z z z」(x=176..245, y=6..55 — WiFiアイコンに一切触れない!)
-    const int cw = 70, ch = 50;
+    // 寝息に合わせてぷくーっと膨らむ可愛い鼻ちょうちん 🫧 (x=162..197, y=110..143 — 目・口・頬に完全非干渉!)
+    const int bw = 36, bh = 34;
+    memset(s_think_eye_canvas, 0, (size_t)(bw * bh) * 2);
+    int br = 6 + (int)roundf(breathe * 6.5f); // 半径 6..13px
+    int bcx = 8 + br;                         // 左下から右上へぷくっと膨らむ
+    int bcy = bh - 4 - br;
+    uint16_t c_rim  = to_be565(0x9F7F); // きらめく水色フチ
+    uint16_t c_in   = to_be565(0x1A2D); // 半透明風の深い水色
+    uint16_t c_spec = to_be565(COLOR_WHITE);
+    canvas_circle(s_think_eye_canvas, bw, bh, bcx, bcy, br, c_rim);
+    if (br > 2) {
+        canvas_circle(s_think_eye_canvas, bw, bh, bcx, bcy, br - 2, c_in);
+    }
+    // 左上にツヤッと光る白いハイライト
+    canvas_circle(s_think_eye_canvas, bw, bh, bcx - br / 3, bcy - br / 3, (br >= 10) ? 2 : 1, c_spec);
+    spi_blit(spi, 162, 110, bw, bh, s_think_eye_canvas);
+
+    // 浮かび上がる「Z z z」(x=148..215, y=6..55 — サーバー/WiFiアイコン x>=222 に一切触れない!)
+    const int cw = 68, ch = 50;
     memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
     int tick = (int)(now_ms / 80);
     int rise1 = (tick % 36);
     int rise2 = ((tick + 12) % 36);
     int rise3 = ((tick + 24) % 36);
-    draw_canvas_z(s_think_eye_canvas, cw, ch, 8 + rise1 / 3, 40 - rise1, 6, to_be565(0x5E7F));
-    draw_canvas_z(s_think_eye_canvas, cw, ch, 26 + rise2 / 3, 40 - rise2, 8, to_be565(0x07FF));
-    draw_canvas_z(s_think_eye_canvas, cw, ch, 44 + rise3 / 4, 40 - rise3, 10, to_be565(0xFFE0));
-    spi_blit(spi, 176, 6, cw, ch, s_think_eye_canvas);
+    draw_canvas_z(s_think_eye_canvas, cw, ch, 6 + rise1 / 3, 40 - rise1, 6, to_be565(0x5E7F));
+    draw_canvas_z(s_think_eye_canvas, cw, ch, 24 + rise2 / 3, 40 - rise2, 8, to_be565(0x07FF));
+    draw_canvas_z(s_think_eye_canvas, cw, ch, 42 + rise3 / 4, 40 - rise3, 10, to_be565(0xFFE0));
+    spi_blit(spi, 148, 6, cw, ch, s_think_eye_canvas);
 
     lcd_unlock();
 }
@@ -2483,8 +2509,9 @@ void display_clear_sleeping(spi_device_handle_t spi)
     if (!s_sleep_active) return;
     s_sleep_active = false;
     lcd_lock();
-    display_fill_rect_internal(spi, 176, 6, 70, 50, COLOR_BLACK);
+    display_fill_rect_internal(spi, 148, 6, 68, 50, COLOR_BLACK);
     display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+    display_fill_rect_internal(spi, 162, 110, 36, 34, COLOR_BLACK);
     display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
     draw_cheeks(spi);
     display_draw_eyes(spi, 100);
