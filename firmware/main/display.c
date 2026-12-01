@@ -2151,27 +2151,41 @@ static void render_bottom_strip(spi_device_handle_t spi, display_scene_t scene, 
                 BOT_RECT(px[i] - r, 52, r * 2, 2, flash ? c_gold : c_sky);
             }
         } else if (scene == DISPLAY_SCENE_NIGHT || scene == DISPLAY_SCENE_TANABATA) {
-            // 顔の下エリア: 深い藍色のゆるやかな夜の丘シルエット＋ゆらめく星あかり・蛍の光
+            // 顔の下エリア: 深い藍色のゆるやかな夜の丘シルエット＋不規則に散らばる自然な小さな蛍・星あかり
+            // (口元のすぐ下はすっきり空けて、等間隔の整列感をゼロに!)
             uint16_t c_hill  = to_be565(0x0827);
             uint16_t c_hill2 = to_be565(0x106B);
-            uint16_t c_palec = to_be565(0x9F3F);
+            uint16_t c_dim   = to_be565(0x4A8F);
+            uint16_t c_warm  = to_be565(0xFD86); // やさしい暖色の蛍・遠景灯り
             for (int x = 0; x < cw; x++) {
-                int h1 = 48 - (int)(sinf((float)x * 0.025f) * 6.0f + 4.0f);
-                int h2 = 52 - (int)(cosf((float)x * 0.032f + 1.1f) * 5.0f + 2.0f);
+                int h1 = 48 - (int)(sinf((float)x * 0.024f + 0.4f) * 6.0f + 4.0f);
+                int h2 = 53 - (int)(cosf((float)x * 0.031f + 1.3f) * 4.5f + 2.0f);
                 BOT_RECT(x, h1, 1, 60 - h1, c_hill2);
                 BOT_RECT(x, h2, 1, 60 - h2, c_hill);
             }
-            // ゆるやかに瞬く星とふわふわ漂う光の粒
-            for (int i = 0; i < 7; i++) {
-                float ph = (float)(now_ms % 3000) / 3000.0f * 2.0f * (float)M_PI + i * 0.9f;
-                int sx = 16 + i * 29 + (int)(sinf(ph) * 4.0f);
-                int sy = 12 + (i % 3) * 9 + (int)(cosf(ph * 1.2f) * 3.0f);
-                float tw = 0.5f + 0.5f * sinf(ph * 1.5f);
-                int r = (tw > 0.72f) ? 3 : ((tw > 0.35f) ? 2 : 1);
-                uint16_t sc = (i % 2 == 0) ? c_gold : c_palec;
-                BOT_LINE(sx - r, sy, sx + r, sy, 1, sc);
-                BOT_LINE(sx, sy - r, sx, sy + r, 1, sc);
-                if (r >= 2) BOT_RECT(sx, sy, 1, 1, c_white);
+            // 不規則な座標に散らした小さな遠景の星くず (各々違うゆっくり周期で瞬く)
+            static const int bg_pts[5][3] = {
+                { 18, 22, 2300 }, { 54, 15, 3100 }, { 142, 26, 2700 },
+                { 182, 14, 3400 }, { 196, 30, 2500 },
+            };
+            for (int i = 0; i < 5; i++) {
+                float tw = 0.5f + 0.5f * sinf((float)(now_ms % bg_pts[i][2]) / (float)bg_pts[i][2] * 2.0f * (float)M_PI + i * 1.7f);
+                if (tw > 0.30f) {
+                    BOT_RECT(bg_pts[i][0], bg_pts[i][1], 1, 1, (tw > 0.75f) ? c_white : c_dim);
+                }
+            }
+            // 丘のほとりをふわふわ漂う不規則な3匹の蛍の光 (控えめで自然)
+            static const int ff[3][4] = {
+                { 28, 37, 3800, 7 }, { 126, 40, 4400, 9 }, { 174, 35, 3500, 6 },
+            };
+            for (int i = 0; i < 3; i++) {
+                float ph = (float)(now_ms % ff[i][2]) / (float)ff[i][2] * 2.0f * (float)M_PI + i * 2.3f;
+                int fx = ff[i][0] + (int)(sinf(ph) * (float)ff[i][3]);
+                int fy = ff[i][1] + (int)(cosf(ph * 1.3f) * 3.0f);
+                float glow = 0.5f + 0.5f * sinf(ph * 2.0f);
+                if (glow > 0.25f) {
+                    BOT_RECT(fx, fy, 2, 2, (glow > 0.70f) ? c_gold : c_warm);
+                }
             }
         }
 

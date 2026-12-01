@@ -441,6 +441,10 @@ git checkout <タグ名>
   - v3.6 へ戻す: `git checkout release/v3.6-snow-thunder-smile-mouth`
   - v3.5.4 へ戻す: `git checkout release/v3.5.4-sad-angry-faces`
 
+### [Release v3.6.1] 2026-12-01 23:46 — 夜空シーン下部の星整列を解消し自然な夜の丘＋不規則な蛍・遠景星へ調整
+- **変更ファイル**: `firmware/main/display.c`
+  - `DISPLAY_SCENE_NIGHT` / `TANABATA` の下部エリアにあった等間隔の星列を廃止し、口元直下をすっきり空けた自然な不規則配置の遠景星と丘沿いの3匹の蛍へ変更
+
 
 
 
