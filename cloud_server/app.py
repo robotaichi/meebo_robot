@@ -7,6 +7,12 @@
 #   - 不正アクセス自動遮断 (5回認証失敗で15分IP自動BAN + WSフレームサイズ/速度上限 + 同時接続1台制限)
 from __future__ import annotations
 
+# Hugging Face ZeroGPU (Free) Space 対応: 最優先で import spaces を実行して gradio/torch パッチを有効化
+try:
+    import spaces  # type: ignore
+except Exception:
+    spaces = None
+
 import asyncio
 import base64
 import datetime
@@ -43,16 +49,6 @@ from security import (
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("meebo.cloud")
-
-# Hugging Face ZeroGPU (Free) Space 起動チェック対応 (他環境では自動スキップ)
-try:
-    import spaces  # type: ignore
-
-    @spaces.GPU
-    def _hf_zerogpu_ready() -> str:
-        return "ok"
-except Exception:
-    pass
 
 # ── 環境変数設定 (機密情報はすべて環境変数で注入・ソースには一切書かない) ──
 AUTH_TOKEN = os.environ.get("MEEBO_AUTH_TOKEN", "").strip()
@@ -790,8 +786,8 @@ active_ws: Optional[WebSocket] = None
 
 @app.middleware("http")
 async def cloud_security_middleware(request: Request, call_next):
-    # ヘルスチェックのみ最小レスポンス許可 (Hugging Face Spaces / Render / UptimeRobot 向け、内部情報ゼロ)
-    if request.url.path in ("/", "/healthz"):
+    # ヘルスチェック・最小ステータスUIのみ許可 (Hugging Face Spaces / Render / UptimeRobot 向け、内部情報ゼロ)
+    if request.url.path in ("/", "/healthz") or request.url.path.startswith("/ui"):
         resp = await call_next(request)
         apply_security_headers(resp.headers, is_https=True)
         return resp
@@ -1122,6 +1118,28 @@ async def ws_meebo_cloud(websocket: WebSocket):
         async with active_ws_lock:
             if active_ws is websocket:
                 active_ws = None
+
+
+# Hugging Face ZeroGPU (Free) Space 用: gr.mount_gradio_app で ZeroGPUMiddleware & startup_report を自動登録
+if spaces is not None:
+    @spaces.GPU
+    def _hf_zerogpu_ready(msg: str = "ok") -> str:
+        return f"Meebo Cloud Ready: {msg}"
+
+    try:
+        import gradio as gr  # type: ignore
+
+        with gr.Blocks(title="Meebo Cloud Server") as _gradio_ui:
+            gr.Markdown("## Meebo 24/7 Cloud Server (VOICEVOX Zundamon)")
+            _inp = gr.Textbox(value="ok", visible=False)
+            _out = gr.Textbox(label="Status", value="Running")
+            _btn = gr.Button("Check")
+            _btn.click(fn=_hf_zerogpu_ready, inputs=_inp, outputs=_out)
+
+        app = gr.mount_gradio_app(app, _gradio_ui, path="/ui")
+        log.info("Mounted Gradio UI at /ui for Hugging Face ZeroGPU startup handshake")
+    except Exception as _gr_err:
+        log.warning("Gradio mount skipped: %s", _gr_err)
 
 
 if __name__ == "__main__":
