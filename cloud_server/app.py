@@ -18,8 +18,10 @@ import os
 import random
 import re
 import subprocess
+import tarfile
 import threading
 import time
+import urllib.request
 import wave
 from collections import OrderedDict, deque
 from typing import Optional
@@ -55,7 +57,7 @@ VOICEVOX_DIR = os.environ.get("VOICEVOX_DIR", "/opt/voicevox").strip()
 VOICEVOX_API_URL = os.environ.get("VOICEVOX_API_URL", "").strip().strip('"').strip("'").rstrip("/")
 VOICEVOX_SPEAKER_ID = int(os.environ.get("MEEBO_SPEAKER_ID", "3"))  # 3 = ずんだもん（ノーマル）
 VOICEVOX_SPEECH_SPEED = float(os.environ.get("MEEBO_SPEECH_SPEED", "0.90"))
-VOICEVOX_THREADS = int(os.environ.get("VOICEVOX_THREADS", "1"))
+VOICEVOX_THREADS = int(os.environ.get("VOICEVOX_THREADS", "2"))
 VOICEVOX_FORCE_LOCAL = os.environ.get("VOICEVOX_FORCE_LOCAL", "0").strip() == "1"
 VOICEVOX_MAX_BENCH_SEC = float(os.environ.get("VOICEVOX_MAX_BENCH_SEC", "2.5"))
 TTS_SAMPLE_RATE = 24000
@@ -423,25 +425,71 @@ class VoicevoxZundamonTTS:
         self._cache: OrderedDict[str, bytes] = OrderedDict()
         self._cache_max = 32
 
+    def _ensure_assets_sync(self) -> tuple[str, str, str]:
+        """/opt/voicevox にモデルが無ければ (Gradio Space 等)、/tmp/voicevox へ初回のみ自動取得する。"""
+        base = VOICEVOX_DIR if os.path.isdir(VOICEVOX_DIR) else "/tmp/voicevox"
+        ort_dir = os.path.join(base, "ort")
+        dict_dir = os.path.join(base, "dict")
+        mod_dir = os.path.join(base, "models")
+        vvm_path = os.path.join(mod_dir, "0.vvm")
+
+        ort_cands = sorted(glob.glob(f"{ort_dir}/**/libvoicevox_onnxruntime.so*", recursive=True))
+        dict_cands = sorted(glob.glob(f"{dict_dir}/open_jtalk_dic*"))
+        if ort_cands and dict_cands and os.path.exists(vvm_path):
+            return ort_cands[-1], dict_cands[0], vvm_path
+
+        os.makedirs(ort_dir, exist_ok=True)
+        os.makedirs(dict_dir, exist_ok=True)
+        os.makedirs(mod_dir, exist_ok=True)
+        log.info("Downloading VOICEVOX Zundamon assets into %s (one-time startup)...", base)
+
+        if not ort_cands:
+            ort_tgz = os.path.join(base, "ort.tgz")
+            urllib.request.urlretrieve(
+                "https://github.com/VOICEVOX/onnxruntime-builder/releases/download/voicevox_onnxruntime-1.17.3/voicevox_onnxruntime-linux-x64-1.17.3.tgz",
+                ort_tgz,
+            )
+            with tarfile.open(ort_tgz, "r:gz") as tf:
+                tf.extractall(ort_dir)
+            os.remove(ort_tgz)
+            ort_cands = sorted(glob.glob(f"{ort_dir}/**/libvoicevox_onnxruntime.so*", recursive=True))
+
+        if not dict_cands:
+            dic_tgz = os.path.join(base, "dic.tgz")
+            urllib.request.urlretrieve(
+                "https://downloads.sourceforge.net/open-jtalk/open_jtalk_dic_utf_8-1.11.tar.gz",
+                dic_tgz,
+            )
+            with tarfile.open(dic_tgz, "r:gz") as tf:
+                tf.extractall(dict_dir)
+            os.remove(dic_tgz)
+            dict_cands = sorted(glob.glob(f"{dict_dir}/open_jtalk_dic*"))
+
+        if not os.path.exists(vvm_path):
+            urllib.request.urlretrieve(
+                "https://github.com/VOICEVOX/voicevox_vvm/raw/main/vvms/0.vvm",
+                vvm_path,
+            )
+
+        return (ort_cands[-1] if ort_cands else ""), (dict_cands[0] if dict_cands else ""), vvm_path
+
     def init_sync(self) -> bool:
         if self._init_done:
             return self._synth is not None
         try:
             from voicevox_core.blocking import Onnxruntime, OpenJtalk, Synthesizer, VoiceModelFile
 
-            ort_cands = sorted(glob.glob(f"{VOICEVOX_DIR}/ort/lib/libvoicevox_onnxruntime.so*"))
-            dict_cands = sorted(glob.glob(f"{VOICEVOX_DIR}/dict/open_jtalk_dic*"))
-            vvm_path = os.path.join(VOICEVOX_DIR, "models", "0.vvm")
-            if not ort_cands or not dict_cands or not os.path.exists(vvm_path):
-                self._error = f"assets missing in {VOICEVOX_DIR}"
+            ort_so, dict_dir, vvm_path = self._ensure_assets_sync()
+            if not ort_so or not dict_dir or not os.path.exists(vvm_path):
+                self._error = "VOICEVOX assets missing"
                 self._mode = "edge_tts_no_assets"
                 self._init_done = True
                 log.warning("VOICEVOX Core disabled (%s) — will use Edge-TTS fallback", self._error)
                 return False
 
             t0 = time.perf_counter()
-            ort = Onnxruntime.load_once(filename=ort_cands[-1])
-            ojt = OpenJtalk(dict_cands[0])
+            ort = Onnxruntime.load_once(filename=ort_so)
+            ojt = OpenJtalk(dict_dir)
             synth = Synthesizer(ort, ojt, cpu_num_threads=VOICEVOX_THREADS)
             with VoiceModelFile.open(vvm_path) as vm:
                 synth.load_voice_model(vm)
@@ -1064,3 +1112,17 @@ async def ws_meebo_cloud(websocket: WebSocket):
         async with active_ws_lock:
             if active_ws is websocket:
                 active_ws = None
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.environ.get("PORT", "7860"))
+    uvicorn.run(
+        app,
+        host="0.0.0.0",
+        port=port,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+        ws_max_size=262144,
+    )
