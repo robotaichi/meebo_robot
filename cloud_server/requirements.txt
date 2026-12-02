@@ -1,7 +1,7 @@
-fastapi==0.115.6
-uvicorn[standard]==0.34.0
-httpx==0.28.1
-edge-tts==7.0.0
-gTTS==2.5.4
-numpy==2.1.3
+fastapi
+uvicorn[standard]
+httpx
+edge-tts
+gTTS
+numpy
 voicevox_core @ https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-0.17.1-cp310-abi3-manylinux_2_34_x86_64.whl
