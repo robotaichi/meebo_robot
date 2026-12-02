@@ -52,9 +52,12 @@ SHEETS_WEBAPP_URL = os.environ.get("SHEETS_WEBAPP_URL", "").strip()
 ENFORCE_HTTPS = os.environ.get("ENFORCE_HTTPS", "1").strip() == "1"
 TTS_VOICE = os.environ.get("MEEBO_EDGE_VOICE", "ja-JP-NanamiNeural").strip()
 VOICEVOX_DIR = os.environ.get("VOICEVOX_DIR", "/opt/voicevox").strip()
+VOICEVOX_API_URL = os.environ.get("VOICEVOX_API_URL", "").strip().rstrip("/")
 VOICEVOX_SPEAKER_ID = int(os.environ.get("MEEBO_SPEAKER_ID", "3"))  # 3 = ずんだもん（ノーマル）
 VOICEVOX_SPEECH_SPEED = float(os.environ.get("MEEBO_SPEECH_SPEED", "0.90"))
-VOICEVOX_THREADS = int(os.environ.get("VOICEVOX_THREADS", "2"))
+VOICEVOX_THREADS = int(os.environ.get("VOICEVOX_THREADS", "1"))
+VOICEVOX_FORCE_LOCAL = os.environ.get("VOICEVOX_FORCE_LOCAL", "0").strip() == "1"
+VOICEVOX_MAX_BENCH_SEC = float(os.environ.get("VOICEVOX_MAX_BENCH_SEC", "2.5"))
 TTS_SAMPLE_RATE = 24000
 PCM_STREAM_CHUNK = 1024
 
@@ -76,67 +79,134 @@ WMO_JA = {
 
 
 class LightweightSpeechVAD:
-    """512MB 無料クラウドコンテナ向けの超軽量ハンズフリー音声検知器 (numpy のみ)。"""
+    """CoreS3 ES7210 生マイク向け (+25dB プリアンプ + 250Hz 2段HPF + 動的ノイズ床) 超軽量ハンズフリー音声検知器。"""
 
-    def __init__(self, sample_rate: int = 16000):
+    FRAME_SAMPLES = 512  # 32ms @ 16kHz
+
+    def __init__(self, sample_rate: int = 16000, preamp_gain: float = 18.0):
         self.sr = sample_rate
-        self.noise_rms = 0.012
+        self.preamp_gain = preamp_gain
+        self.noise_rms = 0.015
+        self._hp1_x = 0.0
+        self._hp1_y = 0.0
+        self._hp2_x = 0.0
+        self._hp2_y = 0.0
+        self._rem = bytearray()
         self.in_speech = False
         self.speech_buf = bytearray()
-        self.preroll: deque[bytes] = deque(maxlen=8)
+        self.preroll: deque[bytes] = deque(maxlen=16)  # 直前 512ms 保持 (語頭欠け防止)
+        self.onset_cnt = 0
         self.voiced_frames = 0
         self.silence_frames = 0
         self.speech_start_ts = 0.0
 
     def reset(self):
+        self._hp1_x = self._hp1_y = 0.0
+        self._hp2_x = self._hp2_y = 0.0
+        self._rem.clear()
         self.in_speech = False
         self.speech_buf.clear()
+        self.preroll.clear()
+        self.onset_cnt = 0
         self.voiced_frames = 0
         self.silence_frames = 0
 
+    def _highpass_250hz(self, x: np.ndarray) -> np.ndarray:
+        alpha = 0.918
+        y = np.empty_like(x)
+        x1, y1 = self._hp1_x, self._hp1_y
+        x2, y2 = self._hp2_x, self._hp2_y
+        for i in range(len(x)):
+            cx = float(x[i])
+            ny1 = alpha * (y1 + cx - x1)
+            ny2 = alpha * (y2 + ny1 - x2)
+            y[i] = ny2
+            x1, y1 = cx, ny1
+            x2, y2 = ny1, ny2
+        self._hp1_x, self._hp1_y = x1, y1
+        self._hp2_x, self._hp2_y = x2, y2
+        return y
+
     def process_pcm16(self, pcm_bytes: bytes) -> list[tuple[str, Optional[bytes]]]:
         events: list[tuple[str, Optional[bytes]]] = []
-        if len(pcm_bytes) < 64:
+        if not pcm_bytes:
             return events
-        samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-        rms = float(np.sqrt(np.mean(samples * samples)))
-        # 簡易ハイパス (直流・低周波風切り音除去)
-        diff = np.diff(samples)
-        hp_rms = float(np.sqrt(np.mean(diff * diff))) if len(diff) else rms
+        self._rem.extend(pcm_bytes)
+        frame_bytes = self.FRAME_SAMPLES * 2
 
-        thresh = max(0.018, min(0.045, self.noise_rms * 2.4))
-        is_voice = rms >= thresh and hp_rms >= thresh * 0.35
+        while len(self._rem) >= frame_bytes:
+            raw = bytes(self._rem[:frame_bytes])
+            del self._rem[:frame_bytes]
 
-        if not self.in_speech:
-            self.preroll.append(pcm_bytes)
-            if is_voice:
-                self.voiced_frames += 1
-                if self.voiced_frames >= 3:
-                    self.in_speech = True
-                    self.speech_buf.clear()
-                    for p in self.preroll:
-                        self.speech_buf.extend(p)
-                    self.silence_frames = 0
-                    self.speech_start_ts = time.time()
-                    events.append(("speech_start", None))
-            else:
-                self.voiced_frames = 0
-                self.noise_rms = min(0.025, 0.96 * self.noise_rms + 0.04 * rms)
-        else:
-            self.speech_buf.extend(pcm_bytes)
-            if is_voice:
-                self.silence_frames = 0
-            else:
-                self.silence_frames += 1
-            elapsed = time.time() - self.speech_start_ts
-            if self.silence_frames >= 18 or elapsed >= 9.0:
-                audio = bytes(self.speech_buf)
-                self.reset()
-                if len(audio) >= 9600:  # >= 0.3s
-                    events.append(("speech_end", audio))
+            # 1. CoreS3 ES7210 の小さい生マイクを自宅サーバーと同じ 18倍 (+25dB) で増幅
+            x_raw = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            x_raw = x_raw - float(np.mean(x_raw))
+            x_amp = np.clip(x_raw * self.preamp_gain, -1.0, 1.0)
+
+            # 2. 250Hz 2段HPF で換気扇・冷蔵庫等の低周波うなりを除去
+            xf = self._highpass_250hz(x_amp)
+            rms = float(np.sqrt(np.mean(xf * xf)))
+            # 人間音声の帯域らしさ確認 (極端な超低周波/単発クリックを抑制)
+            zcr = float(np.mean(xf[:-1] * xf[1:] < 0.0)) if len(xf) > 1 else 0.1
+
+            start_thresh = max(0.030, self.noise_rms * 2.2)
+            keep_thresh = max(0.020, self.noise_rms * 1.45)
+
+            if not self.in_speech:
+                self.preroll.append(raw)
+                is_voice = (rms >= start_thresh) and (0.015 <= zcr <= 0.50)
+                if is_voice:
+                    self.onset_cnt += 1
+                    if self.onset_cnt >= 3:  # 96ms 連続発声で確定
+                        self.in_speech = True
+                        self.onset_cnt = 0
+                        self.voiced_frames = 3
+                        self.silence_frames = 0
+                        self.speech_buf.clear()
+                        for p in self.preroll:
+                            self.speech_buf.extend(p)
+                        self.preroll.clear()
+                        self.speech_start_ts = time.time()
+                        log.info("Cloud VAD speech_start (rms=%.3f noise=%.3f zcr=%.2f)", rms, self.noise_rms, zcr)
+                        events.append(("speech_start", None))
                 else:
-                    events.append(("speech_cancel", None))
+                    self.onset_cnt = 0
+                    capped = min(rms, 0.085)
+                    self.noise_rms = max(0.006, min(0.075, 0.97 * self.noise_rms + 0.03 * capped))
+            else:
+                self.speech_buf.extend(raw)
+                if rms >= keep_thresh:
+                    self.silence_frames = 0
+                    self.voiced_frames += 1
+                else:
+                    self.silence_frames += 1
+                elapsed = time.time() - self.speech_start_ts
+                if self.silence_frames >= 18 or elapsed >= 9.0:
+                    audio = bytes(self.speech_buf)
+                    voiced = self.voiced_frames
+                    self.reset()
+                    if len(audio) >= 9600 and voiced >= 4:  # >= 0.3s かつ有声 >= 128ms
+                        events.append(("speech_end", audio))
+                    else:
+                        events.append(("speech_cancel", None))
         return events
+
+
+def normalize_pcm16_for_stt(pcm: bytes) -> bytes:
+    """CoreS3 ES7210 の小さい生マイクをフルスケール 70% へ自動増幅し、Gemini STT 認識率を最大化する。"""
+    n = len(pcm) // 2
+    if n < 160:
+        return b""
+    audio = np.frombuffer(pcm[: n * 2], dtype=np.int16).astype(np.float32) / 32768.0
+    audio = audio - float(np.mean(audio))
+    rms = float(np.sqrt(np.mean(audio * audio)))
+    peak = float(np.max(np.abs(audio)))
+    if rms < 0.0003 or peak < 0.001:
+        return b""
+    if peak < 0.70:
+        gain = min(0.70 / peak, 30.0)
+        audio = np.clip(audio * gain, -1.0, 1.0)
+    return (audio * 32767.0).astype(np.int16).tobytes()
 
 
 def pcm16_to_wav(pcm: bytes, sr: int = 16000) -> bytes:
@@ -171,10 +241,13 @@ def _extract_gemini_text(data: dict) -> str:
 
 
 async def gemini_transcribe_pcm16(client: httpx.AsyncClient, pcm: bytes) -> str:
-    """Gemini (デフォルト: gemini-3.5-flash) で 16kHz PCM 音声を高速高精度に日本語文字起こしする。"""
+    """Gemini (デフォルト: gemini-3.5-flash) で 16kHz PCM 音声を自動増幅＋高速高精度に日本語文字起こしする。"""
     if not GEMINI_API_KEY:
         return ""
-    wav_b64 = base64.b64encode(pcm16_to_wav(pcm, 16000)).decode("ascii")
+    norm_pcm = normalize_pcm16_for_stt(pcm)
+    if not norm_pcm:
+        return ""
+    wav_b64 = base64.b64encode(pcm16_to_wav(norm_pcm, 16000)).decode("ascii")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
     gen_cfg: dict = {"temperature": 0.0, "maxOutputTokens": 128}
     tc = _gemini_thinking_config(GEMINI_MODEL)
@@ -296,65 +369,102 @@ def _split_tts_chunks(text: str) -> list[str]:
 
 
 class VoicevoxZundamonTTS:
-    """自宅 GPU サーバーと完全同一の VOICEVOX ずんだもん (speaker=3, speed=0.90, 24kHz) 合成器。"""
+    """自宅 GPU サーバーと完全同一の VOICEVOX ずんだもん (speaker=3, speed=0.90, 24kHz) 合成器。
+    起動時に 1文字ベンチマークを実行し、Render 無料枠 (0.1 vCPU) のように合成に 30〜90秒掛かる
+    極低速 CPU 環境では自動的に高速フォールバックへ切り替えて無応答フリーズを防ぐ。
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._synth = None
         self._init_done = False
+        self._bench_sec: Optional[float] = None
+        self._mode: str = "initializing"
         self._error: Optional[str] = None
         self._cache: OrderedDict[str, bytes] = OrderedDict()
         self._cache_max = 32
 
     def init_sync(self) -> bool:
-        with self._lock:
-            if self._init_done:
-                return self._synth is not None
-            self._init_done = True
-            try:
-                from voicevox_core.blocking import Onnxruntime, OpenJtalk, Synthesizer, VoiceModelFile
+        if self._init_done:
+            return self._synth is not None
+        try:
+            from voicevox_core.blocking import Onnxruntime, OpenJtalk, Synthesizer, VoiceModelFile
 
-                ort_cands = sorted(glob.glob(f"{VOICEVOX_DIR}/ort/lib/libvoicevox_onnxruntime.so*"))
-                dict_cands = sorted(glob.glob(f"{VOICEVOX_DIR}/dict/open_jtalk_dic*"))
-                vvm_path = os.path.join(VOICEVOX_DIR, "models", "0.vvm")
-                if not ort_cands or not dict_cands or not os.path.exists(vvm_path):
-                    self._error = f"assets missing in {VOICEVOX_DIR}"
-                    log.warning("VOICEVOX Core disabled (%s) — will use Edge-TTS fallback", self._error)
-                    return False
-
-                t0 = time.perf_counter()
-                ort = Onnxruntime.load_once(filename=ort_cands[-1])
-                ojt = OpenJtalk(dict_cands[0])
-                synth = Synthesizer(ort, ojt, cpu_num_threads=VOICEVOX_THREADS)
-                with VoiceModelFile.open(vvm_path) as vm:
-                    synth.load_voice_model(vm)
-                self._synth = synth
-                log.info(
-                    "VOICEVOX Core Zundamon ready! speaker=%d speed=%.2f init=%.2fs",
-                    VOICEVOX_SPEAKER_ID,
-                    VOICEVOX_SPEECH_SPEED,
-                    time.perf_counter() - t0,
-                )
-                return True
-            except Exception as e:
-                self._error = str(e)
-                log.warning("VOICEVOX Core init failed (%s) — falling back to Edge-TTS", e)
+            ort_cands = sorted(glob.glob(f"{VOICEVOX_DIR}/ort/lib/libvoicevox_onnxruntime.so*"))
+            dict_cands = sorted(glob.glob(f"{VOICEVOX_DIR}/dict/open_jtalk_dic*"))
+            vvm_path = os.path.join(VOICEVOX_DIR, "models", "0.vvm")
+            if not ort_cands or not dict_cands or not os.path.exists(vvm_path):
+                self._error = f"assets missing in {VOICEVOX_DIR}"
+                self._mode = "edge_tts_no_assets"
+                self._init_done = True
+                log.warning("VOICEVOX Core disabled (%s) — will use Edge-TTS fallback", self._error)
                 return False
+
+            t0 = time.perf_counter()
+            ort = Onnxruntime.load_once(filename=ort_cands[-1])
+            ojt = OpenJtalk(dict_cands[0])
+            synth = Synthesizer(ort, ojt, cpu_num_threads=VOICEVOX_THREADS)
+            with VoiceModelFile.open(vvm_path) as vm:
+                synth.load_voice_model(vm)
+            init_sec = time.perf_counter() - t0
+
+            # CPU 速度実測 (1文字合成で 0.1 vCPU 環境の 30〜90秒フリーズを自動検知)
+            tb = time.perf_counter()
+            aq = synth.create_audio_query("あ", style_id=VOICEVOX_SPEAKER_ID)
+            synth.synthesis(aq, style_id=VOICEVOX_SPEAKER_ID)
+            bench_sec = time.perf_counter() - tb
+            self._bench_sec = round(bench_sec, 2)
+
+            if not VOICEVOX_FORCE_LOCAL and bench_sec > VOICEVOX_MAX_BENCH_SEC:
+                self._mode = "edge_tts_cpu_guard"
+                self._error = f"CPU too slow for realtime VOICEVOX (1ch={bench_sec:.2f}s > {VOICEVOX_MAX_BENCH_SEC}s)"
+                self._init_done = True
+                del synth
+                log.warning(
+                    "VOICEVOX Core auto-paused due to slow CPU (init=%.2fs, 1ch=%.2fs) — using fast Edge-TTS (~0.7s). "
+                    "Set VOICEVOX_API_URL or deploy on >=1 vCPU (HF Spaces / Cloud Run) for ~1s Zundamon.",
+                    init_sec,
+                    bench_sec,
+                )
+                return False
+
+            with self._lock:
+                self._synth = synth
+                self._mode = "voicevox_zundamon"
+                self._init_done = True
+            log.info(
+                "VOICEVOX Core Zundamon ready! speaker=%d speed=%.2f init=%.2fs bench_1ch=%.2fs",
+                VOICEVOX_SPEAKER_ID,
+                VOICEVOX_SPEECH_SPEED,
+                init_sec,
+                bench_sec,
+            )
+            return True
+        except Exception as e:
+            self._error = str(e)
+            self._mode = "edge_tts_init_error"
+            self._init_done = True
+            log.warning("VOICEVOX Core init failed (%s) — falling back to Edge-TTS", e)
+            return False
 
     @property
     def ready(self) -> bool:
         return self._synth is not None
 
+    @property
+    def engine_name(self) -> str:
+        if VOICEVOX_API_URL:
+            return "voicevox_remote_api"
+        return self._mode
+
     def synthesize_pcm24k_sync(self, text: str) -> bytes:
         clean = (text or "").strip()
-        if not clean:
-            return b""
-        if not self._init_done:
-            self.init_sync()
-        if self._synth is None:
+        if not clean or self._synth is None:
             return b""
 
         with self._lock:
+            if self._synth is None:
+                return b""
             cached = self._cache.get(clean)
             if cached is not None:
                 self._cache.move_to_end(clean)
@@ -397,6 +507,44 @@ class VoicevoxZundamonTTS:
 vv_tts = VoicevoxZundamonTTS()
 
 
+def _extract_wav_pcm(wav: bytes) -> bytes:
+    pcm = wav[44:]
+    d_idx = wav.find(b"data")
+    if d_idx != -1 and d_idx + 8 <= len(wav):
+        d_len = int.from_bytes(wav[d_idx + 4 : d_idx + 8], "little")
+        pcm = wav[d_idx + 8 : d_idx + 8 + d_len]
+    return pcm[:-1] if len(pcm) % 2 == 1 else pcm
+
+
+async def _synthesize_remote_voicevox_pcm24k(text: str) -> bytes:
+    if not VOICEVOX_API_URL:
+        return b""
+    spoken = normalize_for_tts(text)
+    try:
+        r1 = await http_client.post(
+            f"{VOICEVOX_API_URL}/audio_query",
+            params={"text": spoken, "speaker": VOICEVOX_SPEAKER_ID},
+            timeout=6.0,
+        )
+        r1.raise_for_status()
+        q = r1.json()
+        q["speedScale"] = VOICEVOX_SPEECH_SPEED
+        q["outputSamplingRate"] = TTS_SAMPLE_RATE
+        q["prePhonemeLength"] = 0.0
+        q["postPhonemeLength"] = 0.04
+        r2 = await http_client.post(
+            f"{VOICEVOX_API_URL}/synthesis",
+            params={"speaker": VOICEVOX_SPEAKER_ID},
+            json=q,
+            timeout=10.0,
+        )
+        r2.raise_for_status()
+        return _extract_wav_pcm(r2.content)
+    except Exception as e:
+        log.warning("Remote VOICEVOX API failed (%s)", e)
+        return b""
+
+
 def _mp3_bytes_to_pcm24k(mp3_bytes: bytes) -> bytes:
     proc = subprocess.run(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
@@ -411,17 +559,23 @@ def _mp3_bytes_to_pcm24k(mp3_bytes: bytes) -> bytes:
 
 
 async def synthesize_cloud_pcm24k(text: str) -> bytes:
-    """VOICEVOX Core ずんだもん (speaker=3, 24kHz) を最優先で合成。失敗時のみ Edge-TTS -> gTTS へフォールバック。"""
+    """外部 VOICEVOX API -> ローカル VOICEVOX ずんだもん (高速CPU時) -> Edge-TTS -> gTTS の順で低遅延合成する。"""
     clean = (text or "").strip()
     if not clean:
         return b""
 
-    try:
-        pcm = await asyncio.to_thread(vv_tts.synthesize_pcm24k_sync, clean)
+    if VOICEVOX_API_URL:
+        pcm = await _synthesize_remote_voicevox_pcm24k(clean)
         if pcm:
             return pcm
-    except Exception as e:
-        log.warning("VOICEVOX Zundamon synth error (%s), falling back to edge-tts", e)
+
+    if vv_tts.ready:
+        try:
+            pcm = await asyncio.to_thread(vv_tts.synthesize_pcm24k_sync, clean)
+            if pcm:
+                return pcm
+        except Exception as e:
+            log.warning("VOICEVOX Zundamon synth error (%s), falling back to edge-tts", e)
 
     try:
         comm = edge_tts.Communicate(clean, voice=TTS_VOICE, pitch="+10Hz", rate="+4%")
@@ -595,7 +749,8 @@ def cloud_status():
         "core_s3_connected": active_ws is not None,
         "gemini_configured": bool(GEMINI_API_KEY),
         "gemini_model": GEMINI_MODEL,
-        "tts_engine": "voicevox_zundamon" if vv_tts.ready else "edge_tts_fallback",
+        "tts_engine": vv_tts.engine_name,
+        "voicevox_bench_sec": vv_tts._bench_sec,
         "speaker_id": VOICEVOX_SPEAKER_ID,
         "sheets_configured": bool(SHEETS_WEBAPP_URL),
         "security": sec_guard.get_stats(),

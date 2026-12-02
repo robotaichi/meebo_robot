@@ -6,7 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080 \
     MALLOC_ARENA_MAX=2 \
-    OMP_NUM_THREADS=2 \
+    OMP_NUM_THREADS=1 \
+    VOICEVOX_THREADS=1 \
     VOICEVOX_DIR=/opt/voicevox
 
 # curl (VOICEVOX アセット取得) + ffmpeg (フォールバック TTS 用)

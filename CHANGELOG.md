@@ -495,6 +495,16 @@ git checkout <タグ名>
   - v3.8 へ戻す: `git checkout release/v3.8-cloud-zundamon`
   - v3.7 へ戻す: `git checkout release/v3.7-realtime-clock`
 
+### [Release v3.8.1] 2026-12-02 21:06 — クラウド (青いアイコン) 接続時の無反応・30秒無音フリーズを根本修正
+- **Git タグ**: `release/v3.8.1-cloud-vad-speed-fix`
+- **原因と修正内容** (`cloud_server/app.py`, `cloud_server/Dockerfile`):
+  1. **声に反応しなかった原因**: `LightweightSpeechVAD` に CoreS3 ES7210 生マイク用の 18倍 (+25dB) プリアンプがなく、閾値が自宅サーバーの 22.5倍も高かった → 自宅サーバー (`server/vad_engine.py`) と同一の **18倍プリアンプ＋250Hz 2段HPF＋帯域 ZCR＋動的ノイズ床** を実装し、自然な声量で即反応するように修正
+  2. **文字起こし精度改善**: `normalize_pcm16_for_stt()` でフルスケール 70% へ自動増幅してから Gemini 3.5 Flash へ送信
+  3. **喋らなかった原因**: Render 無料枠の **0.1 vCPU** では VOICEVOX Core CPU 合成に 1文あたり **28〜90秒** 掛かりタイムアウト／無応答状態になっていた → 起動時 1文字ベンチマークによる自動速度ガードを搭載（HF Spaces / Cloud Run 等の 1〜2 vCPU 環境や `VOICEVOX_API_URL` 設定時は ~1秒ずんだもん、Render 0.1 vCPU 環境では 0.7秒高速フォールバックで確実に即応答）
+- **ロールバック方法**:
+  - v3.8.1 へ戻す: `git checkout release/v3.8.1-cloud-vad-speed-fix`
+  - v3.8 へ戻す: `git checkout release/v3.8-cloud-zundamon`
+
 
 
 
