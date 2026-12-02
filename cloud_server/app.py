@@ -44,15 +44,15 @@ log = logging.getLogger("meebo.cloud")
 
 # ── 環境変数設定 (機密情報はすべて環境変数で注入・ソースには一切書かない) ──
 AUTH_TOKEN = os.environ.get("MEEBO_AUTH_TOKEN", "").strip()
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash").strip()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("'")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash").strip().strip('"').strip("'")
 ROBOT_NAME = os.environ.get("ROBOT_NAME", "ミーボ").strip()
 USER_NAME = os.environ.get("USER_NAME", "たいち").strip()
-SHEETS_WEBAPP_URL = os.environ.get("SHEETS_WEBAPP_URL", "").strip()
+SHEETS_WEBAPP_URL = os.environ.get("SHEETS_WEBAPP_URL", "").strip().strip('"').strip("'")
 ENFORCE_HTTPS = os.environ.get("ENFORCE_HTTPS", "1").strip() == "1"
 TTS_VOICE = os.environ.get("MEEBO_EDGE_VOICE", "ja-JP-NanamiNeural").strip()
 VOICEVOX_DIR = os.environ.get("VOICEVOX_DIR", "/opt/voicevox").strip()
-VOICEVOX_API_URL = os.environ.get("VOICEVOX_API_URL", "").strip().rstrip("/")
+VOICEVOX_API_URL = os.environ.get("VOICEVOX_API_URL", "").strip().strip('"').strip("'").rstrip("/")
 VOICEVOX_SPEAKER_ID = int(os.environ.get("MEEBO_SPEAKER_ID", "3"))  # 3 = ずんだもん（ノーマル）
 VOICEVOX_SPEECH_SPEED = float(os.environ.get("MEEBO_SPEECH_SPEED", "0.90"))
 VOICEVOX_THREADS = int(os.environ.get("VOICEVOX_THREADS", "1"))
@@ -240,35 +240,77 @@ def _extract_gemini_text(data: dict) -> str:
     return "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
 
 
+_last_gemini_error: str = ""
+_last_stt_result: str = ""
+
+
+def _gemini_model_candidates() -> list[str]:
+    out: list[str] = []
+    for m in (GEMINI_MODEL, "gemini-3.5-flash", "gemini-2.5-flash"):
+        if m and m not in out:
+            out.append(m)
+    return out
+
+
+async def _post_gemini_with_fallback(client: httpx.AsyncClient, payload_fn, timeout: float = 15.0) -> Optional[dict]:
+    global _last_gemini_error
+    if not GEMINI_API_KEY:
+        _last_gemini_error = "GEMINI_API_KEY empty"
+        return None
+    last_err = ""
+    for model in _gemini_model_candidates():
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            r = await client.post(url, params={"key": GEMINI_API_KEY}, json=payload_fn(model), timeout=timeout)
+            if r.status_code == 200:
+                _last_gemini_error = ""
+                return r.json()
+            # エラー本文から機密情報を除外して診断記録
+            detail = r.text[:220].replace(GEMINI_API_KEY, "***")
+            last_err = f"{model} HTTP {r.status_code}: {detail}"
+            log.error("Gemini API error: %s", last_err)
+            if r.status_code in (400, 401, 403):
+                # API キー無効・権限エラーは他モデルでも同じなので即終了
+                if "API_KEY" in detail or "API key" in detail or r.status_code in (401, 403):
+                    break
+        except Exception as e:
+            last_err = f"{model} {type(e).__name__}: {str(e).replace(GEMINI_API_KEY, '***')[:160]}"
+            log.error("Gemini request error: %s", last_err)
+    _last_gemini_error = last_err
+    return None
+
+
 async def gemini_transcribe_pcm16(client: httpx.AsyncClient, pcm: bytes) -> str:
     """Gemini (デフォルト: gemini-3.5-flash) で 16kHz PCM 音声を自動増幅＋高速高精度に日本語文字起こしする。"""
+    global _last_stt_result
     if not GEMINI_API_KEY:
         return ""
     norm_pcm = normalize_pcm16_for_stt(pcm)
     if not norm_pcm:
         return ""
     wav_b64 = base64.b64encode(pcm16_to_wav(norm_pcm, 16000)).decode("ascii")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
-    gen_cfg: dict = {"temperature": 0.0, "maxOutputTokens": 128}
-    tc = _gemini_thinking_config(GEMINI_MODEL)
-    if tc:
-        gen_cfg["thinkingConfig"] = tc
-    payload = {
-        "contents": [{
-            "parts": [
-                {"text": "次の日本語音声をそのまま正確に文字起こししてください。発話テキストのみ出力し、無音・雑音のみの場合は空文字を返してください。"},
-                {"inline_data": {"mime_type": "audio/wav", "data": wav_b64}},
-            ]
-        }],
-        "generationConfig": gen_cfg,
-    }
-    try:
-        r = await client.post(url, params={"key": GEMINI_API_KEY}, json=payload, timeout=15.0)
-        r.raise_for_status()
-        return _extract_gemini_text(r.json()).strip("「」\"' ")
-    except Exception as e:
-        log.error("Gemini STT error: %s", e)
+
+    def _build(model: str) -> dict:
+        gen_cfg: dict = {"temperature": 0.0, "maxOutputTokens": 128}
+        tc = _gemini_thinking_config(model)
+        if tc:
+            gen_cfg["thinkingConfig"] = tc
+        return {
+            "contents": [{
+                "parts": [
+                    {"text": "次の日本語音声をそのまま正確に文字起こししてください。発話テキストのみ出力し、無音・雑音のみの場合は空文字を返してください。"},
+                    {"inline_data": {"mime_type": "audio/wav", "data": wav_b64}},
+                ]
+            }],
+            "generationConfig": gen_cfg,
+        }
+
+    data = await _post_gemini_with_fallback(client, _build, timeout=15.0)
+    if not data:
         return ""
+    txt = _extract_gemini_text(data).strip("「」\"' ")
+    _last_stt_result = txt[:60]
+    return txt
 
 
 async def gemini_chat(
@@ -293,24 +335,21 @@ async def gemini_chat(
         contents.append({"role": role, "parts": [{"text": h["text"]}]})
     contents.append({"role": "user", "parts": [{"text": user_text}]})
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
-    gen_cfg: dict = {"temperature": 0.7, "maxOutputTokens": 256}
-    tc = _gemini_thinking_config(GEMINI_MODEL)
-    if tc:
-        gen_cfg["thinkingConfig"] = tc
-    payload = {
-        "system_instruction": {"parts": [{"text": sys_prompt}]},
-        "contents": contents,
-        "generationConfig": gen_cfg,
-    }
-    try:
-        r = await client.post(url, params={"key": GEMINI_API_KEY}, json=payload, timeout=15.0)
-        r.raise_for_status()
-        out = _extract_gemini_text(r.json())
-        return out or "えへへ、もう一回話しかけてね！"
-    except Exception as e:
-        log.error("Gemini chat error: %s", e)
+    def _build(model: str) -> dict:
+        gen_cfg: dict = {"temperature": 0.7, "maxOutputTokens": 256}
+        tc = _gemini_thinking_config(model)
+        if tc:
+            gen_cfg["thinkingConfig"] = tc
+        return {
+            "system_instruction": {"parts": [{"text": sys_prompt}]},
+            "contents": contents,
+            "generationConfig": gen_cfg,
+        }
+
+    data = await _post_gemini_with_fallback(client, _build, timeout=15.0)
+    if not data:
         return "ちょっと頭がぼーっとしちゃった、もう一回話しかけてね！"
+    return _extract_gemini_text(data) or "えへへ、もう一回話しかけてね！"
 
 
 async def gemini_reading(client: httpx.AsyncClient, word: str) -> str:
@@ -748,7 +787,10 @@ def cloud_status():
         "mode": "24/7_cloud",
         "core_s3_connected": active_ws is not None,
         "gemini_configured": bool(GEMINI_API_KEY),
+        "gemini_key_len": len(GEMINI_API_KEY),
         "gemini_model": GEMINI_MODEL,
+        "last_gemini_error": _last_gemini_error,
+        "last_stt_result": _last_stt_result,
         "tts_engine": vv_tts.engine_name,
         "voicevox_bench_sec": vv_tts._bench_sec,
         "speaker_id": VOICEVOX_SPEAKER_ID,
