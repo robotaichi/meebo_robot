@@ -1,3 +1,13 @@
+---
+title: Meebo Cloud Server
+emoji: 🤖
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 8080
+pinned: false
+---
+
 # ミーボ (Meebo) 24時間稼働クラウドサーバー (PC電源OFF対応)
 
 自宅PCの電源がOFFでも、ミーボが **24時間いつでもクラウド経由 (TLS/WSS暗号化)** で会話・じゃんけん・しりとり・天気・時刻・バッテリー確認・Googleスプレッドシート記録を行える軽量サーバーです。

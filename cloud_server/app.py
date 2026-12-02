@@ -732,8 +732,8 @@ active_ws: Optional[WebSocket] = None
 
 @app.middleware("http")
 async def cloud_security_middleware(request: Request, call_next):
-    # ヘルスチェックのみ最小レスポンス許可 (内部情報ゼロ)
-    if request.url.path == "/healthz":
+    # ヘルスチェックのみ最小レスポンス許可 (Hugging Face Spaces / Render / UptimeRobot 向け、内部情報ゼロ)
+    if request.url.path in ("/", "/healthz"):
         resp = await call_next(request)
         apply_security_headers(resp.headers, is_https=True)
         return resp
@@ -775,6 +775,7 @@ async def _startup_warmup():
     asyncio.create_task(asyncio.to_thread(vv_tts.init_sync))
 
 
+@app.api_route("/", methods=["GET", "HEAD"])
 @app.api_route("/healthz", methods=["GET", "HEAD"])
 def healthz():
     return {"status": "ok"}

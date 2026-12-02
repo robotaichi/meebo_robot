@@ -6,8 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080 \
     MALLOC_ARENA_MAX=2 \
-    OMP_NUM_THREADS=1 \
-    VOICEVOX_THREADS=1 \
+    OMP_NUM_THREADS=2 \
+    VOICEVOX_THREADS=2 \
     VOICEVOX_DIR=/opt/voicevox
 
 # curl (VOICEVOX アセット取得) + ffmpeg (フォールバック TTS 用)
@@ -25,8 +25,8 @@ RUN mkdir -p ${VOICEVOX_DIR}/ort ${VOICEVOX_DIR}/dict ${VOICEVOX_DIR}/models \
     && pip install --no-cache-dir \
        https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-0.17.1-cp310-abi3-manylinux_2_34_x86_64.whl
 
-# 非 root ユーザーで実行 (コンテナ権限最小化)
-RUN useradd --create-home --shell /bin/bash meebo
+# 非 root ユーザー (UID 1000: Hugging Face Spaces 準拠) で実行
+RUN useradd --create-home -u 1000 --shell /bin/bash meebo
 WORKDIR /app
 
 COPY requirements.txt .
