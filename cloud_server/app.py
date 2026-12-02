@@ -44,6 +44,16 @@ from security import (
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("meebo.cloud")
 
+# Hugging Face ZeroGPU (Free) Space 起動チェック対応 (他環境では自動スキップ)
+try:
+    import spaces  # type: ignore
+
+    @spaces.GPU
+    def _hf_zerogpu_ready() -> str:
+        return "ok"
+except Exception:
+    pass
+
 # ── 環境変数設定 (機密情報はすべて環境変数で注入・ソースには一切書かない) ──
 AUTH_TOKEN = os.environ.get("MEEBO_AUTH_TOKEN", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("'")
