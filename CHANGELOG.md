@@ -647,6 +647,17 @@ git checkout <タグ名>
   - v5.0.1 へ戻す: `git checkout release/v5.0.1-date-wday-and-bold-battery`
   - v5.0 へ戻す: `git checkout release/v5.0-robust-scheduler-timer-alarm`
 
+### [Release v5.0.2] 2026-12-05 22:59 — 明日/昨日/今日の曜日・日付の0ms確定応答修正 & 左上時刻シンプル化
+- **Git タグ**: `release/v5.0.2-exact-weekday-and-clean-clock`
+- **変更ファイル**:
+  - `server/context_info.py`, `server/main.py`, `cloud_server/app.py`:
+    - 「明日の曜日は？」等で LLM が曜日計算を誤る問題を根治する `build_direct_datetime_reply()`（0ms・カレンダー計算誤りゼロ）を追加し、プロンプトにも昨日・今日・明日・明後日の日付と曜日を明記
+  - `firmware/main/display.c`:
+    - 左上表示を `HH:MM` のみのシンプル表示へ戻し、バッテリーアイコン内の大型ボールド数字（`%` なし）＋充電サンダーマーク（⚡）は維持
+- **ロールバック方法**:
+  - v5.0.2 へ戻す: `git checkout release/v5.0.2-exact-weekday-and-clean-clock`
+  - v5.0.1 へ戻す: `git checkout release/v5.0.1-date-wday-and-bold-battery`
+
 
 
 

@@ -1273,43 +1273,31 @@ static void canvas_draw_wday_kanji8x8(uint16_t *buf, int cw, int ch,
 static void overlay_clock_on_canvas(uint16_t *buf, int cw, int ch,
                                     int ox, int oy, bool draw_bg)
 {
+    (void)s_clock_mon;
+    (void)s_clock_day;
+    (void)s_clock_wday;
+    (void)canvas_draw_wday_kanji8x8;
     if (!s_clock_inited) return;
     if (draw_bg) {
-        // シーン背景の上でもくっきり読める左上角丸ダークバッジ (x=4..87, y=2..32)
-        canvas_rect(buf, cw, ch, 5 - ox, 2 - oy, 82, 31, 0x0000);
-        canvas_rect(buf, cw, ch, 4 - ox, 3 - oy, 84, 29, 0x0000);
+        // シーン背景の上でもくっきり読める左詰めスリム角丸ダークバッジ (x=4..87, y=2..20)
+        canvas_rect(buf, cw, ch, 5 - ox, 2 - oy, 82, 19, 0x0000);
+        canvas_rect(buf, cw, ch, 4 - ox, 3 - oy, 84, 17, 0x0000);
     }
     if (s_clock_valid) {
         char hm[8];
         snprintf(hm, sizeof(hm), "%02d:%02d", s_clock_h % 24, s_clock_m % 60);
-        // 1行目: 時:分 (scale=2, 16px高, 左詰め)
+        // 時:分 のみ左詰めでくっきり scale=2 (16px高、日付非表示ですっきり)
         canvas_draw_ascii_scaled(buf, cw, ch, 6 - ox, 3 - oy, hm, 2, to_be565(0xE7FF));
-
-        // 2行目: 月/日(曜) — 例: 12/05(土) (8x8 くっきり表示、土=水色 / 日=薄赤)
-        char md[8];
-        snprintf(md, sizeof(md), "%02d/%02d", s_clock_mon, s_clock_day);
-        uint16_t c_date = to_be565(0xCE7F);
-        uint16_t c_par  = to_be565(0x9CF3);
-        uint16_t c_wday = (s_clock_wday == 6) ? to_be565(0x5DFF)
-                        : (s_clock_wday == 0) ? to_be565(0xFBAE)
-                        : c_date;
-        int dx = 10 - ox;
-        int dy = 22 - oy;
-        canvas_draw_ascii_scaled(buf, cw, ch, dx, dy, md, 1, c_date);           // 40px
-        canvas_draw_ascii_scaled(buf, cw, ch, dx + 41, dy, "(", 1, c_par);      // 8px
-        canvas_draw_wday_kanji8x8(buf, cw, ch, dx + 49, dy, s_clock_wday, c_wday); // 8px
-        canvas_draw_ascii_scaled(buf, cw, ch, dx + 58, dy, ")", 1, c_par);      // 8px
     } else {
         canvas_draw_ascii_scaled(buf, cw, ch, 6 - ox, 3 - oy, "--:--", 2, to_be565(COLOR_GRAY));
-        canvas_draw_ascii_scaled(buf, cw, ch, 14 - ox, 22 - oy, "--/--", 1, to_be565(COLOR_GRAY));
     }
 }
 
 static void display_draw_clock_internal(spi_device_handle_t spi)
 {
     if (!s_clock_inited) return;
-    // 84x31 キャンバス一括転送 (x=4..87, y=2..32 -> 2604px <= 3600px, ちらつき 0%)
-    const int cw = 84, ch = 31;
+    // 84x19 キャンバス一括転送 (x=4..87, y=2..20 -> 1596px <= 3600px, ちらつき 0%)
+    const int cw = 84, ch = 19;
     memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
     overlay_clock_on_canvas(s_think_eye_canvas, cw, ch, 4, 2, false);
     spi_blit(spi, 4, 2, cw, ch, s_think_eye_canvas);
@@ -2240,8 +2228,8 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
     #undef SKY_CIRC
     #undef SKY_LINE
 
-    // シーン背景の上でもリアルタイム日時・曜日をちらつき 0% で常時保護合成
-    if (strip_y < 36) {
+    // シーン背景の上でもリアルタイム時計をちらつき 0% で常時保護合成
+    if (strip_y < 22) {
         overlay_clock_on_canvas(s_think_eye_canvas, cw, strip_h, 0, strip_y, true);
     }
 }

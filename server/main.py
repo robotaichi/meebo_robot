@@ -557,6 +557,30 @@ class MeeboHub:
                         asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, memo_res.reply, active_user))
                         return
 
+                # 直接的な日時・曜日質問（「明日の曜日は？」「今日何日？」「今何時？」等）は 0ms・曜日計算ミスゼロで確定応答
+                direct_dt = context_info.build_direct_datetime_reply(transcript)
+                if direct_dt:
+                    dpcm = await asyncio.to_thread(tts.synthesize_pcm16, direct_dt, False)
+                    if dpcm:
+                        ddur_ms = int(len(dpcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
+                        await self.send_json({
+                            "type": "speech_start",
+                            "text": direct_dt,
+                            "emotion": "normal",
+                            "mood": display_mood,
+                            "scene": cur_scene,
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": ddur_ms,
+                        })
+                        await self.send_pcm_stream(dpcm)
+                        await self.send_json({"type": "speech_end"})
+                        total_ms = int((time.perf_counter() - t_start) * 1000)
+                        self.add_log("assistant", direct_dt, {"stt_ms": stt_ms, "total_ms": total_ms, "direct_datetime": True})
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", direct_dt))
+                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, direct_dt, active_user))
+                        return
+
                 # 直接的な天気質問（「明日の天気は？」「今の天気は？」等）は Open-Meteo 実データから 0ms・誤読ゼロで回答
                 # （今日と明日の取り違えを完全に防ぎ、アニメーションとも100%一致させる）
                 direct_weather = context_info.build_direct_weather_reply(transcript, query_weather)

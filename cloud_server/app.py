@@ -1205,10 +1205,52 @@ async def ws_meebo_cloud(websocket: WebSocket):
                 asyncio.create_task(push_sheets_turn(http_client, transcript, sres.reply))
                 return
 
+            # 直接的な日時・曜日質問（「明日の曜日は？」「今日何日？」等）は 0ms・計算ミスゼロで確定応答
+            t_dt = transcript.replace(" ", "").replace("　", "")
+            if not any(k in t_dt for k in ("誕生日", "記念日", "天気", "気温", "雨", "タイマー", "アラーム", "覚えて", "リマイン")):
+                now_jst_q = datetime.datetime.now(JST)
+                direct_dt_reply = ""
+                if any(k in t_dt for k in ("今何時", "いま何時", "今なんじ", "現在時刻", "今の時間", "何時ですか", "何時？", "何時?")):
+                    if not any(k in t_dt for k in ("アラーム", "起き", "寝", "から", "まで")):
+                        direct_dt_reply = f"いまは{now_jst_q.hour}時{now_jst_q.minute}分だよ！"
+                elif any(k in t_dt for k in ("何曜日", "なんようび", "曜日", "何日", "なんにち", "日付")):
+                    is_wd = any(k in t_dt for k in ("何曜日", "なんようび", "曜日"))
+                    is_dd = any(k in t_dt for k in ("何日", "なんにち", "日付"))
+                    if any(k in t_dt for k in ("一昨日", "おととい")):
+                        off, lbl, tense = -2, "一昨日", "だったよ"
+                    elif any(k in t_dt for k in ("昨日", "きのう")):
+                        off, lbl, tense = -1, "昨日", "だったよ"
+                    elif any(k in t_dt for k in ("明後日", "あさって")):
+                        off, lbl, tense = 2, "明後日", "だよ"
+                    elif any(k in t_dt for k in ("明日", "あした", "あす")):
+                        off, lbl, tense = 1, "明日", "だよ"
+                    else:
+                        off, lbl, tense = 0, "今日", "だよ"
+                    tgt = now_jst_q + datetime.timedelta(days=off)
+                    wd_full = f"{WEEKDAYS_JA[tgt.weekday()]}曜日"
+                    if is_wd and not is_dd:
+                        direct_dt_reply = f"{lbl}（{tgt.month}月{tgt.day}日）は{wd_full}{tense}！"
+                    else:
+                        direct_dt_reply = f"{lbl}は{tgt.month}月{tgt.day}日の{wd_full}{tense}！"
+                if direct_dt_reply:
+                    await speak(direct_dt_reply, emotion="normal", mood="normal")
+                    asyncio.create_task(push_sheets_turn(http_client, transcript, direct_dt_reply))
+                    return
+
             await send_json({"type": "status", "state": "thinking", "text": "考え中..."})
             now_jst = datetime.datetime.now(JST)
+            yest_jst = now_jst - datetime.timedelta(days=1)
+            tom_jst  = now_jst + datetime.timedelta(days=1)
+            dat_jst  = now_jst + datetime.timedelta(days=2)
             ctx_lines = [
-                f"現在日時(日本時間): {now_jst.year}年{now_jst.month}月{now_jst.day}日({WEEKDAYS_JA[now_jst.weekday()]}) {now_jst.hour}時{now_jst.minute:02d}分",
+                f"現在日時(日本時間): {now_jst.year}年{now_jst.month}月{now_jst.day}日({WEEKDAYS_JA[now_jst.weekday()]}曜日) {now_jst.hour}時{now_jst.minute:02d}分",
+                (
+                    f"前後の日付と曜日(厳守): "
+                    f"昨日={yest_jst.month}月{yest_jst.day}日({WEEKDAYS_JA[yest_jst.weekday()]}曜日) / "
+                    f"今日={now_jst.month}月{now_jst.day}日({WEEKDAYS_JA[now_jst.weekday()]}曜日) / "
+                    f"明日={tom_jst.month}月{tom_jst.day}日({WEEKDAYS_JA[tom_jst.weekday()]}曜日) / "
+                    f"明後日={dat_jst.month}月{dat_jst.day}日({WEEKDAYS_JA[dat_jst.weekday()]}曜日)"
+                ),
                 "接続先: 24時間クラウドサーバー (PC電源OFFでも動作中)",
             ]
             if telemetry:

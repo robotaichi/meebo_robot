@@ -12,7 +12,7 @@ import os
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -424,11 +424,66 @@ class ContextManager:
             )
         return f"いまの{place}は{cur}で、{temp_s}だよ！"
 
+    # ── 確定日時・曜日応答 (0ms・カレンダー計算誤りゼロ) ──
+
+    def build_direct_datetime_reply(self, user_text: str) -> Optional[str]:
+        """
+        「明日の曜日は？」「今日何日？」「今何時？」等の直接的な日時・曜日質問を
+        LLM の曜日計算ミスを完全に防いで 0ms で正確に回答する。
+        """
+        t = (user_text or "").strip().replace(" ", "").replace("　", "")
+        if not t:
+            return None
+        # 誕生日・記念日・天気・タイマー等の他話題は除外
+        if any(k in t for k in ("誕生日", "記念日", "天気", "気温", "雨", "タイマー", "アラーム", "覚えて", "リマイン")):
+            return None
+
+        now = datetime.now(JST)
+
+        # 現在時刻質問
+        if any(k in t for k in ("今何時", "いま何時", "今なんじ", "いまなんじ", "現在時刻", "今の時間", "いまの時間", "何時ですか", "何時？", "何時?")):
+            if not any(k in t for k in ("アラーム", "起き", "寝", "開店", "閉店", "から", "まで")):
+                return f"いまは{now.hour}時{now.minute}分だよ！"
+
+        is_wday_q = any(k in t for k in ("何曜日", "なんようび", "曜日"))
+        is_date_q = any(k in t for k in ("何日", "なんにち", "日付", "ひづけ"))
+        if not (is_wday_q or is_date_q):
+            return None
+
+        if any(k in t for k in ("一昨日", "おととい")):
+            offset, label, tense = -2, "一昨日", "だったよ"
+        elif any(k in t for k in ("昨日", "きのう")):
+            offset, label, tense = -1, "昨日", "だったよ"
+        elif any(k in t for k in ("明後日", "あさって")):
+            offset, label, tense = 2, "明後日", "だよ"
+        elif any(k in t for k in ("明日", "あした", "あす")):
+            offset, label, tense = 1, "明日", "だよ"
+        else:
+            offset, label, tense = 0, "今日", "だよ"
+
+        target = now + timedelta(days=offset)
+        wd = WEEKDAYS_JA[target.weekday()]
+        if is_wday_q and not is_date_q:
+            return f"{label}（{target.month}月{target.day}日）は{wd}{tense}！"
+        return f"{label}は{target.month}月{target.day}日の{wd}{tense}！"
+
     # ── LLM プロンプト用リアルタイム情報生成 ──
 
     def build_live_context_prompt(self, user_text: str = "") -> str:
         now = datetime.now(JST)
-        lines = [f"- 現在日時: {_format_datetime_ja(now)}"]
+        yest = now - timedelta(days=1)
+        tom  = now + timedelta(days=1)
+        dat  = now + timedelta(days=2)
+        lines = [
+            f"- 現在日時: {_format_datetime_ja(now)}",
+            (
+                f"- 前後の日付と曜日（厳守）: "
+                f"昨日={yest.month}月{yest.day}日({WEEKDAYS_JA[yest.weekday()]}) / "
+                f"今日={now.month}月{now.day}日({WEEKDAYS_JA[now.weekday()]}) / "
+                f"明日={tom.month}月{tom.day}日({WEEKDAYS_JA[tom.weekday()]}) / "
+                f"明後日={dat.month}月{dat.day}日({WEEKDAYS_JA[dat.weekday()]})"
+            ),
+        ]
 
         # デバイステレメトリ
         tel = self.get_telemetry()
