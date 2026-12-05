@@ -602,6 +602,18 @@ git checkout <タグ名>
   - v4.4 へ戻す: `git checkout release/v4.4-battery-icon-and-standby-power`
   - v4.3 へ戻す: `git checkout release/v4.3-authoritative-sheets-memory`
 
+### [Release v4.4.1] 2026-12-05 22:42 — バッテリー残量%＆サンダーマークをバッテリーアイコン内部へ統合表示
+- **Git タグ**: `release/v4.4.1-battery-pct-inside-icon`
+- **変更ファイル**:
+  - `firmware/main/display.c`:
+    - バッテリーアイコン（`x=279..318, y=0..21`, 内部 `32×13px`）の中に 1px 黒フチ付き 5×7 ピクセルフォントで残量 `%`（例：`100%`, `85%`）を中央表示し、充電中／USB給電時は右横に黒フチ付き黄色サンダーマーク（⚡）を統合表示（ケーブルを外すと ⚡ は消えて残量 `%` のみ中央表示）
+- **実機＆クラウド確認結果**:
+  - CoreS3 v4.4.1 ビルド・フラッシュ・LAN 接続確認完了
+  - Cloud Run 東京 (`meebo-cloud-00005-f8b`) 自動デプロイ＆ `/api/cloud/status`（`voicevox_zundamon`, `0.66s`, `gemini-3.5-flash`, `sheets_configured: true`）正常稼働を確認
+- **ロールバック方法**:
+  - v4.4.1 へ戻す: `git checkout release/v4.4.1-battery-pct-inside-icon`
+  - v4.4 へ戻す: `git checkout release/v4.4-battery-icon-and-standby-power`
+
 
 
 

@@ -1334,111 +1334,201 @@ void display_draw_server_icon(spi_device_handle_t spi, int mode)
     lcd_unlock();
 }
 
-static void draw_filled_bolt(uint16_t *buf, int cw, int ch, int ox, int oy, uint16_t col_be)
+// ── バッテリーアイコン内表示用のくっきり 5x7 ピクセルフォント ('0'-'9', '%', 'U', 'S', 'B') ──
+static const uint8_t *get_bat_glyph5x7(char c, int *out_w)
 {
-    // くっきり見やすい稲妻(サンダー)マーク (高さ17px: oy+0 .. oy+16)
-    // 上半分の三角 (右上から左中へ斜めに太く広がる)
-    for (int dy = 0; dy <= 8; dy++) {
-        int x_left  = ox + 6 - (dy * 6) / 8;
-        int x_right = ox + 8 - (dy * 3) / 8;
-        if (dy == 8) x_right = ox + 10;
-        if (x_right >= x_left) {
-            canvas_rect(buf, cw, ch, x_left, oy + dy, x_right - x_left + 1, 1, col_be);
-        }
+    static const uint8_t g_0[7] = {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E};
+    static const uint8_t g_1[7] = {0x04, 0x06, 0x04, 0x04, 0x04, 0x04, 0x0E}; // 幅3px寄り
+    static const uint8_t g_2[7] = {0x0E, 0x11, 0x10, 0x0C, 0x02, 0x01, 0x1F};
+    static const uint8_t g_3[7] = {0x0E, 0x11, 0x10, 0x0C, 0x10, 0x11, 0x0E};
+    static const uint8_t g_4[7] = {0x08, 0x0C, 0x0A, 0x09, 0x1F, 0x08, 0x08};
+    static const uint8_t g_5[7] = {0x1F, 0x01, 0x0F, 0x10, 0x10, 0x11, 0x0E};
+    static const uint8_t g_6[7] = {0x0E, 0x01, 0x0F, 0x11, 0x11, 0x11, 0x0E};
+    static const uint8_t g_7[7] = {0x1F, 0x10, 0x08, 0x04, 0x04, 0x04, 0x04};
+    static const uint8_t g_8[7] = {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E};
+    static const uint8_t g_9[7] = {0x0E, 0x11, 0x11, 0x1E, 0x10, 0x08, 0x06};
+    static const uint8_t g_p[7] = {0x13, 0x13, 0x08, 0x04, 0x02, 0x19, 0x19}; // '%'
+    static const uint8_t g_U[7] = {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+    static const uint8_t g_S[7] = {0x0E, 0x11, 0x01, 0x0E, 0x10, 0x11, 0x0E};
+    static const uint8_t g_B[7] = {0x0F, 0x11, 0x11, 0x0F, 0x11, 0x11, 0x0F};
+
+    *out_w = 5;
+    switch (c) {
+        case '0': return g_0;
+        case '1': *out_w = 4; return g_1;
+        case '2': return g_2;
+        case '3': return g_3;
+        case '4': return g_4;
+        case '5': return g_5;
+        case '6': return g_6;
+        case '7': return g_7;
+        case '8': return g_8;
+        case '9': return g_9;
+        case '%': return g_p;
+        case 'U': return g_U;
+        case 'S': return g_S;
+        case 'B': return g_B;
+        default:  *out_w = 3; return NULL;
     }
-    // 下半分の三角 (中央右から左下先端へ鋭く収束)
-    for (int dy = 8; dy <= 16; dy++) {
-        int t = dy - 8;
-        int x_left  = ox + 5 - (t * 3) / 8;
-        int x_right = ox + 10 - (t * 7) / 8;
-        if (x_right >= x_left) {
-            canvas_rect(buf, cw, ch, x_left, oy + dy, x_right - x_left + 1, 1, col_be);
+}
+
+static int measure_bat_text_w(const char *s)
+{
+    int w = 0;
+    for (int i = 0; s[i]; i++) {
+        int gw = 0;
+        get_bat_glyph5x7(s[i], &gw);
+        if (i > 0) w += 1;
+        w += gw;
+    }
+    return w;
+}
+
+static void draw_bat_text(uint16_t *buf, int cw, int ch, int x0, int y0,
+                          const char *s, uint16_t fg_be, uint16_t outline_be)
+{
+    // 1px 黒フチ付きで緑/オレンジ/暗背景の境界上でもクッキリ読めるように描画
+    int cx = x0;
+    for (int i = 0; s[i]; i++) {
+        int gw = 0;
+        const uint8_t *g = get_bat_glyph5x7(s[i], &gw);
+        if (g) {
+            int col_off = (gw == 4) ? 1 : 0;
+            // アウトライン (上下左右)
+            for (int r = 0; r < 7; r++) {
+                for (int c = 0; c < gw; c++) {
+                    if ((g[r] >> (c + col_off)) & 1) {
+                        int px = cx + c, py = y0 + r;
+                        canvas_rect(buf, cw, ch, px - 1, py, 1, 1, outline_be);
+                        canvas_rect(buf, cw, ch, px + 1, py, 1, 1, outline_be);
+                        canvas_rect(buf, cw, ch, px, py - 1, 1, 1, outline_be);
+                        canvas_rect(buf, cw, ch, px, py + 1, 1, 1, outline_be);
+                    }
+                }
+            }
+        }
+        cx += gw + 1;
+    }
+    cx = x0;
+    for (int i = 0; s[i]; i++) {
+        int gw = 0;
+        const uint8_t *g = get_bat_glyph5x7(s[i], &gw);
+        if (g) {
+            int col_off = (gw == 4) ? 1 : 0;
+            for (int r = 0; r < 7; r++) {
+                for (int c = 0; c < gw; c++) {
+                    if ((g[r] >> (c + col_off)) & 1) {
+                        canvas_rect(buf, cw, ch, cx + c, y0 + r, 1, 1, fg_be);
+                    }
+                }
+            }
+        }
+        cx += gw + 1;
+    }
+}
+
+static void draw_mini_bolt(uint16_t *buf, int cw, int ch, int ox, int oy, uint16_t col_be)
+{
+    // バッテリー内にぴったり収まる 7x11px サンダーマーク (⚡)
+    static const uint8_t k_bolt[11] = {
+        0x18, // ...##..
+        0x1C, // ..###..
+        0x0E, // .###...
+        0x07, // ###....
+        0x3F, // ######.
+        0x7F, // #######
+        0x78, // ...####
+        0x38, // ...###.
+        0x1C, // ..###..
+        0x0C, // ..##...
+        0x04, // ..#....
+    };
+    for (int r = 0; r < 11; r++) {
+        for (int c = 0; c < 7; c++) {
+            if ((k_bolt[r] >> c) & 1) {
+                canvas_rect(buf, cw, ch, ox + c, oy + r, 1, 1, col_be);
+            }
         }
     }
 }
 
 void display_draw_battery_icon(spi_device_handle_t spi, int pct, bool charging, bool vbus, bool battery_present)
 {
-    // 38x36 キャンバス (x=280..317, y=0..35) — 1368px <= 3600px (s_think_eye_canvas を安全に再利用)
-    // 上段(y=0..21): バッテリーアイコン + 充電中サンダーマーク(⚡)
-    // 下段(y=23..33): バッテリー残量 % (8x8px 見やすい数字表示、目 y>=56 / シーン x<=217,y>=56 と完全非干渉)
-    const int cw = 38, ch = 36;
+    // 40x22 キャンバス (x=279..318, y=0..21 — WiFiアイコン x=250..277 と完全非干渉、1行スリム表示!)
+    // バッテリー本体の中に残量%(5x7黒フチ文字)と充電中サンダーマーク(⚡)をスマートに統合表示
+    const int cw = 40, ch = 22;
     lcd_lock();
     memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
 
     uint16_t c_black  = to_be565(COLOR_BLACK);
     uint16_t c_white  = to_be565(COLOR_WHITE);
-    uint16_t c_dim    = to_be565(0x3186);
-    uint16_t c_green  = to_be565(0x07E0);
+    uint16_t c_dim    = to_be565(0x2945);
+    uint16_t c_green  = to_be565(0x05A0); // 白文字が映える鮮やかなグリーン
+    uint16_t c_chg_g  = to_be565(0x0660); // 充電中グリーン
     uint16_t c_yellow = to_be565(0xFFE0);
-    uint16_t c_orange = to_be565(0xFD20);
-    uint16_t c_red    = to_be565(0xF800);
-    uint16_t c_cyan   = to_be565(0x07FF);
+    uint16_t c_orange = to_be565(0xEA60);
+    uint16_t c_red    = to_be565(0xD800);
+    uint16_t c_cyan   = to_be565(0x059F);
 
     // 充電中判定: 充電電流あり または USB(VBUS)給電中 (ケーブルを外すと即 false → サンダーマーク消去)
     bool show_bolt = charging || vbus;
 
-    // 電池本体枠: x=4..31 (幅28), y=5..19 (高さ15), 端子突起: x=32..34, y=9..15
+    // 電池本体枠: x=1..36 (幅36), y=3..19 (高さ17), 端子突起: x=37..39, y=8..14
+    // 内部領域: x=3..34 (幅32), y=5..17 (高さ13)
     uint16_t border_col = show_bolt ? c_yellow : c_white;
-    canvas_rect(s_think_eye_canvas, cw, ch, 4, 5, 28, 1, border_col);
-    canvas_rect(s_think_eye_canvas, cw, ch, 4, 19, 28, 1, border_col);
-    canvas_rect(s_think_eye_canvas, cw, ch, 4, 5, 1, 15, border_col);
-    canvas_rect(s_think_eye_canvas, cw, ch, 31, 5, 1, 15, border_col);
-    canvas_rect(s_think_eye_canvas, cw, ch, 32, 9, 3, 7, border_col);
-    // 内部ダーク背景 (x=6..29, y=7..17 -> 内幅 24px, 内高 11px)
-    canvas_rect(s_think_eye_canvas, cw, ch, 6, 7, 24, 11, c_dim);
+    canvas_rect(s_think_eye_canvas, cw, ch, 1, 3, 36, 1, border_col);
+    canvas_rect(s_think_eye_canvas, cw, ch, 1, 19, 36, 1, border_col);
+    canvas_rect(s_think_eye_canvas, cw, ch, 1, 3, 1, 17, border_col);
+    canvas_rect(s_think_eye_canvas, cw, ch, 36, 3, 1, 17, border_col);
+    canvas_rect(s_think_eye_canvas, cw, ch, 37, 8, 3, 7, border_col);
+    // 内部ダーク背景
+    canvas_rect(s_think_eye_canvas, cw, ch, 3, 5, 32, 13, c_dim);
 
     char pct_str[8] = "";
-    uint16_t pct_col = c_white;
-
     if (battery_present && pct >= 0) {
         if (pct > 100) pct = 100;
-        int fill_w = (pct * 24 + 50) / 100;
+        int fill_w = (pct * 32 + 50) / 100;
         if (pct > 0 && fill_w < 1) fill_w = 1;
-        if (fill_w > 24) fill_w = 24;
+        if (fill_w > 32) fill_w = 32;
 
         uint16_t fill_col = c_green;
-        if (show_bolt) {
-            fill_col = c_green;
-            pct_col  = c_yellow;
-        } else if (pct < 20) {
-            fill_col = c_red;
-            pct_col  = c_red;
-        } else if (pct < 45) {
-            fill_col = c_orange;
-            pct_col  = c_orange;
-        }
+        if (show_bolt)     fill_col = c_chg_g;
+        else if (pct < 20) fill_col = c_red;
+        else if (pct < 45) fill_col = c_orange;
 
         if (fill_w > 0) {
-            canvas_rect(s_think_eye_canvas, cw, ch, 6, 7, fill_w, 11, fill_col);
+            canvas_rect(s_think_eye_canvas, cw, ch, 3, 5, fill_w, 13, fill_col);
         }
         snprintf(pct_str, sizeof(pct_str), "%d%%", pct);
     } else if (vbus) {
-        // USB 給電のみ (バッテリー未検出時)
-        canvas_rect(s_think_eye_canvas, cw, ch, 6, 7, 24, 11, c_cyan);
+        canvas_rect(s_think_eye_canvas, cw, ch, 3, 5, 32, 13, c_cyan);
         snprintf(pct_str, sizeof(pct_str), "USB");
-        pct_col = c_cyan;
     }
 
-    // 充電中は黒フチ付きのくっきりした黄色サンダーマーク (⚡) を中央に重ね描画
+    // バッテリーアイコン内部 (x=3..34, 幅32) に残量% (+ 充電時は右横に⚡サンダーマーク) を中央配置
+    int text_w = pct_str[0] ? measure_bat_text_w(pct_str) : 0;
     if (show_bolt) {
-        draw_filled_bolt(s_think_eye_canvas, cw, ch, 12, 3, c_black);
-        draw_filled_bolt(s_think_eye_canvas, cw, ch, 14, 3, c_black);
-        draw_filled_bolt(s_think_eye_canvas, cw, ch, 13, 2, c_black);
-        draw_filled_bolt(s_think_eye_canvas, cw, ch, 13, 4, c_black);
-        draw_filled_bolt(s_think_eye_canvas, cw, ch, 13, 3, c_yellow);
+        const int bolt_w = 7;
+        int gap = (text_w > 20) ? 1 : 2;
+        int total_w = text_w + (text_w > 0 ? gap : 0) + bolt_w;
+        int start_x = 3 + (32 - total_w) / 2;
+        if (start_x < 3) start_x = 3;
+        if (text_w > 0) {
+            draw_bat_text(s_think_eye_canvas, cw, ch, start_x, 8, pct_str, c_white, c_black);
+        }
+        int bx = start_x + text_w + (text_w > 0 ? gap : 0);
+        // 黒フチ付き黄色サンダーマーク (⚡)
+        draw_mini_bolt(s_think_eye_canvas, cw, ch, bx - 1, 6, c_black);
+        draw_mini_bolt(s_think_eye_canvas, cw, ch, bx + 1, 6, c_black);
+        draw_mini_bolt(s_think_eye_canvas, cw, ch, bx, 5, c_black);
+        draw_mini_bolt(s_think_eye_canvas, cw, ch, bx, 7, c_black);
+        draw_mini_bolt(s_think_eye_canvas, cw, ch, bx, 6, c_yellow);
+    } else if (text_w > 0) {
+        int start_x = 3 + (32 - text_w) / 2;
+        draw_bat_text(s_think_eye_canvas, cw, ch, start_x, 8, pct_str, c_white, c_black);
     }
 
-    // バッテリー残量% をアイコン直下 (y=24..31) に右寄せでくっきり表示
-    if (pct_str[0] != '\0') {
-        int len = (int)strlen(pct_str);
-        int text_w = len * 8;
-        int tx = cw - text_w - 2;
-        if (tx < 0) tx = 0;
-        canvas_draw_ascii_scaled(s_think_eye_canvas, cw, ch, tx, 24, pct_str, 1, pct_col);
-    }
-
-    spi_blit(spi, 280, 0, cw, ch, s_think_eye_canvas);
+    spi_blit(spi, 279, 0, cw, ch, s_think_eye_canvas);
     lcd_unlock();
 }
 
