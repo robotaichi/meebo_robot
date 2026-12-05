@@ -852,6 +852,24 @@ git checkout <タグ名>
   - v5.5.1 へ戻す: `git checkout release/v5.5.1-birthday-full-sustain`
   - v5.5 へ戻す: `git checkout release/v5.5-full-verse1-and-birthday-songs`
 
+### [Release v5.5.2] 2026-12-06 04:22 — じゃんけん時の右側「謎の縦線」バグ完全修正（右マージン上書き保護＆目クリア領域適正化）
+- **Git タグ**: `release/v5.5.2-janken-right-margin-fix`
+- **原因**:
+  1. ミーボのじゃんけん手カード（右側 `x=260..313, y=72..135`）を表示した直後に、勝敗演出の `display_draw_mood()`（`x=268..315` を黒クリア）や `display_draw_scene()`（`x=264..315` を黒クリア）が保護なしで発火し、手カードの右側 85〜90% を消去して **左端の縦枠線（4〜8px 幅）だけを謎の線として残していた**。
+  2. さらに考え中・聞き取り中・気分クリア等の目エリア消去矩形（`x=50..269`）が手カード左端（`x=260..269`）に 10px 食い込んでおり、手カードの左辺を切り欠いていた。
+  3. `draw_rounded_rect()` の角丸枠計算で `a > r - 2` のときに `sqrtf(負数)` を渡していた潜在 UB も解消。
+- **変更ファイル**:
+  - `firmware/main/display.c`:
+    - `display_draw_mood` / `display_clear_mood` / `display_draw_scene` / `display_clear_scene` / `display_draw_petting` / `display_clear_petting` の右マージン描画・消去すべてに `if (!s_janken_hand_visible)` ガードを追加
+    - 目エリア消去矩形を全箇所 `x=58..257`（幅 200px）へ適正化し、左右マージン（`x<=55`）およびじゃんけん手カード（`x>=262`）と完全非干渉化
+    - `display_draw_janken_meebo_hand()` を `x=262..315` へ綺麗に揃え、描画前・消去時に右マージン全体（`x=260..317, y=56..167`）を確実にクリーンアップ
+    - `draw_rounded_rect()` の負数平方根ガードを追加
+- **検証結果**:
+  - ESP-IDF v5.2.3 クリーンビルド・CoreS3 (`/dev/ttyACM0`) フラッシュ・LAN 再接続 (`core_s3_connected: true`) 確認完了
+- **ロールバック方法**:
+  - v5.5.2 へ戻す: `git checkout release/v5.5.2-janken-right-margin-fix`
+  - v5.5.1 へ戻す: `git checkout release/v5.5.1-birthday-full-sustain`
+
 
 
 

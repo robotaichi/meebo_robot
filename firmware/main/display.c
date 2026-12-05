@@ -610,9 +610,10 @@ static void draw_rounded_rect(spi_device_handle_t spi, int x, int y, int w, int 
 
     // 角の円弧枠
     for (int a = 0; a <= r; a++) {
-        int b = (int)sqrtf((float)(r * r - a * a));
-        int b2 = (int)sqrtf((float)((r - 2) * (r - 2) - a * a));
-        if (b2 < 0) b2 = 0;
+        int d1 = r * r - a * a;
+        int b  = (d1 > 0) ? (int)sqrtf((float)d1) : 0;
+        int d2 = (r - 2) * (r - 2) - a * a;
+        int b2 = (d2 > 0) ? (int)sqrtf((float)d2) : 0;
         int arc_w = b - b2;
         if (arc_w <= 0) arc_w = 1;
         // 左上
@@ -1101,8 +1102,8 @@ void display_draw_thinking(spi_device_handle_t spi, int64_t now_ms)
 
     if (!s_thinking_active) {
         s_thinking_active = true;
-        // 目と口のみ綺麗にクリア (ほっぺと吹き出しはそのまま維持してちらつきゼロ)
-        display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+        // 目と口のみ綺麗にクリア (左右マージン x<=55 / じゃんけん手カード x>=260 とは完全非干渉!)
+        display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
         display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
         g_tilt_f = 0.0f;
         g_prev_tilt_f = 0.0f;
@@ -1132,7 +1133,7 @@ void display_clear_thinking(spi_device_handle_t spi)
     if (!s_thinking_active) return;
     s_thinking_active = false;
     lcd_lock();
-    display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+    display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
     display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
     g_tilt_f = 0.0f;
     g_prev_tilt_f = 0.0f;
@@ -1899,11 +1900,13 @@ void display_draw_mood(spi_device_handle_t spi, display_mood_t mood, int64_t now
 
     lcd_lock();
     if (!s_mood_active || s_mood_last != mood) {
-        // 前の気分パーツ（涙・💢・音符）を綺麗に掃除
+        // 前の気分パーツ（涙・💢・音符）を綺麗に掃除 (じゃんけん手カード表示中は右マージンを絶対に消さない!)
         display_fill_rect_internal(spi, EYE_L_X - 14, 110, 28, 34, COLOR_BLACK);
         display_fill_rect_internal(spi, EYE_R_X - 14, 110, 28, 34, COLOR_BLACK);
         display_fill_rect_internal(spi, 224, 34, 22, 22, COLOR_BLACK);
-        display_fill_rect_internal(spi, 268, 72, 48, 72, COLOR_BLACK);
+        if (!s_janken_hand_visible) {
+            display_fill_rect_internal(spi, 268, 72, 48, 72, COLOR_BLACK);
+        }
         s_mood_active = true;
         s_mood_last = mood;
         draw_cheeks(spi);
@@ -1924,7 +1927,9 @@ void display_draw_mood(spi_device_handle_t spi, display_mood_t mood, int64_t now
         int bounce = (int)(sinf((float)(now_ms % 700) / 700.0f * 2.0f * (float)M_PI) * 2.0f);
         draw_mood_eyes_happy(spi, EYE_L_X, EYE_Y, bounce);
         draw_mood_eyes_happy(spi, EYE_R_X, EYE_Y, bounce);
-        draw_whistle_notes(spi, now_ms);
+        if (!s_janken_hand_visible) {
+            draw_whistle_notes(spi, now_ms);
+        }
     }
 
     if (!mouth_busy) {
@@ -1939,11 +1944,13 @@ void display_clear_mood(spi_device_handle_t spi)
     s_mood_active = false;
     s_mood_last = DISPLAY_MOOD_NORMAL;
     lcd_lock();
-    display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+    display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
     display_fill_rect_internal(spi, EYE_L_X - 14, 110, 28, 34, COLOR_BLACK);
     display_fill_rect_internal(spi, EYE_R_X - 14, 110, 28, 34, COLOR_BLACK);
     display_fill_rect_internal(spi, 224, 34, 22, 22, COLOR_BLACK);
-    display_fill_rect_internal(spi, 268, 72, 48, 72, COLOR_BLACK);
+    if (!s_janken_hand_visible) {
+        display_fill_rect_internal(spi, 268, 72, 48, 72, COLOR_BLACK);
+    }
     display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
     draw_cheeks(spi);
     display_draw_eyes(spi, 100);
@@ -2908,10 +2915,12 @@ void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t 
 
     lcd_lock();
     if (!s_scene_active || s_scene_last != scene) {
-        // 前のシーン領域を完全クリア (サーバー/WiFi/バッテリー x>=222,y<=22 には一切触れない!)
+        // 前のシーン領域を完全クリア (サーバー/WiFi/バッテリー x>=222,y<=22 及び じゃんけん手カード保護!)
         display_fill_rect_internal(spi, 0, 0, 218, 56, COLOR_BLACK);
         display_fill_rect_internal(spi, 4, 56, 52, 112, COLOR_BLACK);
-        display_fill_rect_internal(spi, 264, 56, 52, 112, COLOR_BLACK);
+        if (!s_janken_hand_visible) {
+            display_fill_rect_internal(spi, 264, 56, 52, 112, COLOR_BLACK);
+        }
         s_scene_active = true;
         s_scene_last = scene;
         s_scene_start_ms = now_ms;
@@ -2951,12 +2960,14 @@ void display_clear_scene(spi_device_handle_t spi)
     lcd_lock();
     display_fill_rect_internal(spi, 0, 0, 218, 56, COLOR_BLACK);
     display_fill_rect_internal(spi, 4, 56, 52, clr_bot ? 168 : 112, COLOR_BLACK);
-    display_fill_rect_internal(spi, 264, 56, 52, clr_bot ? 168 : 112, COLOR_BLACK);
+    if (!s_janken_hand_visible) {
+        display_fill_rect_internal(spi, 264, 56, 52, clr_bot ? 168 : 112, COLOR_BLACK);
+    }
     if (clr_bot) {
         display_fill_rect_internal(spi, 56, 176, 208, 60, COLOR_BLACK);
     }
     if (was_typhoon) {
-        display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+        display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
         draw_cheeks(spi);
         display_draw_eyes(spi, 100);
     }
@@ -3051,7 +3062,7 @@ void display_draw_listening(spi_device_handle_t spi, int64_t now_ms, int mic_lev
 
     if (!s_listening_active) {
         s_listening_active = true;
-        display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+        display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
         display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
         g_tilt_f = 0.0f;
         g_prev_tilt_f = 0.0f;
@@ -3081,7 +3092,7 @@ void display_clear_listening(spi_device_handle_t spi)
     if (!s_listening_active) return;
     s_listening_active = false;
     lcd_lock();
-    display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+    display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
     display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
     g_tilt_f = 0.0f;
     g_prev_tilt_f = 0.0f;
@@ -3137,7 +3148,7 @@ void display_draw_sleeping(spi_device_handle_t spi, int64_t now_ms)
         // サーバーアイコン (x>=222) を守るため上部クリアは x=0..217 に制限し、時計を即時再描画
         display_fill_rect_internal(spi, 0, 0, 218, 56, COLOR_BLACK);
         display_draw_clock_internal(spi);
-        display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+        display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
         display_fill_rect_internal(spi, 162, 110, 36, 34, COLOR_BLACK);
         display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
         draw_cheeks(spi);
@@ -3202,7 +3213,7 @@ void display_clear_sleeping(spi_device_handle_t spi)
     s_sleep_active = false;
     lcd_lock();
     display_fill_rect_internal(spi, 148, 6, 68, 50, COLOR_BLACK);
-    display_fill_rect_internal(spi, 50, 56, 220, 54, COLOR_BLACK);
+    display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
     display_fill_rect_internal(spi, 162, 110, 36, 34, COLOR_BLACK);
     display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
     draw_cheeks(spi);
@@ -3302,7 +3313,9 @@ void display_draw_petting(spi_device_handle_t spi, int tx, int ty, int64_t now_m
     draw_heart_canvas(s_think_eye_canvas, cw, ch, 18, 52 - rise, 6, c_heart);
     draw_heart_canvas(s_think_eye_canvas, cw, ch, 30, 52 - ((rise + 22) % 44), 4, c_heart2);
     spi_blit(spi, 8, 62, cw, ch, s_think_eye_canvas);
-    spi_blit(spi, 270, 62, cw, ch, s_think_eye_canvas);
+    if (!s_janken_hand_visible) {
+        spi_blit(spi, 270, 62, cw, ch, s_think_eye_canvas);
+    }
 
     // タッチ位置に可愛い手のアイコンを重ね描画
     draw_hand_at(spi, hx, hy);
@@ -3321,7 +3334,9 @@ void display_clear_petting(spi_device_handle_t spi)
     s_pet_prev_hx = -1;
     s_pet_prev_hy = -1;
     display_fill_rect_internal(spi, 8, 62, 42, 64, COLOR_BLACK);
-    display_fill_rect_internal(spi, 270, 62, 42, 64, COLOR_BLACK);
+    if (!s_janken_hand_visible) {
+        display_fill_rect_internal(spi, 270, 62, 42, 64, COLOR_BLACK);
+    }
     draw_cheeks(spi);
     lcd_unlock();
 }
@@ -3460,7 +3475,7 @@ int display_janken_hit_test(int tx, int ty)
     return -1;
 }
 
-// ── ミーボが出したじゃんけんの手アイコン (顔右側 x=260..313, y=72..137) ──
+// ── ミーボが出したじゃんけんの手アイコン (顔右側 x=262..315, y=72..135) ──
 void display_draw_janken_meebo_hand(spi_device_handle_t spi, int hand, int result)
 {
     if (hand < 1 || hand > 3) {
@@ -3474,8 +3489,9 @@ void display_draw_janken_meebo_hand(spi_device_handle_t spi, int hand, int resul
     uint16_t bg_col = (result == 1) ? 0x3882 : ((result == 2) ? 0x39A0 : ((result == 3) ? 0x01EE : 0x18E3));
     uint16_t bd_col = (result == 1) ? 0xFB56 : ((result == 2) ? 0xFFE0 : ((result == 3) ? 0x07FF : COLOR_WHITE));
 
-    const int bx = 260, by = 72, bw = 54, bh = 64;
-    display_fill_rect_internal(spi, bx - 1, by - 1, bw + 2, bh + 2, COLOR_BLACK);
+    const int bx = 262, by = 72, bw = 54, bh = 64;
+    // 右マージン全体 (y=56..167) の前シーン残骸を完全掃除してから手カードを描画 (謎の線ゼロ!)
+    display_fill_rect_internal(spi, 260, 56, 58, 112, COLOR_BLACK);
     draw_rounded_rect(spi, bx, by, bw, bh, 10, bg_col, bd_col);
 
     // 32x30 手アイコン (hand: 1=rock->idx 0, 2=scissors->idx 1, 3=paper->idx 2)
@@ -3485,7 +3501,7 @@ void display_draw_janken_meebo_hand(spi_device_handle_t spi, int hand, int resul
     // 下に大きく手名ラベル (グー / チョキ / パー, scale=2 or 1)
     static const char *const k_lbls[3] = { "グー", "チョキ", "パー" };
     const char *lbl = k_lbls[hand - 1];
-    int scale = (hand == 2) ? 2 : 2;
+    int scale = 2;
     int chars = (hand == 2) ? 3 : 2;
     int tw = chars * 8 * scale;
     if (tw > bw - 4) {
@@ -3504,7 +3520,7 @@ void display_clear_janken_meebo_hand(spi_device_handle_t spi)
     if (!s_janken_hand_visible) return;
     s_janken_hand_visible = false;
     lcd_lock();
-    display_fill_rect_internal(spi, 259, 71, 56, 66, COLOR_BLACK);
+    display_fill_rect_internal(spi, 260, 56, 58, 112, COLOR_BLACK);
     lcd_unlock();
 }
 
