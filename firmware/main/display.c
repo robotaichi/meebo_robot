@@ -1321,27 +1321,84 @@ void display_draw_clock(spi_device_handle_t spi, int month, int day, int wday, i
 void display_draw_timer_badge(spi_device_handle_t spi, int mode, const char *text)
 {
     // 100x19 キャンバス (x=114..213, y=2..20 — 録音赤丸 x=92..109 と サーバーアイコン x>=222 の間の空き領域)
+    // mode: 0=非表示, 1=タイマー(シアン＋目覚まし時計アイコン), 2=ストップウォッチ(ライム＋ストップウォッチアイコン),
+    //       3=アラーム/お知らせ予約(ゴールド＋目覚まし時計アイコン)
     const int cw = 100, ch = 19;
     lcd_lock();
     memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
 
     if (mode != 0 && text && text[0]) {
-        uint16_t c_bg = to_be565(mode == 1 ? 0x0192 : 0x0260);
-        uint16_t c_bd = to_be565(mode == 1 ? 0x07FF : 0x07E0);
+        uint16_t c_bg = to_be565(mode == 1 ? 0x0192 : (mode == 2 ? 0x0260 : 0x41C0));
+        uint16_t c_bd = to_be565(mode == 1 ? 0x07FF : (mode == 2 ? 0x07E0 : 0xFD20));
         uint16_t c_fg = to_be565(COLOR_WHITE);
+        uint16_t c_gold  = to_be565(0xFFE0);
+        uint16_t c_red   = to_be565(0xF800);
+        uint16_t c_black = 0x0000;
 
         int len = (int)strlen(text);
         int text_w = len * 8;
-        int pill_w = text_w + 14;
+        const int icon_w = 13;
+        const int icon_gap = 4;
+        int pill_w = 5 + icon_w + icon_gap + text_w + 5;
         if (pill_w > cw - 2) pill_w = cw - 2;
         int px = (cw - pill_w) / 2;
 
+        // 角丸ピル背景 & 枠線
         canvas_rect(s_think_eye_canvas, cw, ch, px + 1, 2, pill_w - 2, 15, c_bg);
         canvas_rect(s_think_eye_canvas, cw, ch, px + 1, 1, pill_w - 2, 1, c_bd);
         canvas_rect(s_think_eye_canvas, cw, ch, px + 1, 17, pill_w - 2, 1, c_bd);
         canvas_rect(s_think_eye_canvas, cw, ch, px, 2, 1, 15, c_bd);
         canvas_rect(s_think_eye_canvas, cw, ch, px + pill_w - 1, 2, 1, 15, c_bd);
-        canvas_draw_ascii_scaled(s_think_eye_canvas, cw, ch, px + 7, 6, text, 1, c_fg);
+
+        // 時計 / ストップウォッチ / 目覚ましアイコン (13x13, 中心 cx, cy)
+        int ix = px + 5;
+        int cx = ix + 6;
+        int cy = 10;
+        uint16_t c_ring   = (mode == 3) ? c_gold : c_bd;
+        uint16_t c_accent = (mode == 1) ? c_gold : ((mode == 2) ? c_fg : c_red);
+
+        if (mode == 2) {
+            // ストップウォッチ: 上部リューズボタン＋右斜めラップボタン
+            canvas_px(s_think_eye_canvas, cw, ch, cx, cy - 6, c_accent);
+            canvas_rect(s_think_eye_canvas, cw, ch, cx - 2, cy - 7, 5, 1, c_accent);
+            canvas_px(s_think_eye_canvas, cw, ch, cx + 4, cy - 4, c_accent);
+            canvas_px(s_think_eye_canvas, cw, ch, cx + 5, cy - 5, c_accent);
+        } else {
+            // タイマー／アラーム: 左右のかわいいツインベル＋小さな足
+            canvas_rect(s_think_eye_canvas, cw, ch, cx - 5, cy - 6, 3, 2, c_accent);
+            canvas_px(s_think_eye_canvas, cw, ch, cx - 4, cy - 7, c_accent);
+            canvas_rect(s_think_eye_canvas, cw, ch, cx + 3, cy - 6, 3, 2, c_accent);
+            canvas_px(s_think_eye_canvas, cw, ch, cx + 4, cy - 7, c_accent);
+            canvas_px(s_think_eye_canvas, cw, ch, cx - 4, cy + 5, c_ring);
+            canvas_px(s_think_eye_canvas, cw, ch, cx + 4, cy + 5, c_ring);
+        }
+
+        // 丸い文字盤リング＋黒背景
+        canvas_circle(s_think_eye_canvas, cw, ch, cx, cy, 5, c_ring);
+        canvas_circle(s_think_eye_canvas, cw, ch, cx, cy, 4, c_black);
+
+        // 文字盤の針 (秒の偶奇／4拍でチクタク動く!)
+        int sec_dig = (len > 0 && text[len - 1] >= '0' && text[len - 1] <= '9') ? (text[len - 1] - '0') : 0;
+        if (mode == 2) {
+            static const int sw_dx[4] = {  0,  3,  0, -3 };
+            static const int sw_dy[4] = { -3,  0,  3,  0 };
+            int d = sec_dig & 3;
+            canvas_line(s_think_eye_canvas, cw, ch, cx, cy, cx + sw_dx[d], cy + sw_dy[d], 1, c_gold);
+            canvas_px(s_think_eye_canvas, cw, ch, cx, cy, c_fg);
+        } else {
+            // 12時方向の長い針
+            canvas_rect(s_think_eye_canvas, cw, ch, cx, cy - 3, 1, 4, c_fg);
+            // もう1本の針 (タイマー時は1秒ごとに2時⇔3時でチクタク!)
+            if (mode == 1 && (sec_dig & 1)) {
+                canvas_line(s_think_eye_canvas, cw, ch, cx, cy, cx + 2, cy - 2, 1, c_gold);
+            } else {
+                canvas_rect(s_think_eye_canvas, cw, ch, cx, cy, 3, 1, c_gold);
+            }
+            canvas_px(s_think_eye_canvas, cw, ch, cx, cy, c_fg);
+        }
+
+        // 時刻テキスト (MM:SS / HH:MM)
+        canvas_draw_ascii_scaled(s_think_eye_canvas, cw, ch, ix + icon_w + icon_gap, 6, text, 1, c_fg);
     }
 
     spi_blit(spi, 114, 2, cw, ch, s_think_eye_canvas);
@@ -2142,28 +2199,48 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
             SKY_CIRC(lx, ly, 3, (i % 2 == 0) ? c_lime : c_orange);
         }
     } else if (scene == DISPLAY_SCENE_CELEBRATE) {
-        // 位置ずれ修正済み: 上部中央に向かって弧を描く紙テープ＋カラフル紙吹雪＋キラキラ星！
+        // クラッカーから飛び出して頭上へ弧を描くくるくる紙テープ＋カラフル紙吹雪＋キラキラ4芒星！
         static const uint16_t cel_cols[6] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xFD20, 0xF800 };
-        for (int i = 0; i < 5; i++) {
-            int prog = (tick * 2 + i * 10) % 34;
-            int lx = 14 + prog * 3;
-            int ly = 48 - (prog * 11) / 10 + (int)(sinf((float)(prog + i) * 0.35f) * 4.0f);
-            SKY_LINE(lx, ly, lx - 9, ly + 5, 2, to_be565(cel_cols[i % 6]));
-            int rx = 204 - prog * 3;
-            int ry = 48 - (prog * 11) / 10 + (int)(cosf((float)(prog + i) * 0.35f) * 4.0f);
-            SKY_LINE(rx, ry, rx + 9, ry + 5, 2, to_be565(cel_cols[(i + 2) % 6]));
+        for (int r = 0; r < 3; r++) {
+            uint16_t col_l = to_be565(cel_cols[(r * 2) % 6]);
+            uint16_t col_r = to_be565(cel_cols[(r * 2 + 1) % 6]);
+            int prog = (tick * 2 + r * 9) % 34;
+            int prev_lx = -999, prev_ly = -999;
+            int prev_rx = -999, prev_ry = -999;
+            for (int t = 0; t <= 22; t += 2) {
+                float tf = (float)t;
+                int lx = 8 + prog * 2 + (int)(tf * 1.9f);
+                int ly = 50 - r * 7 - (int)(tf * 1.15f) + (int)(sinf(tf * 0.45f - (float)tick * 0.30f + r * 1.7f) * 3.5f);
+                int rx = 211 - prog * 2 - (int)(tf * 1.9f);
+                int ry = 50 - r * 7 - (int)(tf * 1.15f) + (int)(cosf(tf * 0.45f - (float)tick * 0.30f + r * 1.7f) * 3.5f);
+                if (prev_lx != -999) {
+                    SKY_LINE(prev_lx, prev_ly, lx, ly, 2, col_l);
+                    SKY_LINE(prev_rx, prev_ry, rx, ry, 2, col_r);
+                }
+                prev_lx = lx; prev_ly = ly;
+                prev_rx = rx; prev_ry = ry;
+            }
         }
+        // ひらひら舞うカラフル紙吹雪 (縦・横・斜めの形状ミックス)
         for (int i = 0; i < 18; i++) {
             int cx = (i * 13 + (int)(sinf((float)(tick + i * 3) * 0.22f) * 7.0f)) % 210;
             if (cx < 4) cx += 210;
             int cy = (tick * (1 + (i % 2)) + i * 17) % 54;
-            SKY_RECT(cx, cy, 5, 3, to_be565(cel_cols[i % 6]));
+            uint16_t cc = to_be565(cel_cols[i % 6]);
+            if ((i + tick / 4) % 3 == 0) {
+                SKY_RECT(cx, cy, 3, 5, cc);
+            } else {
+                SKY_RECT(cx, cy, 5, 3, cc);
+            }
         }
-        static const int cstars[4][2] = {{42,16},{96,12},{148,20},{194,14}};
-        for (int i = 0; i < 4; i++) {
+        // キラキラ4芒星 ✦
+        static const int cstars[5][2] = {{36,16},{82,11},{116,22},{156,14},{196,18}};
+        for (int i = 0; i < 5; i++) {
             int r = ((tick / 3 + i) % 2 == 0) ? 5 : 2;
-            SKY_LINE(cstars[i][0] - r, cstars[i][1], cstars[i][0] + r, cstars[i][1], 1, c_gold);
-            SKY_LINE(cstars[i][0], cstars[i][1] - r, cstars[i][0], cstars[i][1] + r, 1, c_gold);
+            uint16_t sc = (i % 2 == 0) ? c_gold : c_white;
+            SKY_LINE(cstars[i][0] - r, cstars[i][1], cstars[i][0] + r, cstars[i][1], 1, sc);
+            SKY_LINE(cstars[i][0], cstars[i][1] - r, cstars[i][0], cstars[i][1] + r, 1, sc);
+            if (r >= 4) SKY_PX(cstars[i][0], cstars[i][1], c_white);
         }
     } else if (scene == DISPLAY_SCENE_SNOW) {
         // 雪: ふんわり冬雲＋ゆらゆら舞い落ちる雪粒とキラキラ雪結晶 (❄)
@@ -2234,32 +2311,207 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
     }
 }
 
-// 左右対称クラッカー描画 (単一 52x56 キャンバス内で完全対称に描画 → 位置ずれゼロ!)
+// 本格パーティークラッカー描画 (🎉 3D紅白金しま模様コーン＋立体口元＋引きひも＋破裂フラッシュ＋くるくる紙テープ)
+// 単一 52x56 キャンバス内で完全左右対称ミラーリング (x -> cw - 1 - lx) → 位置ずれゼロ！
 static void draw_cracker_in_box(uint16_t *buf, int cw, int ch, bool is_left, int tick)
 {
-    static const uint16_t cel_cols[5] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xF800 };
-    uint16_t c_gold = to_be565(0xFFE0);
-    uint16_t c_red  = to_be565(0xF800);
-    // 左側: 頂点(8, 48) -> 口元(30, 26) へ右上に広がる綺麗な三角コーン
-    // 右側: 完全に左右反転 (x -> cw - 1 - x) で 1px のズレもなく対称！
-    for (int s = 0; s <= 22; s++) {
-        int half = (s * 8) / 22 + 1;
-        uint16_t col = ((s / 4) % 2 == 0) ? c_gold : c_red;
-        for (int d = -half; d <= half; d++) {
-            int lx = 8 + s - d / 2;
-            int ly = 48 - s - d / 2;
-            int px = is_left ? lx : (cw - 1 - lx);
-            canvas_px(buf, cw, ch, px, ly, col);
+    uint16_t c_white   = to_be565(0xFFFF);
+    uint16_t c_w_sh    = to_be565(0xBDF7);
+    uint16_t c_gold    = to_be565(0xFFE0);
+    uint16_t c_gold_hi = to_be565(0xFFF6);
+    uint16_t c_gold_sh = to_be565(0xBC00);
+    uint16_t c_red     = to_be565(0xF800);
+    uint16_t c_red_hi  = to_be565(0xFB2D);
+    uint16_t c_red_sh  = to_be565(0x9800);
+    uint16_t c_mouth1  = to_be565(0x3800); // 筒の内側 (暗いワインレッド)
+    uint16_t c_mouth2  = to_be565(0x1800); // 筒の奥 (濃い影)
+    uint16_t c_str     = to_be565(0xDF1D); // 引きひも
+    static const uint16_t rib_cols[4] = { 0xFB56, 0x07FF, 0xFFE0, 0x07E0 };
+
+    #define CRK_PX(lx, ly, col) canvas_px(buf, cw, ch, is_left ? (lx) : (cw - 1 - (lx)), (ly), (col))
+    #define CRK_CIRC(lx, ly, r, col) canvas_circle(buf, cw, ch, is_left ? (lx) : (cw - 1 - (lx)), (ly), (r), (col))
+    #define CRK_LINE(x0, y0, x1, y1, th, col) canvas_line(buf, cw, ch, \
+        is_left ? (x0) : (cw - 1 - (x0)), (y0), is_left ? (x1) : (cw - 1 - (x1)), (y1), (th), (col))
+
+    // 1. 筒の先っぽから垂れるかわいい「引きひも」＆小さな引き輪
+    CRK_PX(8, 49, c_str); CRK_PX(7, 50, c_str); CRK_PX(6, 51, c_str);
+    CRK_PX(5, 52, c_str); CRK_PX(4, 52, c_str); CRK_PX(3, 51, c_str);
+    CRK_CIRC(3, 49, 2, c_red);
+    CRK_PX(3, 49, c_gold);
+
+    // 2. 立体3D斜めストライプ・三角コーン本体: 頂点(9,48) -> 口元中心(30,27) (長さ L=29.7px, 45度右上向き)
+    const float tip_x = 9.0f, tip_y = 48.0f;
+    const float cone_len = 29.7f;
+    const float inv_s2 = 0.70710678f;
+
+    for (int ly = 12; ly <= 52; ly++) {
+        for (int lx = 4; lx <= 46; lx++) {
+            float dx = (float)lx - tip_x;
+            float dy = tip_y - (float)ly;
+            float u = (dx + dy) * inv_s2; // 軸方向距離 (0..29.7)
+            float v = (dx - dy) * inv_s2; // 軸と垂直なオフセット (-:左上側, +:右下側)
+
+            // まず立体楕円の口元 (u ≈ 29.7, 半径 u=3.6, v=12.0) を判定
+            float du = (u - cone_len) / 3.6f;
+            float dv = v / 12.2f;
+            float ed = du * du + dv * dv;
+            if (ed <= 1.0f) {
+                // 口元フチのフリル＆暗い空洞で「中が空いた本物のクラッカー」感を演出！
+                float ruffle = 0.62f + 0.06f * sinf(v * 0.95f);
+                if (ed >= ruffle) {
+                    CRK_PX(lx, ly, (v < 0.0f) ? c_gold_hi : c_gold);
+                } else if (ed >= 0.25f) {
+                    CRK_PX(lx, ly, c_mouth1);
+                } else {
+                    CRK_PX(lx, ly, c_mouth2);
+                }
+                continue;
+            }
+
+            if (u < 0.0f || u > cone_len) continue;
+            float half_w = 1.6f + (u / cone_len) * 10.6f;
+            if (fabsf(v) > half_w) continue;
+
+            // 外周1pxのくっきりゴールド縁取り
+            if (fabsf(v) >= half_w - 1.05f || u <= 1.2f) {
+                CRK_PX(lx, ly, (v < 0.0f) ? c_gold_hi : c_gold_sh);
+                continue;
+            }
+
+            // 斜めらせん状の紅白金パーティストライプ + 円筒3Dハイライト＆陰影
+            float vn = v / half_w; // -1..+1
+            int band = ((int)(u * 0.44f + v * 0.26f + 40.0f)) & 3;
+            uint16_t col;
+            if (band == 0 || band == 2) {
+                col = (vn < -0.28f) ? c_red_hi : ((vn > 0.42f) ? c_red_sh : c_red);
+            } else if (band == 1) {
+                col = (vn < -0.28f) ? c_gold_hi : ((vn > 0.42f) ? c_gold_sh : c_gold);
+            } else {
+                col = (vn > 0.35f) ? c_w_sh : c_white;
+            }
+            CRK_PX(lx, ly, col);
         }
     }
-    // 口元から勢いよく弾けるカラフル火花＆紙テープ (完全左右対称)
-    int b = tick % 12;
-    for (int j = 0; j < 5; j++) {
-        int lx = 26 + b + j * 4;
-        int ly = 24 - b - (j % 3) * 5;
-        int px = is_left ? lx : (cw - 1 - lx);
-        canvas_circle(buf, cw, ch, px, ly, 2, to_be565(cel_cols[j % 5]));
+
+    // 3. 口元から勢いよく弾け出る「パンッ！」破裂フラッシュ＆くるくる紙テープ4本
+    int phase = tick % 18;
+    if (phase < 9) {
+        int fl = 5 + (phase < 5 ? phase : (8 - phase));
+        CRK_LINE(31, 26, 31 + fl, 26 - fl, 2, c_white);
+        CRK_LINE(30, 24, 30 + fl / 2, 24 - fl, 1, c_gold_hi);
+        CRK_LINE(33, 27, 33 + fl, 27 - fl / 3, 1, c_gold_hi);
+        CRK_CIRC(32, 25, 2, c_white);
     }
+
+    // 4本のくるくる紙テープ (口元の奥から上・右上・右へ勢いよく飛び出す！上端から part==0 へシームレス接続)
+    int reach = 12 + (phase * 18) / 18; // 12..30px で伸び続ける躍動感
+    for (int r = 0; r < 4; r++) {
+        uint16_t rcol = to_be565(rib_cols[r]);
+        int px_prev = 30, py_prev = 26;
+        for (int t = 2; t <= reach; t += 2) {
+            float tf = (float)t;
+            float wave = sinf(tf * 0.58f - (float)tick * 0.38f + (float)r * 1.6f);
+            int rx, ry;
+            if (r == 0) {
+                // ピンク: ほぼ真上〜やや右上へ (part==0 へ抜ける)
+                rx = 30 + (int)(tf * 0.42f + wave * 2.8f);
+                ry = 26 - (int)(tf * 1.05f);
+            } else if (r == 1) {
+                // シアン: 45度右上へダイナミックに飛ぶ
+                rx = 31 + (int)(tf * 0.85f + wave * 2.4f);
+                ry = 25 - (int)(tf * 0.85f);
+            } else if (r == 2) {
+                // ゴールド: 上〜やや左寄りへ高く噴き上がる (part==0 へ抜ける)
+                rx = 28 + (int)(tf * 0.14f + wave * 2.6f);
+                ry = 24 - (int)(tf * 1.00f);
+            } else {
+                // ライム: 右横〜やや上へ弾ける
+                rx = 32 + (int)(tf * 0.92f);
+                ry = 28 - (int)(tf * 0.34f + wave * 2.4f);
+            }
+            CRK_LINE(px_prev, py_prev, rx, ry, 2, rcol);
+            px_prev = rx;
+            py_prev = ry;
+        }
+    }
+
+    // 4. 弾け飛ぶ紙吹雪＆キラキラ星粒 (放物線アニメーション)
+    for (int j = 0; j < 6; j++) {
+        int p = (tick + j * 3) % 16;
+        int sx = 32 + (p * (6 + (j % 3) * 3)) / 6;
+        int sy = 24 - (p * (9 - (j % 3) * 2)) / 5 + (p * p) / 14;
+        uint16_t sc = to_be565(rib_cols[j % 4]);
+        if (j % 2 == 0) {
+            // 4芒ミニキラキラ
+            CRK_PX(sx, sy, c_white);
+            CRK_PX(sx - 1, sy, sc); CRK_PX(sx + 1, sy, sc);
+            CRK_PX(sx, sy - 1, sc); CRK_PX(sx, sy + 1, sc);
+        } else {
+            // ひらひら紙吹雪チップ
+            CRK_PX(sx, sy, sc); CRK_PX(sx + 1, sy, sc);
+            CRK_PX(sx, sy + 1, sc); CRK_PX(sx + 1, sy + 1, c_white);
+        }
+    }
+
+    #undef CRK_PX
+    #undef CRK_CIRC
+    #undef CRK_LINE
+}
+
+// クラッカー直上 (part==0, y=56..111) のシームレスな紙テープ＆キラキラ破裂ゾーン
+static void draw_cracker_burst_upper(uint16_t *buf, int cw, int ch, bool is_left, int tick)
+{
+    uint16_t c_white = to_be565(0xFFFF);
+    uint16_t c_gold  = to_be565(0xFFE0);
+    static const uint16_t cel_cols[5] = { 0xFB56, 0x07FF, 0xFFE0, 0x07E0, 0xFD20 };
+
+    #define UCRK_PX(lx, ly, col) canvas_px(buf, cw, ch, is_left ? (lx) : (cw - 1 - (lx)), (ly), (col))
+    #define UCRK_RECT(lx, ly, w, h, col) canvas_rect(buf, cw, ch, is_left ? (lx) : (cw - (lx) - (w)), (ly), (w), (h), (col))
+    #define UCRK_LINE(x0, y0, x1, y1, th, col) canvas_line(buf, cw, ch, \
+        is_left ? (x0) : (cw - 1 - (x0)), (y0), is_left ? (x1) : (cw - 1 - (x1)), (y1), (th), (col))
+
+    // 下のクラッカー口元から勢いよく突き抜けてきたくるくる紙テープ2本
+    for (int r = 0; r < 2; r++) {
+        uint16_t col = to_be565(cel_cols[r]);
+        int px_prev = (r == 0) ? 40 : 30;
+        int py_prev = 55;
+        for (int t = 4; t <= 42; t += 3) {
+            float tf = (float)t;
+            float wave = sinf(tf * 0.36f - (float)tick * 0.34f + r * 2.1f);
+            int rx = ((r == 0) ? 40 : 30) + (int)(wave * 4.2f) + (r == 0 ? (t / 7) : -(t / 6));
+            int ry = 55 - t;
+            UCRK_LINE(px_prev, py_prev, rx, ry, 2, col);
+            px_prev = rx;
+            py_prev = ry;
+        }
+    }
+
+    // 舞い散る紙吹雪チップ (6枚)
+    for (int i = 0; i < 6; i++) {
+        int cx = 6 + ((i * 8 + (int)(sinf((float)(tick + i * 4) * 0.24f) * 5.0f)) % (cw - 12));
+        if (cx < 2) cx += cw - 12;
+        int cy = (tick * 2 + i * 10 + (is_left ? 0 : 7)) % (ch - 4);
+        uint16_t cc = to_be565(cel_cols[i % 5]);
+        if ((i + tick / 4) % 2 == 0) {
+            UCRK_RECT(cx, cy, 4, 2, cc);
+        } else {
+            UCRK_RECT(cx, cy, 2, 4, cc);
+        }
+    }
+
+    // キラキラ4芒星 (2個)
+    static const int ustars[2][2] = { { 16, 16 }, { 42, 28 } };
+    for (int i = 0; i < 2; i++) {
+        int sr = ((tick / 3 + i) % 2 == 0) ? 4 : 2;
+        uint16_t sc = (i == 0) ? c_gold : c_white;
+        UCRK_LINE(ustars[i][0] - sr, ustars[i][1], ustars[i][0] + sr, ustars[i][1], 1, sc);
+        UCRK_LINE(ustars[i][0], ustars[i][1] - sr, ustars[i][0], ustars[i][1] + sr, 1, sc);
+        UCRK_PX(ustars[i][0], ustars[i][1], c_white);
+    }
+
+    #undef UCRK_PX
+    #undef UCRK_RECT
+    #undef UCRK_LINE
 }
 
 static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, bool is_left, int64_t now_ms, bool include_lower)
@@ -2411,10 +2663,12 @@ static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, b
         } else if (scene == DISPLAY_SCENE_CELEBRATE) {
             if (part == 1) {
                 draw_cracker_in_box(s_think_eye_canvas, cw, ch, is_left, tick);
+            } else if (part == 0) {
+                draw_cracker_burst_upper(s_think_eye_canvas, cw, ch, is_left, tick);
             } else {
                 static const uint16_t cel_cols[5] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xF800 };
-                for (int i = 0; i < 5; i++) {
-                    int cx = 6 + ((i * 9 + (int)(sinf((float)(tick + i * 3 + part * 4) * 0.25f) * 5.0f)) % (cw - 12));
+                for (int i = 0; i < 6; i++) {
+                    int cx = 6 + ((i * 8 + (int)(sinf((float)(tick + i * 3 + part * 4) * 0.25f) * 5.0f)) % (cw - 12));
                     int cy = (tick * 2 + i * 11 + part * 13 + (is_left ? 0 : 7)) % ch;
                     canvas_rect(s_think_eye_canvas, cw, ch, cx, cy, 4, 3, to_be565(cel_cols[i % 5]));
                 }

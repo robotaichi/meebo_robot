@@ -301,9 +301,9 @@ int scheduler_edge_get_badge(int64_t now_ts, char *out_text, size_t max_len)
         int m = (int)(best_rem / 60);
         int s = (int)(best_rem % 60);
         if (m >= 100) {
-            snprintf(out_text, max_len, "T%dh%02d", m / 60, m % 60);
+            snprintf(out_text, max_len, "%dh%02d", m / 60, m % 60);
         } else {
-            snprintf(out_text, max_len, "T%02d:%02d", m, s);
+            snprintf(out_text, max_len, "%02d:%02d", m, s);
         }
         mode = 1;
     } else if (s_state.sw_running && now_ts > 1700000000LL) {
@@ -312,11 +312,30 @@ int scheduler_edge_get_badge(int64_t now_ts, char *out_text, size_t max_len)
         int m = (int)(el / 60);
         int s = (int)(el % 60);
         if (m >= 100) {
-            snprintf(out_text, max_len, "S%dh%02d", m / 60, m % 60);
+            snprintf(out_text, max_len, "%dh%02d", m / 60, m % 60);
         } else {
-            snprintf(out_text, max_len, "S%02d:%02d", m, s);
+            snprintf(out_text, max_len, "%02d:%02d", m, s);
         }
         mode = 2;
+    } else if (now_ts > 1700000000LL) {
+        // 3. 24時間以内の予約アラーム／リマインダーがあれば目覚まし時計アイコン＋時刻(HH:MM)を表示
+        int64_t best_alarm_ts = -1;
+        for (int i = 0; i < s_state.job_count; i++) {
+            const sched_edge_job_t *j = &s_state.jobs[i];
+            if ((j->kind == 2 || j->kind == 3) && !j->fired_offline) {
+                int64_t rem = j->fire_ts - now_ts;
+                if (rem >= 0 && rem <= 86400 && (best_alarm_ts < 0 || j->fire_ts < best_alarm_ts)) {
+                    best_alarm_ts = j->fire_ts;
+                }
+            }
+        }
+        if (best_alarm_ts > 0) {
+            time_t tt = (time_t)best_alarm_ts;
+            struct tm lt;
+            localtime_r(&tt, &lt);
+            snprintf(out_text, max_len, "%02d:%02d", lt.tm_hour, lt.tm_min);
+            mode = 3;
+        }
     }
     xSemaphoreGive(s_mux);
     return mode;

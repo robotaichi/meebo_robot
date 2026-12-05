@@ -679,6 +679,23 @@ git checkout <タグ名>
   - v5.1 へ戻す: `git checkout release/v5.1-authentic-song-rhythms`
   - v5.0.2 へ戻す: `git checkout release/v5.0.2-exact-weekday-and-clean-clock`
 
+### [Release v5.2] 2026-12-06 00:01 — タイマー/ストップウォッチ/アラームの時計アイコン化 & 本格パーティークラッカー(🎉)演出強化
+- **Git タグ**: `release/v5.2-clock-badges-and-party-cracker`
+- **変更ファイル**:
+  - `firmware/main/scheduler_edge.c`, `firmware/main/display.c`:
+    - 上部バッジの文字プレフィックス（`T` / `S`）を廃止し、**13×13px の本格ドット絵時計アイコン＋時刻**へ刷新：
+      - **タイマー稼働中**（シアン枠）：ツインベル付き目覚まし時計アイコン（1秒ごとに針がチクタク動作）＋残り時間 `MM:SS`
+      - **ストップウォッチ稼働中**（ライム枠）：上部リューズ＋ラップボタン付きストップウォッチアイコン（針が4方向に回転）＋経過時間 `MM:SS`
+      - **アラーム／お知らせ予約中**（24時間以内・ゴールド枠）：赤ツインベル付き目覚まし時計アイコン＋予約時刻 `HH:MM`
+    - **お祝い＆タイマー/アラーム終了時のクラッカー演出（`DISPLAY_SCENE_CELEBRATE`）を大幅強化**：
+      - 立体3Dハイライト＆陰影付き**紅白金らせん縞模様の三角コーン**、**フリル縁取り＋暗い空洞の立体口元**、先っぽの**引きひも＆引き輪**を完全左右対称で描画
+      - 口元から**破裂フラッシュ**と**4本のくるくる紙テープ**が飛び出し、直上エリア（`part == 0`）および頭上の空エリアまでシームレスに紙テープ・紙吹雪・キラキラ4芒星（✦）が弾ける演出へアップグレード
+- **検証結果**:
+  - ESP-IDF v5.2.3 クリーンビルド・CoreS3 (`/dev/ttyACM0`) フラッシュ・LAN 再接続確認完了
+- **ロールバック方法**:
+  - v5.2 へ戻す: `git checkout release/v5.2-clock-badges-and-party-cracker`
+  - v5.1 へ戻す: `git checkout release/v5.1-authentic-song-rhythms`
+
 
 
 
