@@ -737,6 +737,18 @@ git checkout <タグ名>
   - v5.3.1 へ戻す: `git checkout release/v5.3.1-cracker-physics-and-song-guards`
   - v5.3 へ戻す: `git checkout release/v5.3-christmas-songs-pack`
 
+### [Release v5.3.2] 2026-12-06 00:21 — 「We Wish You a Merry Christmas」英語版追加（クリスマス全7曲）
+- **Git タグ**: `release/v5.3.2-we-wish-english`
+- **変更ファイル**:
+  - `server/singer.py`, `server/stt.py`, `server/mood_scene.py`:
+    - 日本語版「おめでとうクリスマス」に加えて、原曲 3/4 拍子（G major, BPM 138, `[6.0, 6.0, 6.0, 6.0]`）の英語版 **`We Wish You a Merry Christmas`** (`we_wish_en`) を追加（クリスマス曲全7曲体制）
+    - 「We Wish You a Merry Christmas」「ウィーウィッシュユーアメリークリスマス」「英語でクリスマスソング歌って」等で自動選曲＋サンタ帽クリスマス演出連動
+- **検証結果**:
+  - 実機 VOICEVOX でモーラ不一致 0件・実測再生時間 `10.46s`（理論 `10.43s`、+0.2%）・ルーティング＆シーン連動を確認
+- **ロールバック方法**:
+  - v5.3.2 へ戻す: `git checkout release/v5.3.2-we-wish-english`
+  - v5.3.1 へ戻す: `git checkout release/v5.3.1-cracker-physics-and-song-guards`
+
 
 
 

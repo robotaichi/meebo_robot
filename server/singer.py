@@ -343,7 +343,7 @@ def _build_songs(user_name: str) -> dict:
                 ],
             ],
         },
-        # おめでとうクリスマス / We Wish You a Merry Christmas (イギリス民謡, G major 3/4, BPM 138, 各6.0拍厳密)
+        # おめでとうクリスマス (日本語版, G major 3/4, BPM 138, 各6.0拍厳密)
         "we_wish": {
             "title": "おめでとうクリスマス",
             "bpm": 138,
@@ -364,6 +364,42 @@ def _build_songs(user_name: str) -> dict:
                 [
                     ("よ", "D4", 0.5), ("い", "D4", 0.5), ("お", "E4", 1.0), ("と", "A4", 1.0), ("し", "F#4", 1.0),
                     ("を", "G4", 1.75), ("R", "R", 0.25),
+                ],
+            ],
+        },
+        # We Wish You a Merry Christmas (英語版, G major 3/4, BPM 138, 各6.0拍厳密)
+        "we_wish_en": {
+            "title": "We Wish You a Merry Christmas",
+            "bpm": 138,
+            "display": "♪We wish you a Merry Christmas, We wish you a Merry Christmas, We wish you a Merry Christmas, and a Happy New Year!♪",
+            "bars": [
+                [
+                    ("ウィ", "D4", 0.65), ("イ", "D4", 0.35),
+                    ("ウィ", "G4", 0.45), ("ッ", "CL", 0.15), ("シュ", "G4", 0.40),
+                    ("ユ", "G4", 0.5), ("ア", "A4", 0.5), ("メ", "G4", 0.5), ("リ", "F#4", 0.5),
+                    ("ク", "E4", 0.25), ("リ", "E4", 0.45), ("ス", "E4", 0.30),
+                    ("マ", "E4", 0.60), ("ス", "E4", 0.40),
+                ],
+                [
+                    ("ウィ", "E4", 0.65), ("イ", "E4", 0.35),
+                    ("ウィ", "A4", 0.45), ("ッ", "CL", 0.15), ("シュ", "A4", 0.40),
+                    ("ユ", "A4", 0.5), ("ア", "B4", 0.5), ("メ", "A4", 0.5), ("リ", "G4", 0.5),
+                    ("ク", "F#4", 0.25), ("リ", "F#4", 0.45), ("ス", "F#4", 0.30),
+                    ("マ", "D4", 0.60), ("ス", "D4", 0.40),
+                ],
+                [
+                    ("ウィ", "D4", 0.65), ("イ", "D4", 0.35),
+                    ("ウィ", "B4", 0.45), ("ッ", "CL", 0.15), ("シュ", "B4", 0.40),
+                    ("ユ", "B4", 0.5), ("ア", "C5", 0.5), ("メ", "B4", 0.5), ("リ", "A4", 0.5),
+                    ("ク", "G4", 0.25), ("リ", "G4", 0.45), ("ス", "G4", 0.30),
+                    ("マ", "E4", 0.60), ("ス", "E4", 0.40),
+                ],
+                [
+                    ("あ", "D4", 0.25), ("ん", "D4", 0.25), ("だ", "D4", 0.50),
+                    ("は", "E4", 0.65), ("っ", "CL", 0.35),
+                    ("ぴ", "A4", 0.60), ("い", "A4", 0.40),
+                    ("にゅ", "F#4", 0.60), ("う", "F#4", 0.40),
+                    ("い", "G4", 0.60), ("や", "G4", 0.65), ("あ", "G4", 0.50), ("R", "R", 0.25),
                 ],
             ],
         },
@@ -504,7 +540,7 @@ _WHISTLE_MELODIES = [
     [(1046.5, 0.14), (1318.5, 0.14), (1568.0, 0.18), (1760.0, 0.14), (1568.0, 0.32)],
 ]
 
-_CHRISTMAS_SONG_KEYS = ("jingle", "silent_night", "we_wish", "rudolph", "santa_town", "awatenbou")
+_CHRISTMAS_SONG_KEYS = ("jingle", "silent_night", "we_wish", "we_wish_en", "rudolph", "santa_town", "awatenbou")
 _last_song_key: Optional[str] = None
 _itunes_cache: dict[str, tuple[float, list[dict]]] = {}
 
@@ -515,6 +551,7 @@ def is_last_song_christmas() -> bool:
 
 def is_sing_request(text: str) -> bool:
     t = text.replace(" ", "").replace("　", "")
+    t_low = t.lower()
     keywords = (
         "歌って", "うたって", "歌うたって", "歌をうたって", "歌を歌って",
         "うたして", "歌して", "歌ってください", "うたってください",
@@ -526,8 +563,9 @@ def is_sing_request(text: str) -> bool:
         "きよしこの夜", "きよしこのよる", "サイレントナイト",
         "赤鼻のトナカイ", "あかはなのとなかい", "トナカイ",
         "サンタが街に", "サンタがまちに", "あわてんぼう", "おめでとうクリスマス",
+        "ウィーウィッシュ", "ウィッシュユー", "wewish",
     )
-    return any(k in t for k in keywords)
+    return any(k in t or k in t_low for k in keywords)
 
 
 def is_whistle_request(text: str) -> bool:
@@ -650,7 +688,8 @@ _BUILTIN_FUZZY_ALIASES: list[tuple[str, tuple[str, ...]]] = [
     ("birthday", ("はっぴーばーすでー", "ばーすでーそんぐ")),
     ("jingle", ("じんぐるべる",)),
     ("silent_night", ("きよしこのよる", "きよしこのよ", "さいれんとないと")),
-    ("we_wish", ("おめでとうくりすます", "うぃーうぃっしゅゆーあめりーくりすます")),
+    ("we_wish", ("おめでとうくりすます",)),
+    ("we_wish_en", ("うぃーうぃっしゅゆーあめりーくりすます", "うぃっしゅゆーあめりーくりすます", "wewishyouamerrychristmas", "wewishyouamerychristmas")),
     ("rudolph", ("あかはなのとなかい", "となかい")),
     ("santa_town", ("さんたがまちにやってくる",)),
     ("awatenbou", ("あわてんぼうのさんたくろーす", "あわてんぼう")),
@@ -686,8 +725,14 @@ def _match_builtin_song(text: str, allow_generic_xmas: bool = True) -> Optional[
         return "jingle"
     if any(k in text for k in ("きよしこの", "サイレントナイト", "silent night", "Silent Night")):
         return "silent_night"
-    if any(k in text for k in ("おめでとうクリスマス", "ウィーウィッシュ", "ウィッシュユー", "we wish", "We Wish")):
+    if any(k in text.lower() for k in ("we wish", "wewish", "ウィーウィッシュ", "ウィッシュユー", "うぃーうぃっしゅ", "うぃっしゅゆー")):
+        return "we_wish_en"
+    if any(k in text for k in ("おめでとうクリスマス",)):
+        if any(k in text for k in ("英語", "えいご", "イングリッシュ")):
+            return "we_wish_en"
         return "we_wish"
+    if any(k in text for k in ("英語", "えいご")) and "クリスマス" in text:
+        return "we_wish_en"
     if any(k in text for k in ("赤鼻", "あかはな", "トナカイ", "となかい", "ルドルフ")):
         return "rudolph"
     if any(k in text for k in ("サンタが街", "サンタがまち", "カミングトゥ")):
