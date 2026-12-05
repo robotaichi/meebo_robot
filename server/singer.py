@@ -793,10 +793,136 @@ def _is_valid_composed_song(composed: dict) -> bool:
     return True
 
 
+# VOICEVOX 0.14 トークモデルの HiFi-GAN は母音長が ~0.35s を超えると周期性が崩壊して
+# ザラザラしたノイズ／息漏れが発生する。0.28s 以下の最もクリアな母音部だけを VOICEVOX で合成し、
+# 超過分の伸ばしは位相ロック付きピッチ同期オーバーラップ加算 (PSOLA) でノイズゼロ延長する！
+_MAX_CLEAN_VOWEL_SEC = 0.28
+_SUSTAIN_TRIGGER_EXTRA_SEC = 0.04
+
+
+def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, sr: int = 24000) -> np.ndarray:
+    """
+    VOICEVOX が生成したノイズのない短い母音波形 (<= 0.28s) の最も音量が安定した定常コアから、
+    ピッチ周期に厳密位相同期した Hann クロスフェード (PSOLA) で extra_samples 分だけ
+    ノイズ・クリック・音量落ち込みゼロの滑らかな伸ばしを生成する。
+    """
+    n = len(vowel_pcm)
+    if extra_samples <= 0 or n < 500 or hz < 120.0:
+        return vowel_pcm
+
+    # 立ち上がり(先頭18%)と語尾減衰(末尾22%)を避け、さらにその中で最もエネルギーが安定した区間を選ぶ
+    core_s = int(n * 0.18)
+    core_e = int(n * 0.78)
+    core = vowel_pcm[core_s:core_e]
+    if len(core) < 320:
+        return vowel_pcm
+
+    p0 = sr / max(120.0, min(900.0, hz))
+    ref_len = max(64, int(round(p0 * 2.0)))
+    search_rad = max(6, int(round(p0 * 0.45)))
+
+    # 定常コアの中で最も RMS が高いピーク中心を探す (語尾減衰や子音直後を確実に回避!)
+    win_rms_len = min(len(core) // 2, max(ref_len * 2, int(round(p0 * 6))))
+    best_win_s = max(0, (len(core) - win_rms_len) // 2)
+    best_rms = -1.0
+    step = max(32, int(p0 // 2))
+    for ws in range(0, max(1, len(core) - win_rms_len + 1), step):
+        seg_e = float(np.mean(core[ws : ws + win_rms_len] ** 2))
+        if seg_e > best_rms:
+            best_rms = seg_e
+            best_win_s = ws
+    peak_center = best_win_s + win_rms_len // 2
+
+    # 2〜5 ピッチ周期の候補から、自己相関が高くかつ extra_samples の誤差が最小な周期 L を選択
+    best_choice = None  # (score, cand_L, base, n_loops, corr)
+    fallback_choice = None
+    for n_per in (4, 3, 5, 2):
+        approx_L = int(round(n_per * p0))
+        if approx_L + ref_len + search_rad + 16 > len(core):
+            continue
+        base = max(0, min(len(core) - approx_L - ref_len - search_rad - 1, peak_center - approx_L // 2))
+        if base < 0:
+            continue
+        ref = core[base : base + ref_len]
+        ref_norm = float(np.linalg.norm(ref))
+        if ref_norm < 1e-6:
+            continue
+        best_L, best_corr = approx_L, -1.0
+        lo = max(int(p0), approx_L - search_rad)
+        hi = min(len(core) - base - ref_len, approx_L + search_rad)
+        for cand in range(lo, hi + 1):
+            seg = core[base + cand : base + cand + ref_len]
+            corr = float(np.dot(ref, seg) / (ref_norm * (float(np.linalg.norm(seg)) + 1e-12)))
+            if corr > best_corr:
+                best_corr = corr
+                best_L = cand
+        n_loops = max(1, int(round(extra_samples / best_L)))
+        err_ms = abs(n_loops * best_L - extra_samples) * 1000.0 / sr
+        score = best_corr * 10.0 - err_ms * 0.08 + (0.3 if n_per >= 3 else 0.0)
+        cand_tuple = (score, best_L, base, n_loops, best_corr)
+        if fallback_choice is None or best_corr > fallback_choice[4]:
+            fallback_choice = cand_tuple
+        if best_corr >= 0.55 and (best_choice is None or score > best_choice[0]):
+            best_choice = cand_tuple
+
+    chosen = best_choice if best_choice is not None else fallback_choice
+    if chosen is None:
+        return vowel_pcm
+
+    _, best_L, base, n_loops, _ = chosen
+    xfade = max(int(round(p0 * 1.0)), min(best_L // 2, int(round(p0 * 2.0))))
+    if base + best_L + xfade > len(core):
+        xfade = max(16, len(core) - base - best_L)
+    if xfade < 16 or best_L <= xfade:
+        return vowel_pcm
+
+    split_pos = core_s + base + best_L
+    grain_s = split_pos - best_L
+    grain = vowel_pcm[grain_s : split_pos + xfade]
+    tail = vowel_pcm[split_pos:]
+
+    fade_in = 0.5 * (1.0 - np.cos(np.pi * np.arange(xfade, dtype=np.float64) / xfade))
+    fade_out = 1.0 - fade_in
+
+    actual_extra = n_loops * best_L
+    out = np.zeros(n + actual_extra, dtype=np.float64)
+    out[:grain_s] = vowel_pcm[:grain_s]
+    out[grain_s : split_pos + xfade] = grain
+
+    cur = split_pos
+    for _ in range(n_loops):
+        out[cur : cur + xfade] = out[cur : cur + xfade] * fade_out + grain[:xfade] * fade_in
+        end_copy = min(len(out), cur + best_L + xfade)
+        copy_n = end_copy - (cur + xfade)
+        if copy_n > 0:
+            out[cur + xfade : end_copy] = grain[xfade : xfade + copy_n]
+        cur += best_L
+
+    # 末尾 tail を完全同位相でクロスフェード接続
+    if len(tail) >= xfade:
+        out[cur : cur + xfade] = out[cur : cur + xfade] * fade_out + tail[:xfade] * fade_in
+        out[cur + xfade :] = tail[xfade:]
+    elif len(tail) > 0:
+        out[cur : cur + len(tail)] = tail
+
+    # 長い伸ばし(>0.6s)は生歌のように末尾にかけてごく穏やかに 1.0 -> 0.88 へ自然に減衰
+    if actual_extra > int(sr * 0.32):
+        env_s = core_s + base
+        env_e = cur
+        if env_e > env_s:
+            t_norm = np.linspace(0.0, 1.0, env_e - env_s)
+            env = 1.0 - 0.12 * (t_norm ** 1.5)
+            out[env_s:env_e] *= env
+            out[env_e:] *= 0.88
+
+    return out
+
+
 def _synth_events_bar(events: list[ScoreEvent], bpm: float, client: httpx.Client, url: str) -> bytes:
     """
     1小節〜1フレーズの ScoreEvent 列を、子音長＋母音長＝厳密ビート長 (60/bpm * beats) で
-    1モーラ対1音符の完全同期合成する。休符 (R) は正確な無音サンプルを挿入する。
+    1モーラ対1音符の完全同期合成する。長い伸ばしは VOICEVOX のノイズ帯域を避けて
+    ピッチ同期 PSOLA で滑らかに延長し、休符 (R) は正確な無音サンプルを挿入する。
     """
     beat_sec = 60.0 / max(50.0, min(220.0, bpm))
     sr = config.TTS_SAMPLE_RATE
@@ -839,7 +965,14 @@ def _synth_events_bar(events: list[ScoreEvent], bpm: float, client: httpx.Client
             if ap.get("pause_mora"):
                 ap["pause_mora"]["vowel_length"] = 0.0
 
-        # 1モーラ対1音符で厳密に音程(log-F0)と合計長さ(子音+母音 == target_sec)を合わせる！
+        # 1モーラ対1音符で厳密に音程(log-F0)と長さを設定
+        # 長い伸ばし (vowel_sec > _MAX_CLEAN_VOWEL_SEC + 0.04) は VOICEVOX に 0.28s だけ合成させ、
+        # 超過分 extra_sec を後段のピッチ同期 PSOLA でノイズゼロ延長する
+        pre_sec = 0.005
+        post_sec = 0.005
+        mora_spans: list[tuple[float, float, float, float]] = []  # (v_start_sec, v_end_sec, extra_sec, hz)
+        t_cursor = pre_sec
+
         for i, m in enumerate(moras):
             ev = seg[i] if i < len(seg) else seg[-1]
             note_name = ev[1]
@@ -851,7 +984,10 @@ def _synth_events_bar(events: list[ScoreEvent], bpm: float, client: httpx.Client
 
             if m.get("vowel") == "cl" or note_name.upper() == "CL":
                 m["pitch"] = 0.0
-                m["vowel_length"] = max(0.04, target_sec)
+                v_dur = max(0.04, target_sec)
+                m["vowel_length"] = v_dur
+                mora_spans.append((t_cursor, t_cursor + v_dur, 0.0, 0.0))
+                t_cursor += v_dur
             else:
                 hz = NOTE_HZ.get(note_name, 392.0)
                 m["pitch"] = math.log(hz)
@@ -859,18 +995,33 @@ def _synth_events_bar(events: list[ScoreEvent], bpm: float, client: httpx.Client
                 if c_len is not None and c_len > 0:
                     c_clamped = min(float(c_len), target_sec * 0.28, 0.060)
                     m["consonant_length"] = c_clamped
-                    m["vowel_length"] = max(0.045, target_sec - c_clamped)
+                    desired_v = max(0.045, target_sec - c_clamped)
                 else:
-                    m["vowel_length"] = max(0.045, target_sec)
+                    c_clamped = 0.0
+                    desired_v = max(0.045, target_sec)
+
+                if desired_v > _MAX_CLEAN_VOWEL_SEC + _SUSTAIN_TRIGGER_EXTRA_SEC:
+                    v_synth = _MAX_CLEAN_VOWEL_SEC
+                    extra_sec = desired_v - v_synth
+                else:
+                    v_synth = desired_v
+                    extra_sec = 0.0
+
+                m["vowel_length"] = v_synth
+                v_start = t_cursor + c_clamped
+                v_end = v_start + v_synth
+                mora_spans.append((v_start, v_end, extra_sec, hz))
+                t_cursor = v_end
+
+        total_q_sec = t_cursor + post_sec
 
         q["speedScale"] = 1.0
         q["pitchScale"] = 0.0
         q["intonationScale"] = 1.0
         q["volumeScale"] = 1.0
         q["outputSamplingRate"] = sr
-        # 小節間の余分な無音ドリフトを防ぎ、楽譜内の休符 (R) でメトロノーム厳密拍を守る
-        q["prePhonemeLength"] = 0.005
-        q["postPhonemeLength"] = 0.005
+        q["prePhonemeLength"] = pre_sec
+        q["postPhonemeLength"] = post_sec
 
         wav = client.post(
             f"{url}/synthesis",
@@ -885,6 +1036,38 @@ def _synth_events_bar(events: list[ScoreEvent], bpm: float, client: httpx.Client
             pcm = wav[idx + 8 : idx + 8 + dlen]
         if len(pcm) % 2 == 1:
             pcm = pcm[:-1]
+
+        if pcm:
+            arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float64) / 32768.0
+            has_stretch = any(sp[2] > 0.0 for sp in mora_spans)
+            if has_stretch and total_q_sec > 0.0:
+                scale = len(arr) / (total_q_sec * sr)
+                pieces: list[np.ndarray] = []
+                prev_idx = 0
+                for v_start, v_end, extra_sec, hz in mora_spans:
+                    if extra_sec <= 0.0:
+                        continue
+                    s_idx = max(prev_idx, min(len(arr), int(round(v_start * sr * scale))))
+                    e_idx = max(s_idx, min(len(arr), int(round(v_end * sr * scale))))
+                    if s_idx > prev_idx:
+                        pieces.append(arr[prev_idx:s_idx])
+                    v_seg = arr[s_idx:e_idx]
+                    stretched = _stretch_vowel_psola(v_seg, int(round(extra_sec * sr)), hz, sr)
+                    pieces.append(stretched)
+                    prev_idx = e_idx
+                if prev_idx < len(arr):
+                    pieces.append(arr[prev_idx:])
+                arr = np.concatenate(pieces) if pieces else arr
+
+            # フレーズ両端に極短 2ms コサインフェードをかけて休符境界のプチノイズを完全防止
+            edge = min(48, len(arr) // 4)
+            if edge >= 8:
+                ramp = 0.5 * (1.0 - np.cos(np.pi * np.arange(edge, dtype=np.float64) / edge))
+                arr[:edge] *= ramp
+                arr[-edge:] *= ramp[::-1]
+
+            pcm = np.clip(arr * 32767.0, -32768, 32767).astype(np.int16).tobytes()
+
         pcm_chunks.append(pcm)
 
     return b"".join(pcm_chunks)
