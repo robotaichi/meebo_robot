@@ -68,7 +68,7 @@ void display_draw_balloon(spi_device_handle_t spi, const char *text);
 void display_draw_clock(spi_device_handle_t spi, int hour, int min, int sec, bool valid);
 
 // ── サーバー接続ステータスアイコン描画（WiFiアイコンの左隣）──
-// mode: 0=未接続(赤×), 1=自宅LAN接続中(緑), 2=クラウド/外出先WSS接続中(シアン)
+// mode: 0=未接続(赤×), 1=自宅LAN接続中(緑), 2=クラウド/外出先WSS接続中(シアン), 3=サーバーエラー(赤!)
 void display_draw_server_icon(spi_device_handle_t spi, int mode);
 
 // ── WiFi アイコン描画（扇形の電波マーク、バッテリーアイコンの左に配置）──

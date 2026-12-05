@@ -1294,11 +1294,12 @@ void display_draw_server_icon(spi_device_handle_t spi, int mode)
     lcd_lock();
     memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
 
-    uint16_t c_border = to_be565(mode == 0 ? COLOR_GRAY : (mode == 2 ? 0x07FF : COLOR_LIME));
-    uint16_t c_fill   = to_be565(mode == 0 ? 0x2104     : (mode == 2 ? 0x039F : 0x03A0));
-    uint16_t c_led    = to_be565(mode == 0 ? 0xF800     : (mode == 2 ? 0x07FF : 0x07E0));
+    uint16_t c_border = to_be565(mode == 0 ? COLOR_GRAY : (mode == 3 ? 0xF800 : (mode == 2 ? 0x07FF : COLOR_LIME)));
+    uint16_t c_fill   = to_be565(mode == 0 ? 0x2104     : (mode == 3 ? 0x5000 : (mode == 2 ? 0x039F : 0x03A0)));
+    uint16_t c_led    = to_be565(mode == 0 ? 0xF800     : (mode == 3 ? 0xFFE0 : (mode == 2 ? 0x07FF : 0x07E0)));
     uint16_t c_white  = to_be565(COLOR_WHITE);
     uint16_t c_red    = to_be565(0xF800);
+    uint16_t c_yellow = to_be565(0xFFE0);
 
     // サーバーラック 2段アイコン (x=3..20, 上段 y=4..10, 下段 y=12..18)
     // 上段ボックス
@@ -1319,10 +1320,14 @@ void display_draw_server_icon(spi_device_handle_t spi, int mode)
     canvas_rect(s_think_eye_canvas, cw, ch, 6, 15, 6, 1, c_white);
     canvas_rect(s_think_eye_canvas, cw, ch, 16, 14, 2, 2, c_led);
 
-    // 未接続時は右下に赤い×マーク
+    // 未接続時は右下に赤い×マーク、サーバーエラー時(mode=3)は赤丸＋黄色の「!」バッジ
     if (mode == 0) {
         canvas_line(s_think_eye_canvas, cw, ch, 13, 11, 21, 19, 2, c_red);
         canvas_line(s_think_eye_canvas, cw, ch, 21, 11, 13, 19, 2, c_red);
+    } else if (mode == 3) {
+        canvas_circle(s_think_eye_canvas, cw, ch, 18, 15, 5, c_red);
+        canvas_rect(s_think_eye_canvas, cw, ch, 17, 11, 2, 5, c_yellow);
+        canvas_rect(s_think_eye_canvas, cw, ch, 17, 17, 2, 2, c_yellow);
     }
 
     spi_blit(spi, 222, 0, cw, ch, s_think_eye_canvas);

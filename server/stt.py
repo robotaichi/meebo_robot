@@ -1,9 +1,11 @@
+import gc
 import os
 import re
 import io
 import wave
 import json
 import logging
+import threading
 import numpy as np
 from pathlib import Path
 from faster_whisper import WhisperModel
@@ -11,27 +13,53 @@ from config import ROBOT_NAME, USER_NAME, STT_MODEL, STT_COMPUTE_TYPE
 
 log = logging.getLogger("miibo.stt")
 
+_model_lock = threading.Lock()
+_model_device = "cuda"
 
-def _load_whisper_model() -> WhisperModel:
-    # RTX 3060 12GB + CUDA int8_float16: medium でも ~1.1GB VRAM / ~180ms で高精度認識 (OOM時は自動フォールバック)
-    candidates = [
-        (STT_MODEL, "cuda", STT_COMPUTE_TYPE),
-        ("small", "cuda", "int8_float16"),
-        ("small", "cpu", "int8"),
-    ]
+
+def _load_whisper_model(prefer_cpu: bool = False) -> tuple[WhisperModel, str]:
+    # RTX 3060 12GB (gemma3:12b + GPU VOICEVOX 共存環境):
+    # small/cuda/int8 なら ~450MB VRAM / ~100ms で安定稼働し、万一の CUDA OOM 時も即 CPU int8 へ自動退避する
+    if prefer_cpu:
+        candidates = [
+            ("small", "cpu", "int8"),
+            ("base", "cpu", "int8"),
+        ]
+    else:
+        candidates = [
+            (STT_MODEL, "cuda", STT_COMPUTE_TYPE),
+            ("small", "cuda", "int8"),
+            ("small", "cpu", "int8"),
+        ]
     last_err = None
     for model_name, dev, ctype in candidates:
         try:
-            m = WhisperModel(model_name, device=dev, compute_type=ctype)
+            kwargs = {"device": dev, "compute_type": ctype}
+            if dev == "cpu":
+                kwargs["cpu_threads"] = max(4, min(8, os.cpu_count() or 4))
+            m = WhisperModel(model_name, **kwargs)
             log.info(f"Whisper loaded: model={model_name} device={dev} compute_type={ctype}")
-            return m
+            return m, dev
         except Exception as e:
             last_err = e
             log.warning(f"Whisper load failed ({model_name}/{dev}/{ctype}): {e}")
     raise RuntimeError(f"Failed to load Whisper model: {last_err}")
 
 
-_model = _load_whisper_model()
+_model, _model_device = _load_whisper_model()
+
+
+def _fallback_to_cpu(err: Exception):
+    global _model, _model_device
+    log.warning(f"Whisper CUDA runtime error ({err}) -> switching permanently to CPU int8 fallback!")
+    try:
+        old = _model
+        _model = None
+        del old
+    except Exception:
+        pass
+    gc.collect()
+    _model, _model_device = _load_whisper_model(prefer_cpu=True)
 
 # Whisper にロボット名・日常語彙を事前に覚えさせるプロンプト (ハルシネーションを防ぐため語彙のみ)
 _INITIAL_PROMPT = (
@@ -133,15 +161,26 @@ def _run_whisper(audio: np.ndarray, use_vad: bool) -> str:
     else:
         kwargs["vad_filter"] = False
 
-    segments, _ = _model.transcribe(audio, **kwargs)
-    kept = []
-    for s in segments:
-        if getattr(s, "no_speech_prob", 0.0) > 0.78:
-            continue
-        if getattr(s, "avg_logprob", 0.0) < -1.35:
-            continue
-        kept.append(s.text)
-    return "".join(kept).strip()
+    with _model_lock:
+        for attempt in range(2):
+            try:
+                segments, _ = _model.transcribe(audio, **kwargs)
+                kept = []
+                for s in segments:
+                    if getattr(s, "no_speech_prob", 0.0) > 0.78:
+                        continue
+                    if getattr(s, "avg_logprob", 0.0) < -1.35:
+                        continue
+                    kept.append(s.text)
+                return "".join(kept).strip()
+            except Exception as e:
+                err_s = str(e).lower()
+                is_cuda_err = any(k in err_s for k in ("cuda", "out of memory", "cublas", "cudnn", "device ordinal"))
+                if attempt == 0 and _model_device == "cuda" and is_cuda_err:
+                    _fallback_to_cpu(e)
+                    continue
+                raise
+    return ""
 
 
 def transcribe_pcm16(pcm_bytes: bytes, sample_rate: int = 16000) -> str:

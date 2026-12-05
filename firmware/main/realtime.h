@@ -69,3 +69,6 @@ int64_t realtime_last_speak_end_ms(void);
 void realtime_send_petted(void);
 void realtime_send_sleep_state(bool sleeping);
 void realtime_send_janken_choice(const char *hand);
+
+// 本体内蔵の IMA-ADPCM 音声 (サーバーエラー時の定型音声等) をオフライン再生
+void realtime_play_adpcm(const uint8_t *adpcm_data, size_t num_samples, int sample_rate);

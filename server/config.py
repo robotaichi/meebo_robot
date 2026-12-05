@@ -4,9 +4,9 @@ import os
 USER_NAME  = os.environ.get("MEEBO_USER_NAME", "たいち")      # ユーザーの名前
 ROBOT_NAME = os.environ.get("MEEBO_ROBOT_NAME", "ミーボ")     # ロボットの名前
 
-# STT (faster-whisper CUDA int8_float16 — medium で日本語同音異義語「歯医者/午前中」等の認識精度を大幅向上)
-STT_MODEL = os.environ.get("MEEBO_STT_MODEL", "medium")
-STT_COMPUTE_TYPE = os.environ.get("MEEBO_STT_COMPUTE_TYPE", "int8_float16")
+# STT (faster-whisper CUDA int8 — small で省VRAM・約100ms超高速認識＋OOM時CPU自動フォールバック)
+STT_MODEL = os.environ.get("MEEBO_STT_MODEL", "small")
+STT_COMPUTE_TYPE = os.environ.get("MEEBO_STT_COMPUTE_TYPE", "int8")
 
 # LLM (Ollama) — 完全無料ローカル高精度モデル gemma3:12b
 LLM_MODEL = os.environ.get("MEEBO_LLM_MODEL", "gemma3:12b")

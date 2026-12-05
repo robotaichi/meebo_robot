@@ -8,6 +8,7 @@
 #include "camera.h"
 #include "realtime.h"
 #include "meebo_config.h"
+#include "error_voice_adpcm.h"
 #include "nvs_flash.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -378,10 +379,20 @@ static void robot_main_task(void *pvParameters)
                     g_state = ROBOT_STATE_IDLE;
                 }
             } else if (ev.type == RT_EVENT_ERROR) {
+                if (settings_is_open()) {
+                    settings_close(lcd_spi);
+                }
                 display_draw_rec_indicator(lcd_spi, false);
-                strncpy(g_error_msg, ev.text, sizeof(g_error_msg) - 1);
+                // 汎用サーバーエラー文言は内蔵ずんだもん音声と一致させて案内
+                if (ev.text[0] == '\0' ||
+                    strcmp(ev.text, "サーバーエラー") == 0 ||
+                    strcmp(ev.text, "サーバーエラーだよ") == 0) {
+                    strncpy(g_error_msg, ERROR_VOICE_FALLBACK_TEXT, sizeof(g_error_msg) - 1);
+                } else {
+                    strncpy(g_error_msg, ev.text, sizeof(g_error_msg) - 1);
+                }
                 g_error_msg[sizeof(g_error_msg) - 1] = '\0';
-                g_lip_sync_active = false;
+                err_start_ms = 0; // 連続エラー時も再トリガー
                 g_state = ROBOT_STATE_ERROR;
             }
         }
@@ -430,8 +441,8 @@ static void robot_main_task(void *pvParameters)
                 draw_current_clock(lcd_spi);
             }
 
-            // サーバー接続ステータスアイコン更新 (Wi-Fi左: 灰×=未接続, 緑=自宅LAN, シアン=クラウド/WSS)
-            int cur_srv_mode = realtime_get_conn_mode();
+            // サーバー接続ステータスアイコン更新 (Wi-Fi左: 灰×=未接続, 緑=自宅LAN, シアン=クラウド/WSS, 赤!=エラー)
+            int cur_srv_mode = (g_state == ROBOT_STATE_ERROR) ? 3 : realtime_get_conn_mode();
             if (cur_srv_mode != last_srv_mode) {
                 last_srv_mode = cur_srv_mode;
                 display_draw_server_icon(lcd_spi, cur_srv_mode);
@@ -518,7 +529,8 @@ static void robot_main_task(void *pvParameters)
             smooth_mouth = (smooth_mouth * 2 + target_mouth * 3) / 5;
             if (smooth_mouth < 3 && target_mouth == 0) smooth_mouth = 0;
 
-            if (g_state == ROBOT_STATE_THINKING_VOICEVOX && happy_hold_until_ms == 0 && abs(smooth_mouth - last_mouth_open) >= 3) {
+            if ((g_state == ROBOT_STATE_THINKING_VOICEVOX || g_state == ROBOT_STATE_ERROR) &&
+                happy_hold_until_ms == 0 && abs(smooth_mouth - last_mouth_open) >= 3) {
                 last_mouth_open = smooth_mouth;
                 display_draw_mouth_open(lcd_spi, smooth_mouth);
             }
@@ -548,12 +560,14 @@ static void robot_main_task(void *pvParameters)
                 // 上目づかいのジト目(半目) + 「うーん…」波口 (ちらつきゼロ一括転送)
                 display_draw_thinking(lcd_spi, now_ms);
 
-                // サーバー応答タイムアウト保護 (15秒)
+                // サーバー応答タイムアウト保護 (15秒) -> サーバーエラーとして内蔵音声でお知らせ
                 if ((now_ms - thinking_start_ms) > 15000) {
-                    ESP_LOGW(TAG, "Thinking timeout -> IDLE");
+                    ESP_LOGW(TAG, "Thinking timeout -> ERROR (playing embedded error voice)");
                     display_clear_thinking(lcd_spi);
-                    display_draw_balloon(lcd_spi, NULL);
-                    g_state = ROBOT_STATE_IDLE;
+                    strncpy(g_error_msg, ERROR_VOICE_FALLBACK_TEXT, sizeof(g_error_msg) - 1);
+                    g_error_msg[sizeof(g_error_msg) - 1] = '\0';
+                    err_start_ms = 0;
+                    g_state = ROBOT_STATE_ERROR;
                 }
             }
             else if (g_state == ROBOT_STATE_THINKING_VOICEVOX) {
@@ -673,35 +687,70 @@ static void robot_main_task(void *pvParameters)
                 if (err_start_ms == 0) {
                     err_start_ms = now_ms;
                     last_err_scroll_px = -1;
-                    err_scroll_pos = 0.0f;
-                    g_lip_sync_active = false;
+                    err_scroll_pos = 140.0f;
+                    if (g_scene != DISPLAY_SCENE_NONE && g_scene_until_ms == 0) {
+                        g_scene = DISPLAY_SCENE_NONE;
+                        display_clear_scene(lcd_spi);
+                    }
+                    display_clear_thinking(lcd_spi);
+                    display_clear_listening(lcd_spi);
                     display_set_tilt(false);
                     display_draw_mouth(lcd_spi, false);
                     display_draw_balloon(lcd_spi, "");
+                    // 予め本体フラッシュに内蔵したずんだもん音声をオフライン再生＋口パク連動
+                    g_lip_sync_active = true;
+                    realtime_play_adpcm(k_error_voice_adpcm, ERROR_VOICE_NUM_SAMPLES, ERROR_VOICE_SAMPLE_RATE);
+                }
+
+                if (!realtime_is_speaking() && (now_ms - err_start_ms) > 500) {
+                    g_lip_sync_active = false;
                 }
 
                 robot_update_eyes(lcd_spi, 45);
 
                 size_t char_count = get_utf8_char_count(g_error_msg);
                 int text_w = (int)char_count * (8 * FONT_SCALE);
-                int loop_w = 320 + text_w;
-                int64_t keep_duration_ms = (int64_t)loop_w * 1000 / 150 + 1200;
-                if (keep_duration_ms < 3000) keep_duration_ms = 3000;
+                int loop_w = 280 + text_w;
+                int end_px = 140 + text_w + 90;
+                if (end_px > loop_w) end_px = loop_w;
 
-                if (now_ms - err_start_ms >= keep_duration_ms) {
+                if (realtime_is_speaking() && ERROR_VOICE_DURATION_MS > 0) {
+                    int played_ms = realtime_get_played_ms();
+                    float progress = (float)played_ms / (float)ERROR_VOICE_DURATION_MS;
+                    if (progress < 0.0f) progress = 0.0f;
+                    if (progress > 1.0f) progress = 1.0f;
+                    float target_px = 140.0f + progress * (float)text_w;
+                    if (target_px > err_scroll_pos) {
+                        float step = (target_px - err_scroll_pos) * 0.25f;
+                        if (step < dt * 20.0f) step = dt * 20.0f;
+                        if (err_scroll_pos + step > target_px) err_scroll_pos = target_px;
+                        else err_scroll_pos += step;
+                    }
+                } else {
+                    err_scroll_pos += dt * 115.0f;
+                }
+                if (err_scroll_pos > (float)end_px) err_scroll_pos = (float)end_px;
+
+                int scroll_px = (int)err_scroll_pos;
+                if (char_count > 0 && scroll_px != last_err_scroll_px) {
+                    last_err_scroll_px = scroll_px;
+                    display_draw_scroll_text(lcd_spi, g_error_msg, scroll_px, COLOR_BLACK);
+                }
+
+                // 音声再生終了 かつ スクロール完了（または最大10秒保護）で IDLE へ復帰
+                bool voice_done = !realtime_is_speaking() && (now_ms - err_start_ms) >= 600;
+                bool scroll_done = (char_count == 0) || (err_scroll_pos >= (float)end_px);
+                if ((voice_done && scroll_done) || (now_ms - err_start_ms) >= 10000) {
                     err_start_ms = 0;
                     last_err_scroll_px = -1;
                     err_scroll_pos = 0.0f;
+                    g_lip_sync_active = false;
+                    smooth_mouth = 0;
+                    last_mouth_open = 0;
+                    display_draw_mouth(lcd_spi, false);
                     display_draw_balloon(lcd_spi, NULL);
+                    robot_update_eyes(lcd_spi, 100);
                     g_state = ROBOT_STATE_IDLE;
-                } else if (char_count > 0) {
-                    err_scroll_pos += (LOOP_MS * 150.0f / 1000.0f);
-                    int scroll_px = (int)err_scroll_pos;
-                    if (scroll_px > loop_w) scroll_px = loop_w;
-                    if (scroll_px != last_err_scroll_px) {
-                        last_err_scroll_px = scroll_px;
-                        display_draw_scroll_text(lcd_spi, g_error_msg, scroll_px, COLOR_BLACK);
-                    }
                 }
             }
             else if (g_state == ROBOT_STATE_IDLE) {

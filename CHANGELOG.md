@@ -547,6 +547,23 @@ git checkout <タグ名>
   - v4.1 へ戻す: `git checkout release/v4.1-weather-scenes-balloon-sync`
   - v4.0 へ戻す: `git checkout release/v4.0-voice-memory-forecast-scenes`
 
+### [Release v4.2] 2026-12-05 22:24 — サーバーエラー内蔵音声読み上げ & CUDA OOM根治 & エラー時サーバーアイコン連動
+- **Git タグ**: `release/v4.2-error-voice-and-oom-fix`
+- **変更ファイル**:
+  - `server/config.py`, `server/stt.py`:
+    - 「緑のサーバー接続中アイコンなのに『サーバーエラーだよ』が出る」根本原因（RTX 3060 12GB 上で `faster-whisper medium` 推論時に VRAM が枯渇し `CUDA out of memory` → `cudaErrorInvalidDevice` が発生）を解消
+    - デフォルト STT を省 VRAM・高速な `small / cuda / int8`（空き VRAM 約1.7GB確保・約100ms推論）へ最適化し、万一 CUDA 例外が発生しても自動で CPU `int8` へ切り替えて即座に透過リトライする耐障害フォールバックを追加
+  - `firmware/main/error_voice_adpcm.h`, `firmware/main/realtime.h`, `firmware/main/realtime.c`, `firmware/main/main.c`:
+    - VOICEVOX ずんだもん（24kHz）の事前録音エラー案内音声（「ごめんね、サーバーエラーだよ。もう一回話しかけてね！」）を IMA-ADPCM 圧縮（56KB）で本体フラッシュに内蔵し、`realtime_play_adpcm()` 経由で口パク・吹き出しスクロール連動オフライン再生に対応（サーバーエラー受信時および15秒応答タイムアウト時に自動発話）
+  - `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/main.c`, `firmware/main/realtime.c`:
+    - サーバーアイコンにエラー状態（`mode=3`: 赤枠＋赤丸黄色「!」バッジ）を追加し、`ROBOT_STATE_ERROR` 中は接続中（緑/シアン）ではなく確実にエラー表示へ切替。また `realtime_is_connected()` / `WEBSOCKET_EVENT_ERROR` で実ソケット生存状態も厳密確認
+- **実機確認結果**:
+  - CoreS3 v4.2 ビルド（0エラー・0警告・残パーティション 13% 空き）・フラッシュ・ローカル LAN 再接続 (`core_s3_connected: true`) 確認
+  - CUDA `small/int8` 音声認識＆擬似 CUDA OOM からの CPU 自動切替リトライ試験パス、空き VRAM 1,675 MiB 確保を確認
+- **ロールバック方法**:
+  - v4.2 へ戻す: `git checkout release/v4.2-error-voice-and-oom-fix`
+  - v4.1 へ戻す: `git checkout release/v4.1-weather-scenes-balloon-sync`
+
 
 
 

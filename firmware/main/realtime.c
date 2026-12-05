@@ -505,6 +505,10 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
 
         case WEBSOCKET_EVENT_ERROR:
             ESP_LOGW(TAG, "WebSocket error event (mode=%s)", s_using_remote ? "REMOTE" : "LAN");
+            if (!s_ws || !esp_websocket_client_is_connected(s_ws)) {
+                s_ws_connected = false;
+                s_stream_eos = true;
+            }
             break;
 
         default:
@@ -939,12 +943,15 @@ esp_err_t realtime_start(void)
     return ESP_OK;
 }
 
-bool realtime_is_connected(void)    { return s_ws_connected; }
+bool realtime_is_connected(void)
+{
+    return s_ws_connected && s_ws != NULL && esp_websocket_client_is_connected(s_ws);
+}
 bool realtime_is_remote(void)       { return s_using_remote; }
 bool realtime_is_cloud(void)        { return s_using_cloud; }
 int  realtime_get_conn_mode(void)
 {
-    if (!s_ws_connected) return 0;
+    if (!realtime_is_connected()) return 0;
     return s_using_remote ? 2 : 1;
 }
 bool realtime_has_remote_url(void)  { return (s_remote_ws_url[0] != '\0') || (s_cloud_ws_url[0] != '\0'); }
@@ -1084,4 +1091,75 @@ void realtime_send_janken_choice(const char *hand)
     char msg[64];
     snprintf(msg, sizeof(msg), "{\"type\":\"janken_choice\",\"hand\":\"%s\"}", hand);
     ws_send_text_safe(msg);
+}
+
+void realtime_play_adpcm(const uint8_t *adpcm_data, size_t num_samples, int sample_rate)
+{
+    static const int8_t k_idx_tbl[16] = {
+        -1, -1, -1, -1, 2, 4, 6, 8,
+        -1, -1, -1, -1, 2, 4, 6, 8
+    };
+    static const int16_t k_step_tbl[89] = {
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+        19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+        50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+        130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+        337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+        876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+        2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+        5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+        15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+    };
+
+    if (!s_started || !adpcm_data || num_samples == 0) return;
+
+    // 既存ストリーム再生中なら綺麗に停止完了を待つ
+    if (s_stream_active || g_speaking) {
+        s_stream_abort = true;
+        for (int w = 0; w < 12 && (s_stream_abort || s_stream_active); w++) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
+
+    s_stream_abort = false;
+    s_stream_eos = false;
+    s_rx_has_odd = false;
+    s_played_audio_ms = 0;
+    s_stream_sample_rate = (sample_rate > 0) ? sample_rate : 24000;
+    ring_clear(&s_spk_ring);
+
+    int32_t pred = 0;
+    int32_t idx = 0;
+    int16_t chunk[256];
+    size_t chunk_n = 0;
+
+    for (size_t i = 0; i < num_samples; i++) {
+        uint8_t byte = adpcm_data[i >> 1];
+        uint8_t nib = (i & 1u) ? ((byte >> 4) & 0x0Fu) : (byte & 0x0Fu);
+        int32_t step = k_step_tbl[idx];
+        int32_t vpdiff = step >> 3;
+        if (nib & 4) vpdiff += step;
+        if (nib & 2) vpdiff += (step >> 1);
+        if (nib & 1) vpdiff += (step >> 2);
+        if (nib & 8) pred -= vpdiff;
+        else         pred += vpdiff;
+        if (pred > 32767)  pred = 32767;
+        if (pred < -32768) pred = -32768;
+        idx += k_idx_tbl[nib];
+        if (idx < 0)  idx = 0;
+        if (idx > 88) idx = 88;
+
+        chunk[chunk_n++] = (int16_t)pred;
+        if (chunk_n == 256) {
+            ring_write(&s_spk_ring, (const uint8_t *)chunk, chunk_n * sizeof(int16_t));
+            chunk_n = 0;
+        }
+    }
+    if (chunk_n > 0) {
+        ring_write(&s_spk_ring, (const uint8_t *)chunk, chunk_n * sizeof(int16_t));
+    }
+
+    s_stream_eos = true;
+    s_stream_active = true;
+    ESP_LOGI(TAG, "Playing embedded ADPCM voice (%u samples @ %dHz)", (unsigned)num_samples, s_stream_sample_rate);
 }
