@@ -696,6 +696,25 @@ git checkout <タグ名>
   - v5.2 へ戻す: `git checkout release/v5.2-clock-badges-and-party-cracker`
   - v5.1 へ戻す: `git checkout release/v5.1-authentic-song-rhythms`
 
+### [Release v5.3] 2026-12-06 00:08 — 原曲楽譜準拠のクリスマスソング5曲追加（全6曲体制）& サンタ帽シーン自動連動
+- **Git タグ**: `release/v5.3-christmas-songs-pack`
+- **変更ファイル**:
+  - `server/singer.py`:
+    - 従来の「ジングルベル」に加え、原曲楽譜準拠のクリスマス定番 **5曲**（計 **6曲**）を新規追加：
+      - **きよしこの夜**（Bb major 6/8, BPM 116, 全12小節×3拍=36.0拍）
+      - **おめでとうクリスマス / We Wish You a Merry Christmas**（G major 3/4, BPM 138, 24.0拍）
+      - **赤鼻のトナカイ**（C major 4/4, BPM 144, 32.0拍）
+      - **サンタが街にやってくる**（C major 4/4, BPM 138, 29.0拍）
+      - **あわてんぼうのサンタクロース**（F major 4/4, BPM 122, 41.0拍）
+    - 「クリスマスソング歌って」「クリスマスの歌うたって」の汎用リクエスト時は、前回と重複しないよう全6曲からランダムローテーション選曲
+  - `server/mood_scene.py`, `server/main.py`:
+    - クリスマス曲キーワード判定を `celebrate` より優先配置し、どのクリスマス曲を歌う時も自動で **クリスマス演出シーン（サンタ帽＋降雪＋イルミネーション）** を表示するよう連動
+- **検証結果**:
+  - 実機 VOICEVOX (`http://127.0.0.1:50022`) で全6クリスマス曲を実合成検証し、**モーラ不一致 0件・実測再生時間ドリフト -0.1%〜+0.8%**、全プロンプトでのクリスマスシーン連動を確認
+- **ロールバック方法**:
+  - v5.3 へ戻す: `git checkout release/v5.3-christmas-songs-pack`
+  - v5.2 へ戻す: `git checkout release/v5.2-clock-badges-and-party-cracker`
+
 
 
 
