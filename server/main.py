@@ -438,7 +438,12 @@ class MeeboHub:
                     )
                     if song_pcm:
                         song_dur_ms = int(len(song_pcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
-                        song_scene = "christmas" if singer.is_last_song_christmas() else cur_scene
+                        if singer.is_last_song_christmas():
+                            song_scene = "christmas"
+                        elif singer.is_last_song_birthday():
+                            song_scene = "birthday"
+                        else:
+                            song_scene = cur_scene
                         await self.send_json({
                             "type": "speech_start",
                             "text": song_text,
