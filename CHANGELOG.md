@@ -764,6 +764,21 @@ git checkout <タグ名>
   - v5.4 へ戻す: `git checkout release/v5.4-clean-psola-sustain`
   - v5.3.2 へ戻す: `git checkout release/v5.3.2-we-wish-english`
 
+### [Release v5.4.1] 2026-12-06 00:30 — 口笛を吹くときの「すぼめた口笛の口（😙）」常時表示＆息ライン演出
+- **Git タグ**: `release/v5.4.1-whistle-mouth-animation`
+- **原因**:
+  - 口笛再生中も通常の口パク（`g_lip_sync_active`）が有効になっていたため、`display_draw_mouth_open()` が口笛の丸口を上書きし、`display_draw_mood(..., mouth_busy=true)` が口笛口の描画をスキップしていた。
+- **変更ファイル**:
+  - `firmware/main/main.c`:
+    - `g_mood == DISPLAY_MOOD_WHISTLE` の再生中は通常口パク描画を抑止し、`display_draw_mood(..., false)` で再生開始フレームから終了まで口笛の口を常時アニメーション表示するよう修正
+  - `firmware/main/display.c`:
+    - `DISPLAY_MOOD_WHISTLE` の口描画を、リズムに合わせてぷくっと脈動する**くっきりすぼめた丸口（r=7..8 / 内穴 r=3..4）**＋音符♪方向へふわっと流れる**口笛の息ライン（ペールシアン＆ゴールド）**へアップグレード
+- **検証結果**:
+  - ESP-IDF v5.2.3 クリーンビルド・CoreS3 (`/dev/ttyACM0`) フラッシュ・LAN 再接続確認完了
+- **ロールバック方法**:
+  - v5.4.1 へ戻す: `git checkout release/v5.4.1-whistle-mouth-animation`
+  - v5.4 へ戻す: `git checkout release/v5.4-clean-psola-sustain`
+
 
 
 

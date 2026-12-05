@@ -631,6 +631,7 @@ static void robot_main_task(void *pvParameters)
             if (smooth_mouth < 3 && target_mouth == 0) smooth_mouth = 0;
 
             if ((g_state == ROBOT_STATE_THINKING_VOICEVOX || g_state == ROBOT_STATE_ERROR) &&
+                g_mood != DISPLAY_MOOD_WHISTLE &&
                 happy_hold_until_ms == 0 && abs(smooth_mouth - last_mouth_open) >= 3) {
                 last_mouth_open = smooth_mouth;
                 display_draw_mouth_open(lcd_spi, smooth_mouth);
@@ -681,7 +682,11 @@ static void robot_main_task(void *pvParameters)
                     last_speech_scroll_px = -1;
                     g_lip_sync_active = true;
                     display_set_tilt_state(0);
-                    robot_update_eyes(lcd_spi, 100);
+                    if (g_mood == DISPLAY_MOOD_WHISTLE) {
+                        display_draw_mood(lcd_spi, DISPLAY_MOOD_WHISTLE, now_ms, false);
+                    } else {
+                        robot_update_eyes(lcd_spi, 100);
+                    }
                 }
 
                 if (!realtime_is_speaking() && (now_ms - g_speaking_start_ms) > 400) {
@@ -775,7 +780,9 @@ static void robot_main_task(void *pvParameters)
                     if (g_scene == DISPLAY_SCENE_TYPHOON) {
                         // 台風シーンは渦巻き目を維持
                     } else if (g_mood != DISPLAY_MOOD_NORMAL) {
-                        display_draw_mood(lcd_spi, g_mood, now_ms, g_lip_sync_active);
+                        // 口笛中は通常の口パクを無効化し、すぼめた口笛の口を常時アニメーション描画！
+                        bool mouth_busy = (g_mood == DISPLAY_MOOD_WHISTLE) ? false : g_lip_sync_active;
+                        display_draw_mood(lcd_spi, g_mood, now_ms, mouth_busy);
                     } else {
                         robot_update_eyes(lcd_spi, 100);
                     }

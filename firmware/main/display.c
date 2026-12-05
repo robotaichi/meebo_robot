@@ -1856,10 +1856,30 @@ static void draw_mood_mouth(spi_device_handle_t spi, display_mood_t mood, int64_
             canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx + dx, cy + dy, 2, fg_be);
         }
     } else if (mood == DISPLAY_MOOD_WHISTLE) {
-        // 口笛を吹くかわいい小さな丸い口 (o)
-        int shift = (int)(sinf((float)(now_ms % 900) / 900.0f * 2.0f * (float)M_PI) * 2.0f);
-        canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx + shift, cy, 6, fg_be);
-        canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx + shift, cy, 3, 0x0000);
+        // 口笛を吹くかわいいすぼめた丸口 (😙「うー」口) ＋ 右へふわっと吹き出る息ライン (音符♪へ連動!)
+        float ph = (float)(now_ms % 800) / 800.0f * 2.0f * (float)M_PI;
+        int shift = (int)roundf(sinf(ph) * 2.0f);
+        int pulse = (sinf(ph * 2.0f) > 0.15f) ? 1 : 0;
+        int mx = cx - 2 + shift;
+        int my = cy;
+        // 外側のくっきりすぼめた丸い唇 (r=7..8, 内側黒穴 r=3..4)
+        canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, mx, my, 7 + pulse, fg_be);
+        canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, mx, my, 3 + pulse, 0x0000);
+        // ほっぺ側にふわっと流れる口笛の息ライン (~ ~)
+        uint16_t c_air1 = to_be565(0x7FFF); // ペールシアン
+        uint16_t c_air2 = to_be565(0xFFE0); // やわらかいゴールド
+        int drift = (int)((now_ms / 55) % 14);
+        int ax1 = mx + 12 + drift;
+        int ay1 = my - 3 + (int)roundf(sinf((float)drift * 0.45f) * 2.0f);
+        if (ax1 + 5 < THINK_MOUTH_W) {
+            canvas_line(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, ax1, ay1, ax1 + 5, ay1 - 1, 1, c_air1);
+        }
+        int drift2 = (drift + 7) % 14;
+        int ax2 = mx + 12 + drift2;
+        int ay2 = my + 3 + (int)roundf(cosf((float)drift2 * 0.45f) * 2.0f);
+        if (ax2 + 4 < THINK_MOUTH_W) {
+            canvas_line(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, ax2, ay2, ax2 + 4, ay2 + 1, 1, c_air2);
+        }
     }
 
     spi_blit(spi, MOUTH_CX - THINK_MOUTH_W / 2, MOUTH_Y - THINK_MOUTH_H / 2,
