@@ -69,8 +69,12 @@ _SCENE_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("thunder", ("雷雨", "らいう", "雷", "かみなり", "カミナリ", "稲妻", "いなずま", "ゴロゴロ", "落雷", "サンダー")),
     ("typhoon", ("台風", "たいふう", "暴風", "嵐", "あらし", "ビュービュー", "強風", "目が回る", "めがまわる", "目がまわ")),
     ("snow", ("大雪", "吹雪", "ふぶき", "雪だるま", "ゆきだるま", "雪合戦", "粉雪", "雪景色", "雪が降", "雪降", "雪")),
-    ("rain", ("雨", "あめ", "ザーザー", "ざーざー", "傘", "かさ", "どしゃ降り", "梅雨", "にわか雨", "霧雨")),
+    ("heavy_rain", ("強い雨", "激しい雨", "どしゃ降り", "土砂降り", "豪雨", "バケツをひっくり返した")),
+    ("light_rain", ("弱い雨", "小雨", "こさめ", "霧雨", "きりさめ", "パラパラ雨")),
+    ("rain", ("雨", "あめ", "ザーザー", "ざーざー", "傘", "かさ", "梅雨", "にわか雨")),
+    ("sunny_cloudy", ("晴れ時々くもり", "晴れ時々曇", "晴れのちくもり", "晴れのち曇", "くもり時々晴れ", "曇り時々晴れ", "くもりのち晴れ", "曇りのち晴れ")),
     ("sunny", ("快晴", "かいせい", "いい天気", "晴天", "青空", "あおぞら", "晴れ", "はれ", "ぽかぽか", "ピクニック", "鳥が飛")),
+    ("cloudy", ("くもり", "曇り", "どんより")),
     ("night", ("夜空", "よぞら", "星空", "ほしぞら", "三日月", "満月", "お月様", "こんばんは", "夜だね", "ねむい", "眠い", "星がきれい")),
 ]
 
@@ -220,14 +224,22 @@ class MoodSceneManager:
             return "snow"
         if "暴風" in cw or "台風" in cw:
             return "typhoon"
+        if any(k in cw for k in ("強い雨", "激しい", "どしゃ降り", "豪雨", "強い霧雨", "強い冷たい霧雨", "強いみぞれ")):
+            return "heavy_rain"
+        if any(k in cw for k in ("弱い雨", "弱い霧雨", "霧雨", "小雨", "冷たい霧雨")):
+            return "light_rain"
         if "雨" in cw or "みぞれ" in cw:
             return "rain"
+        if ("晴" in cw) and ("くもり" in cw or "曇" in cw):
+            return "sunny_cloudy"
         if "快晴" in cw or "晴" in cw:
             if allow_night:
                 hour = datetime.now(JST).hour
                 if hour >= 19 or hour < 5:
                     return "night"
             return "sunny"
+        if "くもり" in cw or "曇" in cw or "霧" in cw:
+            return "cloudy"
         return "none"
 
     def detect_scene(self, text: str, current_weather: Optional[dict] = None) -> str:
@@ -259,8 +271,13 @@ class MoodSceneManager:
                 sc = self._weather_desc_to_scene(fc.get("weather", ""), allow_night=False)
                 if sc != "none":
                     return sc
+            elif any(k in t for k in ("今日", "きょう")) and not any(k in t.replace("今日", "") for k in ("今", "いま", "現在")):
+                fc = current_weather.get("today") or {}
+                sc = self._weather_desc_to_scene(fc.get("weather", ""), allow_night=False)
+                if sc != "none":
+                    return sc
             else:
-                # 今の天気・今日の天気・指定なし → 現在の実際の天気に連動
+                # 今の天気・指定なし → 現在の実際の天気に連動
                 sc = self._weather_desc_to_scene(current_weather.get("current_weather", ""), allow_night=True)
                 if sc != "none":
                     return sc

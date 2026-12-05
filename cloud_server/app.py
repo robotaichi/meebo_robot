@@ -706,14 +706,22 @@ def _weather_desc_to_cloud_scene(desc: str, allow_night: bool = True) -> str:
         return "snow"
     if "暴風" in cw or "台風" in cw:
         return "typhoon"
+    if any(k in cw for k in ("強い雨", "激しい", "どしゃ降り", "豪雨", "強い霧雨", "強いみぞれ")):
+        return "heavy_rain"
+    if any(k in cw for k in ("弱い雨", "弱い霧雨", "霧雨", "小雨")):
+        return "light_rain"
     if "雨" in cw or "みぞれ" in cw:
         return "rain"
+    if ("晴" in cw) and ("くもり" in cw or "曇" in cw):
+        return "sunny_cloudy"
     if "快晴" in cw or "晴" in cw:
         if allow_night:
             hr = datetime.datetime.now(JST).hour
             if hr >= 19 or hr < 5:
                 return "night"
         return "sunny"
+    if "くもり" in cw or "曇" in cw or "霧" in cw:
+        return "cloudy"
     return "none"
 
 
@@ -730,6 +738,10 @@ def detect_cloud_scene(user_text: str, reply_text: str = "", weather_info: Optio
                 return sc
         elif any(k in ut for k in ("明日", "あした", "あす")):
             sc = _weather_desc_to_cloud_scene(weather_info.get("tomorrow", ""), allow_night=False)
+            if sc != "none":
+                return sc
+        elif any(k in ut for k in ("今日", "きょう")) and not any(k in ut.replace("今日", "") for k in ("今", "いま", "現在")):
+            sc = _weather_desc_to_cloud_scene(weather_info.get("today", ""), allow_night=False)
             if sc != "none":
                 return sc
         else:
@@ -752,10 +764,18 @@ def detect_cloud_scene(user_text: str, reply_text: str = "", weather_info: Optio
         return "typhoon"
     if any(k in text for k in ("雪", "吹雪", "雪だるま")):
         return "snow"
+    if any(k in text for k in ("強い雨", "激しい雨", "どしゃ降り", "豪雨")):
+        return "heavy_rain"
+    if any(k in text for k in ("弱い雨", "霧雨", "小雨")):
+        return "light_rain"
     if any(k in text for k in ("雨", "傘")):
         return "rain"
+    if any(k in text for k in ("晴れ時々くもり", "晴れのちくもり", "くもり時々晴れ", "くもりのち晴れ")):
+        return "sunny_cloudy"
     if any(k in text for k in ("快晴", "晴れ", "いい天気")):
         return "sunny"
+    if any(k in text for k in ("くもり", "曇り")):
+        return "cloudy"
     if any(k in text for k in ("夜空", "星", "おやすみ")):
         return "night"
     return "none"

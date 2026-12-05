@@ -1837,8 +1837,15 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
             SKY_LINE(bx - 8, by + flap, bx, by, 2, bc);
             SKY_LINE(bx, by, bx + 8, by + flap, 2, bc);
         }
-    } else if (scene == DISPLAY_SCENE_RAIN) {
-        // 頭の上のかわいい傘ドーム (cx=160, y=14..44)
+    } else if (scene == DISPLAY_SCENE_RAIN || scene == DISPLAY_SCENE_LIGHT_RAIN || scene == DISPLAY_SCENE_HEAVY_RAIN) {
+        // 強い雨のときは暗い雨雲を頭上に追加
+        if (scene == DISPLAY_SCENE_HEAVY_RAIN) {
+            uint16_t c_rcloud = to_be565(0x31C8);
+            for (int cx = 96; cx <= 204; cx += 24) {
+                SKY_CIRC(cx, 10, 14, c_rcloud);
+            }
+        }
+        // 頭の上のかわいい傘ドーム (cx=160, y=18..44)
         for (int dy = -22; dy <= 0; dy++) {
             float t = 1.0f - (float)(dy * dy) / (22.0f * 22.0f);
             if (t <= 0.0f) continue;
@@ -1850,12 +1857,67 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
         }
         SKY_RECT(159, 12, 3, 6, c_gold);
         SKY_RECT(159, 41, 3, 12, c_gold);
-        for (int i = 0; i < 15; i++) {
-            int rx = (i * 15 + 6) % 212;
-            int ry = (tick * 4 + i * 17) % 54;
-            if (rx >= 122 && rx <= 198 && ry >= 32) continue;
-            SKY_LINE(rx, ry, rx - 4, ry + 10, 1, c_cyan);
+
+        // 雨の強さに応じて本数・速度・長さ・太さを明確に変化!
+        int drop_cnt   = (scene == DISPLAY_SCENE_LIGHT_RAIN) ? 6  : ((scene == DISPLAY_SCENE_HEAVY_RAIN) ? 28 : 15);
+        int drop_spd   = (scene == DISPLAY_SCENE_LIGHT_RAIN) ? 2  : ((scene == DISPLAY_SCENE_HEAVY_RAIN) ? 6  : 4);
+        int drop_dx    = (scene == DISPLAY_SCENE_LIGHT_RAIN) ? -2 : ((scene == DISPLAY_SCENE_HEAVY_RAIN) ? -6 : -4);
+        int drop_len   = (scene == DISPLAY_SCENE_LIGHT_RAIN) ? 6  : ((scene == DISPLAY_SCENE_HEAVY_RAIN) ? 14 : 10);
+        uint16_t c_pale_rain = to_be565(0x7FBF);
+        for (int i = 0; i < drop_cnt; i++) {
+            int rx = (i * (210 / drop_cnt) + 5 + (i % 3) * 3) % 212;
+            int ry = (tick * drop_spd + i * 17) % 54;
+            if (rx >= 122 && rx <= 198 && ry >= 30) continue;
+            uint16_t dc = (scene == DISPLAY_SCENE_LIGHT_RAIN) ? c_pale_rain
+                        : ((scene == DISPLAY_SCENE_HEAVY_RAIN && (i % 3 == 0)) ? c_white : c_cyan);
+            int thick = (scene == DISPLAY_SCENE_HEAVY_RAIN && (i % 4 == 0)) ? 2 : 1;
+            SKY_LINE(rx, ry, rx + drop_dx, ry + drop_len, thick, dc);
         }
+    } else if (scene == DISPLAY_SCENE_SUNNY_CLOUDY) {
+        // 晴れ時々くもり・晴れのちくもり: 輝く太陽 (x=116, y=22) のそばにふわふわ漂う白い雲!
+        int drift = (int)(sinf((float)(now_ms % 4200) / 4200.0f * 2.0f * (float)M_PI) * 5.0f);
+        uint16_t c_cl_hi = to_be565(0xEF7D); // 明るい白雲
+        uint16_t c_cl_sh = to_be565(0x94B2); // やわらかい雲の影
+
+        // 1. 回転する暖かい太陽 (左詰め時計 x=4..87 と完全非干渉!)
+        SKY_CIRC(116, 22, 10, c_gold);
+        SKY_CIRC(116, 22, 7, c_orange);
+        float ang0 = (float)(now_ms % 4000) / 4000.0f * 2.0f * (float)M_PI;
+        for (int k = 0; k < 8; k++) {
+            float a = ang0 + k * ((float)M_PI / 4.0f);
+            int x1 = 116 + (int)(cosf(a) * 13.0f);
+            int y1 = 22 + (int)(sinf(a) * 13.0f);
+            int x2 = 116 + (int)(cosf(a) * 17.0f);
+            int y2 = 22 + (int)(sinf(a) * 17.0f);
+            SKY_LINE(x1, y1, x2, y2, 2, c_gold);
+        }
+        // 2. 太陽の右下に重なるふわふわ雲 (x=134..204, y=24..48)
+        int cx = 162 + drift;
+        SKY_CIRC(cx - 18, 39, 10, c_cl_sh); SKY_CIRC(cx + 2, 37, 13, c_cl_sh); SKY_CIRC(cx + 22, 40, 10, c_cl_sh);
+        SKY_CIRC(cx - 17, 36, 10, c_cl_hi); SKY_CIRC(cx + 1, 33, 13, c_cl_hi); SKY_CIRC(cx + 20, 37, 9, c_cl_hi);
+        SKY_RECT(cx - 18, 38, 40, 8, c_cl_hi);
+        // 3. 時計の下にも小さなふわふわ雲 (x=22..72, y=36..50)
+        int lx = 44 - drift / 2;
+        SKY_CIRC(lx - 11, 44, 7, c_cl_sh); SKY_CIRC(lx, 41, 9, c_cl_hi); SKY_CIRC(lx + 11, 44, 7, c_cl_hi);
+    } else if (scene == DISPLAY_SCENE_CLOUDY) {
+        // くもり・霧: ふわふわ重なってゆったり流れる雲
+        int d1 = (int)(sinf((float)(now_ms % 5000) / 5000.0f * 2.0f * (float)M_PI) * 7.0f);
+        int d2 = (int)(cosf((float)(now_ms % 4200) / 4200.0f * 2.0f * (float)M_PI) * 5.0f);
+        uint16_t c_cl_hi = to_be565(0xCE79);
+        uint16_t c_cl_md = to_be565(0x8C71);
+        uint16_t c_cl_sh = to_be565(0x5ACB);
+
+        // 奥の大きな雲 (x=114..198, y=14..42)
+        int c1 = 152 + d1;
+        SKY_CIRC(c1 - 24, 30, 11, c_cl_sh); SKY_CIRC(c1 - 6, 24, 15, c_cl_md);
+        SKY_CIRC(c1 + 14, 26, 13, c_cl_md); SKY_CIRC(c1 + 28, 32, 10, c_cl_sh);
+        SKY_CIRC(c1 - 22, 28, 10, c_cl_hi); SKY_CIRC(c1 - 4, 22, 13, c_cl_hi); SKY_CIRC(c1 + 14, 25, 11, c_cl_hi);
+        SKY_RECT(c1 - 24, 29, 52, 9, c_cl_hi);
+
+        // 手前の雲 (時計下 x=20..82, y=34..50)
+        int c2 = 48 + d2;
+        SKY_CIRC(c2 - 14, 43, 8, c_cl_sh); SKY_CIRC(c2, 39, 10, c_cl_hi); SKY_CIRC(c2 + 14, 43, 8, c_cl_hi);
+        SKY_RECT(c2 - 14, 43, 28, 6, c_cl_hi);
     } else if (scene == DISPLAY_SCENE_TYPHOON) {
         for (int i = 0; i < 9; i++) {
             int wx = 218 - ((tick * 8 + i * 29) % 250);
@@ -2010,12 +2072,44 @@ static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, b
         int y_base = 56 + part * ch;
         memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
 
-        if (scene == DISPLAY_SCENE_RAIN) {
-            for (int i = 0; i < 6; i++) {
-                int rx = 6 + (i * 9) % (cw - 8);
-                int ry = (tick * 4 + i * 19 + part * 13 + (is_left ? 0 : 11)) % (ch + 14) - 7;
-                canvas_line(s_think_eye_canvas, cw, ch, rx, ry, rx - 4, ry + 11, 1, c_cyan);
+        if (scene == DISPLAY_SCENE_RAIN || scene == DISPLAY_SCENE_LIGHT_RAIN || scene == DISPLAY_SCENE_HEAVY_RAIN) {
+            int scnt = (scene == DISPLAY_SCENE_LIGHT_RAIN) ? 3  : ((scene == DISPLAY_SCENE_HEAVY_RAIN) ? 12 : 6);
+            int sspd = (scene == DISPLAY_SCENE_LIGHT_RAIN) ? 2  : ((scene == DISPLAY_SCENE_HEAVY_RAIN) ? 6  : 4);
+            int sdx  = (scene == DISPLAY_SCENE_LIGHT_RAIN) ? -2 : ((scene == DISPLAY_SCENE_HEAVY_RAIN) ? -6 : -4);
+            int slen = (scene == DISPLAY_SCENE_LIGHT_RAIN) ? 7  : ((scene == DISPLAY_SCENE_HEAVY_RAIN) ? 15 : 11);
+            uint16_t c_pale = to_be565(0x7FBF);
+            for (int i = 0; i < scnt; i++) {
+                int rx = 6 + (i * (44 / scnt) + (i % 2) * 3) % (cw - 8);
+                int ry = (tick * sspd + i * 17 + part * 13 + (is_left ? 0 : 11)) % (ch + 16) - 8;
+                uint16_t dc = (scene == DISPLAY_SCENE_LIGHT_RAIN) ? c_pale
+                            : ((scene == DISPLAY_SCENE_HEAVY_RAIN && (i % 3 == 0)) ? c_white : c_cyan);
+                int th = (scene == DISPLAY_SCENE_HEAVY_RAIN && (i % 4 == 0)) ? 2 : 1;
+                canvas_line(s_think_eye_canvas, cw, ch, rx, ry, rx + sdx, ry + slen, th, dc);
             }
+        } else if (scene == DISPLAY_SCENE_SUNNY_CLOUDY) {
+            // 晴れ時々くもり: 上段は日差しキラキラ、下段はふわふわミニ雲
+            if (part == 0) {
+                for (int i = 0; i < 2; i++) {
+                    int sx = 12 + ((i * 20 + (int)(sinf((float)(tick + i * 5) * 0.16f) * 5.0f)) % (cw - 18));
+                    int sy = (tick + i * 24) % ch;
+                    canvas_circle(s_think_eye_canvas, cw, ch, sx, sy, 2, (i == 0) ? c_gold : c_white);
+                }
+            } else {
+                int dx = (int)(sinf((float)(now_ms % 4000) / 4000.0f * 2.0f * (float)M_PI + (is_left ? 0.0f : 1.8f)) * 5.0f);
+                uint16_t c_cl = to_be565(0xDF1D);
+                int cx = 24 + dx;
+                canvas_circle(s_think_eye_canvas, cw, ch, cx - 8, 30, 6, c_cl);
+                canvas_circle(s_think_eye_canvas, cw, ch, cx, 26, 8, c_cl);
+                canvas_circle(s_think_eye_canvas, cw, ch, cx + 8, 30, 6, c_cl);
+            }
+        } else if (scene == DISPLAY_SCENE_CLOUDY) {
+            int dx = (int)(sinf((float)(now_ms % 4600) / 4600.0f * 2.0f * (float)M_PI + part * 1.5f + (is_left ? 0.0f : 2.2f)) * 6.0f);
+            uint16_t c_cl1 = to_be565(0xBDF7);
+            uint16_t c_cl2 = to_be565(0x7BEF);
+            int cx = 25 + dx;
+            canvas_circle(s_think_eye_canvas, cw, ch, cx - 9, 30, 7, c_cl2);
+            canvas_circle(s_think_eye_canvas, cw, ch, cx, 25, 9, c_cl1);
+            canvas_circle(s_think_eye_canvas, cw, ch, cx + 9, 30, 7, c_cl1);
         } else if (scene == DISPLAY_SCENE_SUNNY) {
             // 晴れ: サイドを舞う小さなキラキラ光と蝶々・花びら
             for (int i = 0; i < 3; i++) {

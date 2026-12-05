@@ -301,9 +301,16 @@ static void robot_main_task(void *pvParameters)
                         display_clear_mood(lcd_spi);
                     }
                 }
-                if (ev.scene > DISPLAY_SCENE_NONE && ev.scene <= DISPLAY_SCENE_THUNDER) {
+                if (ev.scene > DISPLAY_SCENE_NONE && ev.scene <= DISPLAY_SCENE_MAX) {
                     g_scene = (display_scene_t)ev.scene;
-                    g_scene_until_ms = now_ms + (ev.duration_ms > 0 ? ev.duration_ms : 12000);
+                    // 発話連動シーン: しゃべり終わって吹き出しが消えるまで維持 (g_scene_until_ms = 0)
+                    g_scene_until_ms = 0;
+                } else if (ev.scene == DISPLAY_SCENE_NONE && g_scene != DISPLAY_SCENE_NONE) {
+                    g_scene = DISPLAY_SCENE_NONE;
+                    g_scene_until_ms = 0;
+                    if (!settings_is_open()) {
+                        display_clear_scene(lcd_spi);
+                    }
                 }
                 balloon_cleared = false;
                 speech_scroll_pos = 0.0f;
@@ -319,7 +326,7 @@ static void robot_main_task(void *pvParameters)
                         display_clear_mood(lcd_spi);
                     }
                 }
-                if (ev.scene >= 0 && ev.scene <= DISPLAY_SCENE_THUNDER) {
+                if (ev.scene >= 0 && ev.scene <= DISPLAY_SCENE_MAX) {
                     g_scene = (display_scene_t)ev.scene;
                     g_scene_until_ms = (g_scene == DISPLAY_SCENE_NONE)
                         ? 0 : (now_ms + (ev.duration_ms > 0 ? ev.duration_ms : 12000));
@@ -465,8 +472,9 @@ static void robot_main_task(void *pvParameters)
                 display_clear_sleeping(lcd_spi);
             }
 
-            // シーン・気分タイマーの自動終了管理 (通常時は自動的に通常のまばたき顔へ戻る!)
-            if (g_scene != DISPLAY_SCENE_NONE && g_scene_until_ms > 0 && now_ms >= g_scene_until_ms) {
+            // シーン・気分タイマーの自動終了管理 (発話中・吹き出し表示中は絶対に途中終了しない!)
+            if (g_scene != DISPLAY_SCENE_NONE && g_scene_until_ms > 0 && now_ms >= g_scene_until_ms &&
+                g_state == ROBOT_STATE_IDLE && !g_balloon_active && !realtime_is_speaking()) {
                 g_scene = DISPLAY_SCENE_NONE;
                 g_scene_until_ms = 0;
                 display_clear_scene(lcd_spi);
@@ -622,6 +630,11 @@ static void robot_main_task(void *pvParameters)
                     last_mouth_open = 0;
                     display_draw_balloon(lcd_spi, NULL);
                     g_speaking_start_ms = 0;
+                    // 発話連動シーンはしゃべり終わって吹き出しが消えるタイミングで綺麗に終了
+                    if (g_scene != DISPLAY_SCENE_NONE && g_scene_until_ms == 0) {
+                        g_scene = DISPLAY_SCENE_NONE;
+                        display_clear_scene(lcd_spi);
+                    }
                     if (g_mood == DISPLAY_MOOD_WHISTLE) {
                         g_mood = DISPLAY_MOOD_HAPPY;
                     }

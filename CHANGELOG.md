@@ -533,6 +533,20 @@ git checkout <タグ名>
   - v4.0 へ戻す: `git checkout release/v4.0-voice-memory-forecast-scenes`
   - v3.9 へ戻す: `git checkout release/v3.9-cloud-run-tokyo-zundamon`
 
+### [Release v4.1] 2026-12-05 22:13 — 発話終了・吹き出し消去までアニメ維持・雨強弱3段階・晴れ時々くもり/くもりアニメ追加
+- **Git タグ**: `release/v4.1-weather-scenes-balloon-sync`
+- **変更ファイル**:
+  - `firmware/main/main.c`:
+    - 発話連動シーンはしゃべり終わって吹き出しが完全に消えるまで途中終了せず維持し、吹き出し消去と同時に綺麗に終了するように修正
+  - `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/realtime.c`:
+    - 雨の強さ3段階アニメーションを追加：`light_rain`（弱い雨・霧雨：控えめな細雨）、`rain`（雨：通常雨量）、`heavy_rain`（強い雨・激しい雨：暗い雨雲＋太く激しい豪雨）
+    - `sunny_cloudy`（晴れ時々くもり・晴れのちくもり：輝く太陽＋ふわふわ漂う白雲の同時表示）および `cloudy`（くもり・霧：重なり流れる雲）を追加（すべて吹き出し上側・左詰め時計非干渉）
+  - `server/mood_scene.py`, `server/context_info.py`, `server/main.py`, `cloud_server/app.py`:
+    - 天気質問を Open-Meteo 実データから 0ms・誤読ゼロで確定応答するよう強化し、雨強弱・晴れ時々くもり・くもりをアニメーションへ完全連動
+- **ロールバック方法**:
+  - v4.1 へ戻す: `git checkout release/v4.1-weather-scenes-balloon-sync`
+  - v4.0 へ戻す: `git checkout release/v4.0-voice-memory-forecast-scenes`
+
 
 
 
