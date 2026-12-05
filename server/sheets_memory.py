@@ -13,6 +13,7 @@ log = logging.getLogger("miibo.sheets")
 
 _BASE = Path(__file__).parent
 _CFG_FILE = _BASE / ".sheets_config.json"
+_MEMO_STATE_FILE = _BASE / ".memo_local_state.json"
 _GAS_CODE_FILE = _BASE / "gas" / "Code.gs"
 
 SPREADSHEET_ID = "1ssDS12qmJWC34CsJGQSWCH1LSwMWI2H17ieHqJZG0kA"
@@ -48,8 +49,67 @@ class SheetsMemory:
         self._corrections: list[tuple[str, str]] = []
         self._pending_commands: list[dict] = []
         self._songs: list[dict] = []
+        # ローカル永続オーバーライド (GAS v2 でも修正・削除が同期で復活しないよう保護)
+        self._deleted_contents: set[str] = set()
+        self._local_overrides: dict[str, dict] = {}
 
         self._load_config()
+        self._load_local_memo_state()
+
+    def _load_local_memo_state(self):
+        if not _MEMO_STATE_FILE.exists():
+            return
+        try:
+            d = json.loads(_MEMO_STATE_FILE.read_text(encoding="utf-8"))
+            self._deleted_contents = set(d.get("deleted") or [])
+            self._local_overrides = dict(d.get("overrides") or {})
+        except Exception as e:
+            log.warning(f"Failed to load .memo_local_state.json: {e}")
+
+    def _save_local_memo_state_locked(self):
+        try:
+            _MEMO_STATE_FILE.write_text(
+                json.dumps(
+                    {"deleted": sorted(self._deleted_contents), "overrides": self._local_overrides},
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            os.chmod(_MEMO_STATE_FILE, 0o600)
+        except Exception as e:
+            log.warning(f"Failed to save .memo_local_state.json: {e}")
+
+    def _apply_local_memo_filters_locked(self, raw_memos: list[dict]) -> list[dict]:
+        out: list[dict] = []
+        seen: set[str] = set()
+        for m in raw_memos:
+            c = str(m.get("content", "")).strip()
+            if not c or "ここにミーボに覚えておいてほしいこと" in c:
+                continue
+            if c in self._deleted_contents:
+                continue
+            if c in self._local_overrides:
+                ov = self._local_overrides[c]
+                c2 = str(ov.get("content", "")).strip()
+                if not c2 or c2 in self._deleted_contents:
+                    continue
+                if c2 not in seen:
+                    seen.add(c2)
+                    out.append({
+                        "updated_at": ov.get("updated_at", m.get("updated_at", "")),
+                        "category": ov.get("category", m.get("category", "メモ")),
+                        "content": c2,
+                    })
+                continue
+            if c not in seen:
+                seen.add(c)
+                out.append({
+                    "updated_at": str(m.get("updated_at", "")),
+                    "category": str(m.get("category", "メモ") or "メモ"),
+                    "content": c,
+                })
+        return out
 
     def _load_config(self):
         env_url = os.environ.get("MEEBO_SHEETS_WEBAPP_URL", "").strip()
@@ -111,6 +171,11 @@ class SheetsMemory:
         with self._lock:
             return list(self._songs)
 
+    def get_memos(self) -> list[dict]:
+        """現在有効な記憶メモ一覧を返す (サンプル行・削除済み行を除外)。"""
+        with self._lock:
+            return self._apply_local_memo_filters_locked(self._memos)
+
     def pop_pending_commands(self) -> list[dict]:
         with self._lock:
             cmds = list(self._pending_commands)
@@ -138,7 +203,7 @@ class SheetsMemory:
 
             with self._lock:
                 self._history = data.get("history", [])
-                self._memos = data.get("memos", [])
+                self._memos = self._apply_local_memo_filters_locked(data.get("memos", []))
                 self._settings = data.get("settings") or {}
                 self._corrections = corr_pairs
                 self._pending_commands = data.get("commands") or []
@@ -230,11 +295,6 @@ class SheetsMemory:
             if len(self._history) > 300:
                 self._history = self._history[-300:]
 
-        # 「覚えておいて」「メモして」などの発話は自動で記憶メモにも保存
-        memo_text = self._extract_memo_if_requested(user_text)
-        if memo_text:
-            self.add_memo("ユーザー発話メモ", memo_text)
-
         if not self.webapp_url:
             return
         try:
@@ -254,27 +314,126 @@ class SheetsMemory:
             log.warning(f"Sheets append failed: {e}")
 
     def add_memo(self, category: str, content: str) -> bool:
+        content = (content or "").strip()
+        category = (category or "メモ").strip()
+        if not content:
+            return False
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with self._lock:
-            self._memos.append({"updated_at": now_str, "category": category, "content": content})
+            self._deleted_contents.discard(content)
+            # 重複登録を防止
+            if not any(m.get("content", "").strip() == content for m in self._memos):
+                self._memos.append({"updated_at": now_str, "category": category, "content": content})
+            self._save_local_memo_state_locked()
         if not self.webapp_url:
-            return False
+            return True
         try:
             r = self._client.post(
                 self.webapp_url,
                 json={"action": "add_memo", "category": category, "content": content, "timestamp": now_str},
                 timeout=10.0,
             )
-            return bool(r.json().get("ok"))
+            ok = bool(r.json().get("ok"))
+            log.info(f"Sheets add_memo [{category}] {content!r} -> ok={ok}")
+            return ok
         except Exception as e:
             log.warning(f"Sheets add_memo failed: {e}")
             return False
 
-    def _extract_memo_if_requested(self, text: str) -> str | None:
-        triggers = ("覚えておいて", "おぼえておいて", "メモして", "めもして", "忘れないで", "わすれないで")
-        if any(t in text for t in triggers):
-            return text.strip()
-        return None
+    def update_memo(self, old_content: str, new_category: str, new_content: str) -> dict:
+        """記憶メモを修正する (GAS v3 は直接上書き、GAS v2 は旧行をローカル除外＋新行を追記)。"""
+        old_content = (old_content or "").strip()
+        new_content = (new_content or "").strip()
+        new_category = (new_category or "メモ").strip()
+        if not new_content:
+            return {"ok": False, "sheet_synced": False}
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock:
+            self._deleted_contents.discard(new_content)
+            replaced = False
+            for m in self._memos:
+                if m.get("content", "").strip() == old_content:
+                    m["updated_at"] = now_str
+                    m["category"] = new_category
+                    m["content"] = new_content
+                    replaced = True
+                    break
+            if not replaced:
+                self._memos.append({"updated_at": now_str, "category": new_category, "content": new_content})
+            if old_content and old_content != new_content:
+                self._local_overrides[old_content] = {
+                    "updated_at": now_str,
+                    "category": new_category,
+                    "content": new_content,
+                }
+            self._save_local_memo_state_locked()
+
+        if not self.webapp_url:
+            return {"ok": True, "sheet_synced": False}
+        try:
+            r = self._client.post(
+                self.webapp_url,
+                json={
+                    "action": "update_memo",
+                    "old_content": old_content,
+                    "category": new_category,
+                    "content": new_content,
+                    "timestamp": now_str,
+                },
+                timeout=10.0,
+            )
+            data = r.json()
+            if data.get("ok"):
+                with self._lock:
+                    self._local_overrides.pop(old_content, None)
+                    self._save_local_memo_state_locked()
+                log.info(f"Sheets update_memo {old_content!r} -> [{new_category}] {new_content!r} (GAS v3)")
+                return {"ok": True, "sheet_synced": True, "gas_v3": True}
+            # GAS v2 の場合: 旧行をローカル非表示にしたまま新行をシートへ追記して確実に永続化
+            r2 = self._client.post(
+                self.webapp_url,
+                json={"action": "add_memo", "category": new_category, "content": new_content, "timestamp": now_str},
+                timeout=10.0,
+            )
+            with self._lock:
+                if old_content and old_content != new_content:
+                    self._deleted_contents.add(old_content)
+                    self._local_overrides.pop(old_content, None)
+                    self._save_local_memo_state_locked()
+            log.info(f"Sheets update_memo fallback via add_memo (GAS v2): {new_content!r}")
+            return {"ok": True, "sheet_synced": bool(r2.json().get("ok")), "gas_v3": False}
+        except Exception as e:
+            log.warning(f"Sheets update_memo failed: {e}")
+            return {"ok": True, "sheet_synced": False}
+
+    def delete_memo(self, target_content: str) -> dict:
+        """記憶メモを削除する (ローカル即削除＋復活防止トムストーン＋GAS v3 シート行削除)。"""
+        target_content = (target_content or "").strip()
+        if not target_content:
+            return {"ok": False, "sheet_synced": False}
+        with self._lock:
+            self._memos = [m for m in self._memos if m.get("content", "").strip() != target_content]
+            self._deleted_contents.add(target_content)
+            self._local_overrides.pop(target_content, None)
+            self._save_local_memo_state_locked()
+
+        if not self.webapp_url:
+            return {"ok": True, "sheet_synced": False}
+        try:
+            r = self._client.post(
+                self.webapp_url,
+                json={"action": "delete_memo", "target_content": target_content},
+                timeout=10.0,
+            )
+            data = r.json()
+            if data.get("ok"):
+                log.info(f"Sheets delete_memo {target_content!r} -> deleted={data.get('deleted')} (GAS v3)")
+                return {"ok": True, "sheet_synced": True, "gas_v3": True}
+            log.info(f"Sheets delete_memo local-only (GAS v2): {target_content!r}")
+            return {"ok": True, "sheet_synced": False, "gas_v3": False}
+        except Exception as e:
+            log.warning(f"Sheets delete_memo failed: {e}")
+            return {"ok": True, "sheet_synced": False}
 
     def build_context(self, query: str, max_recent: int = 8, max_related: int = 4) -> tuple[list[str], list[dict]]:
         """

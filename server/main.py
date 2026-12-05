@@ -28,6 +28,7 @@ from vad_engine import RealtimeSpeechDetector
 from sheets_memory import sheets_memory
 from context_info import context_info
 from voice_id import voice_id, extract_voice_register_name
+import voice_memo
 from mood_scene import mood_scene, is_sleep_command
 from games import GameManager
 from security import SecurityGuard, WsFrameLimiter, apply_security_headers, get_client_ip
@@ -333,7 +334,9 @@ class MeeboHub:
                     return
 
                 # 会話内容から気分(Mood)を更新し、文脈に応じたイベント・天気・時間帯演出(Scene)を判定
-                ms_res = mood_scene.analyze_user_turn(transcript, current_weather=context_info.get_weather())
+                # (明日・明後日や特定都市の天気を聞かれた場合も、その予報天気のアニメーションを正確に連動!)
+                query_weather = await asyncio.to_thread(context_info.get_weather_for_query, transcript)
+                ms_res = mood_scene.analyze_user_turn(transcript, current_weather=query_weather)
                 cur_mood = ms_res["mood"]
                 display_mood = ms_res.get("display_mood", "normal")
                 cur_scene = ms_res["scene"]
@@ -430,6 +433,32 @@ class MeeboHub:
                         asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, game_res.reply, active_user))
                         return
 
+                # 音声指示による「覚えておくべき記憶（スプレッドシート 記憶メモ）」の追加・修正・削除
+                memo_res = await asyncio.to_thread(
+                    voice_memo.handle_voice_memo, transcript, sheets_memory, active_user
+                )
+                if memo_res.handled:
+                    mpcm = await asyncio.to_thread(tts.synthesize_pcm16, memo_res.reply, False)
+                    if mpcm:
+                        mdur_ms = int(len(mpcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
+                        await self.send_json({
+                            "type": "speech_start",
+                            "text": memo_res.reply,
+                            "emotion": memo_res.mood,
+                            "mood": memo_res.mood,
+                            "scene": cur_scene,
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": mdur_ms,
+                        })
+                        await self.send_pcm_stream(mpcm)
+                        await self.send_json({"type": "speech_end"})
+                        total_ms = int((time.perf_counter() - t_start) * 1000)
+                        self.add_log("assistant", memo_res.reply, {"stt_ms": stt_ms, "total_ms": total_ms, "memo_op": memo_res.op})
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", memo_res.reply))
+                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, memo_res.reply, active_user))
+                        return
+
                 await self.send_json({"type": "status", "state": "thinking", "text": "考え中..."})
 
                 # 短期記憶 + スプレッドシート蓄積記憶・メモを統合 (0msキャッシュ)
@@ -500,7 +529,7 @@ class MeeboHub:
                         started_speech = True
                         first_audio_ms = int((time.perf_counter() - t_start) * 1000)
                         if cur_scene == "none":
-                            cur_scene = mood_scene.detect_scene(sent, current_weather=context_info.get_weather())
+                            cur_scene = mood_scene.detect_scene(sent, current_weather=query_weather)
                         emotion = "happy" if (display_mood == "happy" or "おかえり" in sent or "うれし" in sent or "ありがと" in sent) else "normal"
                         await self.send_json({
                             "type": "speech_start",

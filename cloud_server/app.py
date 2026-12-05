@@ -696,7 +696,48 @@ async def synthesize_cloud_pcm24k(text: str) -> bytes:
         return b""
 
 
-def detect_cloud_scene(text: str) -> str:
+def _weather_desc_to_cloud_scene(desc: str, allow_night: bool = True) -> str:
+    cw = str(desc or "")
+    if not cw:
+        return "none"
+    if "雷" in cw:
+        return "thunder"
+    if "雪" in cw or "あられ" in cw:
+        return "snow"
+    if "暴風" in cw or "台風" in cw:
+        return "typhoon"
+    if "雨" in cw or "みぞれ" in cw:
+        return "rain"
+    if "快晴" in cw or "晴" in cw:
+        if allow_night:
+            hr = datetime.datetime.now(JST).hour
+            if hr >= 19 or hr < 5:
+                return "night"
+        return "sunny"
+    return "none"
+
+
+def detect_cloud_scene(user_text: str, reply_text: str = "", weather_info: Optional[dict] = None) -> str:
+    ut = (user_text or "").strip()
+    is_weather_q = any(k in ut for k in ("天気", "てんき", "気温", "外", "空")) or (
+        any(k in ut for k in ("明日", "あした", "あす", "明後日", "あさって", "今日", "きょう", "今", "いま"))
+        and any(k in ut for k in ("晴れ", "雨", "雪", "雷", "台風", "傘", "くもり", "曇り", "降る", "降って"))
+    )
+    if is_weather_q and weather_info:
+        if any(k in ut for k in ("明後日", "あさって")):
+            sc = _weather_desc_to_cloud_scene(weather_info.get("day_after", ""), allow_night=False)
+            if sc != "none":
+                return sc
+        elif any(k in ut for k in ("明日", "あした", "あす")):
+            sc = _weather_desc_to_cloud_scene(weather_info.get("tomorrow", ""), allow_night=False)
+            if sc != "none":
+                return sc
+        else:
+            sc = _weather_desc_to_cloud_scene(weather_info.get("current", ""), allow_night=True)
+            if sc != "none":
+                return sc
+
+    text = f"{ut} {reply_text}"
     if any(k in text for k in ("おめでとう", "お祝い", "お祝", "やったー", "合格", "記念")):
         return "celebrate"
     if any(k in text for k in ("誕生日", "ハッピーバースデー")):
@@ -724,7 +765,7 @@ def is_sleep_cmd(text: str) -> bool:
     return any(k in text for k in ("おやすみモード", "お休みモード", "寝てて", "静かにして", "仕事するから"))
 
 
-async def fetch_tokyo_weather(client: httpx.AsyncClient) -> str:
+async def fetch_tokyo_weather(client: httpx.AsyncClient) -> tuple[str, dict]:
     """Open-Meteo から現在＋今日・明日・明後日の正確な予報を取得する。"""
     try:
         r = await client.get(
@@ -750,16 +791,20 @@ async def fetch_tokyo_weather(client: httpx.AsyncClient) -> str:
         tmax = daily.get("temperature_2m_max") or []
         tmin = daily.get("temperature_2m_min") or []
         pprob = daily.get("precipitation_probability_max") or []
+        info = {"current": w_cur, "today": "", "tomorrow": "", "day_after": ""}
+        keys = ("today", "tomorrow", "day_after")
         for i, lbl in enumerate(labels):
             if i < len(codes):
                 d_str = dates[i] if i < len(dates) else ""
+                w_day = WMO_JA.get(codes[i], "くもり")
+                info[keys[i]] = w_day
                 parts.append(
-                    f"{lbl}({d_str}): {WMO_JA.get(codes[i], 'くもり')} "
+                    f"{lbl}({d_str}): {w_day} "
                     f"最高{tmax[i]}度/最低{tmin[i]}度 降水確率{pprob[i]}%"
                 )
-        return " / ".join(parts)
+        return " / ".join(parts), info
     except Exception:
-        return ""
+        return "", {}
 
 
 async def push_sheets_turn(client: httpx.AsyncClient, user_text: str, reply_text: str) -> None:
@@ -1000,8 +1045,9 @@ async def ws_meebo_cloud(websocket: WebSocket):
                     ctx_lines.append(f"本体バッテリー残量: {telemetry['battery_pct']}% ({'充電中' if telemetry.get('charging') else 'バッテリー駆動'})")
                 if telemetry.get("ssid"):
                     ctx_lines.append(f"Wi-Fi SSID: {telemetry['ssid']}")
+            weather_info: dict = {}
             if any(k in transcript for k in ("天気", "気温", "雨", "傘", "晴れ", "くもり", "曇り", "雪", "降水", "明日", "明後日")):
-                w = await fetch_tokyo_weather(http_client)
+                w, weather_info = await fetch_tokyo_weather(http_client)
                 if w:
                     ctx_lines.append(w)
 
@@ -1011,7 +1057,7 @@ async def ws_meebo_cloud(websocket: WebSocket):
             if len(history) > 20:
                 del history[:-20]
 
-            scene = detect_cloud_scene(transcript + " " + reply)
+            scene = detect_cloud_scene(transcript, reply, weather_info=weather_info)
             mood = "happy" if any(k in reply for k in ("うれし", "ありがと", "やった", "楽し", "おめでとう")) else "normal"
             await speak(reply, emotion=mood, mood=mood, scene=scene)
             asyncio.create_task(push_sheets_turn(http_client, transcript, reply))

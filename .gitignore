@@ -22,6 +22,7 @@ server/.auth_token
 server/.tunnel_url
 server/.cloud_ws_url
 server/.sheets_config.json
+server/.memo_local_state.json
 server/google_service_account.json
 
 # クラウドサーバー

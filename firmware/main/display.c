@@ -1781,19 +1781,19 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
             if (((tick / 7 + i * 3) % 5) != 0) SKY_PX(dust[i][0], dust[i][1], c_dimst);
         }
 
-        // 2. ふんわり光輪をまとった洗練三日月 (x=34, y=26) + 寄り添う小星
-        SKY_CIRC(34, 26, 17, c_halo);
-        SKY_CIRC(34, 26, 14, c_moon);
-        SKY_CIRC(41, 22, 12, 0x0000);
+        // 2. ふんわり光輪をまとった洗練三日月 (x=116, y=26 — 左詰め時計 x=4..87 と完全非干渉!) + 寄り添う小星
+        SKY_CIRC(116, 26, 17, c_halo);
+        SKY_CIRC(116, 26, 14, c_moon);
+        SKY_CIRC(123, 22, 12, 0x0000);
         // 月のそばで優しく光る小さな星
-        SKY_PX(46, 22, c_white);
+        SKY_PX(128, 22, c_white);
         if (((tick / 6) % 2) == 0) {
-            SKY_PX(45, 22, c_gold); SKY_PX(47, 22, c_gold);
-            SKY_PX(46, 21, c_gold); SKY_PX(46, 23, c_gold);
+            SKY_PX(127, 22, c_gold); SKY_PX(129, 22, c_gold);
+            SKY_PX(128, 21, c_gold); SKY_PX(128, 23, c_gold);
         }
 
-        // 3. 滑らかに瞬く4点ダイヤ星 (中心白＋淡い光条)
-        static const int nstars[7][2] = {{78,16},{108,34},{138,14},{166,36},{194,18},{124,46},{206,42}};
+        // 3. 滑らかに瞬く4点ダイヤ星 (中心白＋淡い光条、時計下〜右空へバランス配置)
+        static const int nstars[7][2] = {{26,38},{66,34},{150,16},{178,34},{202,16},{154,46},{198,44}};
         for (int i = 0; i < 7; i++) {
             float tw = 0.5f + 0.5f * sinf((float)(now_ms % 2600) / 2600.0f * 2.0f * (float)M_PI + i * 1.1f);
             int r = (tw > 0.78f) ? 4 : ((tw > 0.45f) ? 2 : 1);
@@ -1813,21 +1813,25 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
             SKY_CIRC(hx, hy, 1, c_white);
         }
     } else if (scene == DISPLAY_SCENE_SUNNY) {
-        SKY_CIRC(28, 26, 11, c_gold);
-        SKY_CIRC(28, 26, 8, c_orange);
+        // 太陽 (x=114, y=26 — 左詰め時計 x=4..87 に一切隠れずくっきり輝く!)
+        SKY_CIRC(114, 26, 11, c_gold);
+        SKY_CIRC(114, 26, 8, c_orange);
         float ang0 = (float)(now_ms % 4000) / 4000.0f * 2.0f * (float)M_PI;
         for (int k = 0; k < 8; k++) {
             float a = ang0 + k * ((float)M_PI / 4.0f);
-            int x1 = 28 + (int)(cosf(a) * 14.0f);
+            int x1 = 114 + (int)(cosf(a) * 14.0f);
             int y1 = 26 + (int)(sinf(a) * 14.0f);
-            int x2 = 28 + (int)(cosf(a) * 19.0f);
+            int x2 = 114 + (int)(cosf(a) * 19.0f);
             int y2 = 26 + (int)(sinf(a) * 19.0f);
             SKY_LINE(x1, y1, x2, y2, 2, c_gold);
         }
-        // 快晴の空を羽ばたいて飛ぶ 3 羽のかわいい鳥
+        // 快晴の空を羽ばたいて飛ぶ 3 羽のかわいい鳥 (時計下と右空を優雅に飛ぶ)
         for (int b = 0; b < 3; b++) {
-            int bx = 56 + ((tick * (2 + (b % 2)) + b * 56) % 154);
-            int by = 14 + b * 13 + (int)(sinf((float)(tick + b * 7) * 0.25f) * 3.0f);
+            int bx = (b == 0)
+                ? (12 + ((tick * 2) % 72))
+                : (140 + ((tick * (2 + (b % 2)) + b * 31) % 68));
+            int by = (b == 0) ? 38 : (14 + (b - 1) * 22);
+            by += (int)(sinf((float)(tick + b * 7) * 0.25f) * 3.0f);
             int flap = ((tick / 3 + b) % 2 == 0) ? -5 : 4;
             uint16_t bc = (b == 1) ? c_cyan : c_white;
             SKY_LINE(bx - 8, by + flap, bx, by, 2, bc);
@@ -2062,7 +2066,7 @@ static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, b
             canvas_px(s_think_eye_canvas, cw, ch, (sx + 19) % (cw - 4) + 2, (sy + 23) % (ch - 4) + 2, c_dimst);
             canvas_px(s_think_eye_canvas, cw, ch, (sx + 33) % (cw - 4) + 2, (sy + 37) % (ch - 4) + 2, c_dimst);
         } else if (scene == DISPLAY_SCENE_SNOW) {
-            // 雪: サイドをふわふわ舞い落ちる大小の雪片＆雪結晶
+            // 雪: サイドをふわふわ舞い落ちる大小の雪片＆雪結晶 (+ 左サイド下段に吹き出しの上から見える可愛いミニ雪だるま!)
             uint16_t c_ice = to_be565(0x9F7F);
             for (int i = 0; i < 6; i++) {
                 int sway = (int)(sinf((float)(tick + i * 6 + part * 5) * 0.15f) * 5.0f);
@@ -2075,6 +2079,16 @@ static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, b
                 } else {
                     canvas_circle(s_think_eye_canvas, cw, ch, sx, sy, (i % 2) ? 2 : 1, (i % 2) ? c_white : c_ice);
                 }
+            }
+            if (is_left && part == 1) {
+                uint16_t c_red = to_be565(0xF800);
+                uint16_t c_org = to_be565(0xFD20);
+                canvas_circle(s_think_eye_canvas, cw, ch, 24, 44, 10, c_white);
+                canvas_circle(s_think_eye_canvas, cw, ch, 24, 29, 7, c_white);
+                canvas_rect(s_think_eye_canvas, cw, ch, 17, 34, 14, 3, c_red);
+                canvas_px(s_think_eye_canvas, cw, ch, 22, 27, 0x0000);
+                canvas_px(s_think_eye_canvas, cw, ch, 26, 27, 0x0000);
+                canvas_rect(s_think_eye_canvas, cw, ch, 24, 29, 4, 2, c_org);
             }
         } else if (scene == DISPLAY_SCENE_THUNDER) {
             // 雷雨: 激しい斜め雨 ＋ サイドを走る稲妻フラッシュ⚡
@@ -2284,17 +2298,15 @@ void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t 
     }
     s_scene_last_ms = now_ms;
 
-    bool draw_bottom = !g_balloon_active && !g_janken_ui_visible;
+    // シーンアニメーションは常に吹き出しより上側 (y=0..167) に収め、吹き出しの後ろに隠れないようにする
+    const bool draw_bottom = false;
 
     lcd_lock();
     if (!s_scene_active || s_scene_last != scene) {
         // 前のシーン領域を完全クリア (サーバー/WiFi/バッテリー x>=222,y<=22 には一切触れない!)
         display_fill_rect_internal(spi, 0, 0, 218, 56, COLOR_BLACK);
-        display_fill_rect_internal(spi, 4, 56, 52, draw_bottom ? 168 : 112, COLOR_BLACK);
-        display_fill_rect_internal(spi, 264, 56, 52, draw_bottom ? 168 : 112, COLOR_BLACK);
-        if (draw_bottom) {
-            display_fill_rect_internal(spi, 56, 176, 208, 60, COLOR_BLACK);
-        }
+        display_fill_rect_internal(spi, 4, 56, 52, 112, COLOR_BLACK);
+        display_fill_rect_internal(spi, 264, 56, 52, 112, COLOR_BLACK);
         s_scene_active = true;
         s_scene_last = scene;
     }
@@ -2305,17 +2317,12 @@ void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t 
         spi_blit(spi, 0, sy, 218, 14, s_think_eye_canvas);
     }
 
-    // 左右マージン (ミーボの手アイコン表示中は右マージンを上書きしない!)
+    // 左右マージン (常に吹き出しの上 y=56..167 のみ、ミーボの手アイコン表示中は右マージン保護!)
     render_side_margin(spi, scene, true, now_ms, draw_bottom);
     if (!s_janken_hand_visible) {
         render_side_margin(spi, scene, false, now_ms, draw_bottom);
     }
-
-    // 顔の下エリア (吹き出し非表示時のみ描画して顔の下側までしっかり演出!)
-    if (draw_bottom) {
-        render_bottom_strip(spi, scene, now_ms);
-        s_scene_had_bottom = true;
-    }
+    (void)render_bottom_strip;
 
     // 台風シーン: ビュービュー風に吹かれて目がぐるぐる回る！
     if (scene == DISPLAY_SCENE_TYPHOON) {

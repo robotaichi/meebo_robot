@@ -250,6 +250,17 @@ class ContextManager:
         with self._lock:
             return dict(self.weather)
 
+    def get_weather_for_query(self, user_text: str = "") -> dict[str, Any]:
+        """質問に特定都市名が含まれる場合はその都市の天気、なければ現在地の天気を返す。"""
+        w = self.get_weather() or self.refresh_weather()
+        if user_text:
+            city = self._extract_queried_city(user_text)
+            if city and (not w or city not in str(w.get("place", ""))):
+                cw = self._lookup_city_weather(city)
+                if cw:
+                    return dict(cw)
+        return dict(w) if w else {}
+
     def set_city_override(self, city_name: str):
         """スプレッドシート設定の「天気_都市名」を反映する（「自動」なら IP 位置情報に戻す）。"""
         city = (city_name or "").strip()
@@ -329,6 +340,12 @@ class ContextManager:
             line += (
                 f" / 明日: {tmr['weather']}（最高{tmr['temp_max']}度・最低{tmr['temp_min']}度"
                 f"・降水確率{tmr['precip_prob']}%）"
+            )
+        dat = w.get("day_after_tomorrow")
+        if dat:
+            line += (
+                f" / 明後日: {dat['weather']}（最高{dat['temp_max']}度・最低{dat['temp_min']}度"
+                f"・降水確率{dat['precip_prob']}%）"
             )
         return line
 

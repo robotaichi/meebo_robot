@@ -209,36 +209,68 @@ class MoodSceneManager:
             "reason": cur_reason,
         }
 
+    @staticmethod
+    def _weather_desc_to_scene(desc: str, allow_night: bool = True) -> str:
+        cw = str(desc or "")
+        if not cw:
+            return "none"
+        if "雷" in cw:
+            return "thunder"
+        if "雪" in cw or "あられ" in cw:
+            return "snow"
+        if "暴風" in cw or "台風" in cw:
+            return "typhoon"
+        if "雨" in cw or "みぞれ" in cw:
+            return "rain"
+        if "快晴" in cw or "晴" in cw:
+            if allow_night:
+                hour = datetime.now(JST).hour
+                if hour >= 19 or hour < 5:
+                    return "night"
+            return "sunny"
+        return "none"
+
     def detect_scene(self, text: str, current_weather: Optional[dict] = None) -> str:
-        """会話の文脈から特別イベント・天気・時間帯のアニメーション演出を決定する。"""
+        """会話の文脈から特別イベント・天気・時間帯のアニメーション演出を決定する。
+        明日・明後日の天気予報を聞かれた場合は現在天気ではなく、その予報日の天気アニメを返す。
+        """
         t = (text or "").strip()
         if not t:
             return "none"
 
-        # 1. 会話文脈の明示キーワード (優先度順: 誕生日/クリスマス/七夕/台風/雨/快晴/夜)
+        # 0. 天気予報・現在の天気を尋ねる発話を最優先で実際の天気データに連動させる
+        #    (「明日雨降る？」で実際は晴れなのに rain が出る誤判定も防止!)
+        is_weather_query = (
+            any(k in t for k in _WEATHER_TALK_WORDS)
+            or (
+                any(k in t for k in ("明日", "あした", "あす", "明後日", "あさって", "今日", "きょう", "今", "いま"))
+                and any(k in t for k in ("晴れ", "雨", "雪", "雷", "台風", "傘", "くもり", "曇り", "降る", "降って"))
+                and not any(k in t for k in ("見せて", "出して", "アニメ", "演出"))
+            )
+        )
+        if is_weather_query and current_weather:
+            if any(k in t for k in ("明後日", "あさって")):
+                fc = current_weather.get("day_after_tomorrow") or {}
+                sc = self._weather_desc_to_scene(fc.get("weather", ""), allow_night=False)
+                if sc != "none":
+                    return sc
+            elif any(k in t for k in ("明日", "あした", "あす")):
+                fc = current_weather.get("tomorrow") or {}
+                sc = self._weather_desc_to_scene(fc.get("weather", ""), allow_night=False)
+                if sc != "none":
+                    return sc
+            else:
+                # 今の天気・今日の天気・指定なし → 現在の実際の天気に連動
+                sc = self._weather_desc_to_scene(current_weather.get("current_weather", ""), allow_night=True)
+                if sc != "none":
+                    return sc
+
+        # 1. 会話文脈の明示キーワード (優先度順: お祝い/誕生日/クリスマス/七夕/雷/台風/雪/雨/快晴/夜)
         for scene_name, kws in _SCENE_RULES:
             if any(k in t for k in kws):
                 return scene_name
 
-        # 2. 天気や空の話題をしている場合、現在地の実際の天気・時間帯に連動！
-        if any(k in t for k in _WEATHER_TALK_WORDS):
-            if current_weather:
-                cw = str(current_weather.get("current_weather") or "")
-                if "雷" in cw:
-                    return "thunder"
-                if "雪" in cw or "あられ" in cw:
-                    return "snow"
-                if "暴風" in cw:
-                    return "typhoon"
-                if "雨" in cw or "みぞれ" in cw:
-                    return "rain"
-                if "快晴" in cw or "晴" in cw:
-                    hour = datetime.now(JST).hour
-                    if hour >= 19 or hour < 5:
-                        return "night"
-                    return "sunny"
-
-        # 3. 時間帯の話題（「今何時」など）で夜遅い・深夜の文脈
+        # 2. 時間帯の話題（「今何時」など）で夜遅い・深夜の文脈
         if any(k in t for k in ("何時", "なんじ", "時間", "時刻")):
             hour = datetime.now(JST).hour
             if hour >= 20 or hour < 4:

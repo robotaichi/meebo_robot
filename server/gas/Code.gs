@@ -285,7 +285,7 @@ function doGet(e) {
     if (action === 'ping') {
       return jsonOut_({
         ok: true,
-        version: 2,
+        version: 3,
         spreadsheet_name: ss.getName(),
         chat_rows: Math.max(0, chatSheet.getLastRow() - 1),
         memo_rows: Math.max(0, memoSheet.getLastRow() - 1),
@@ -380,7 +380,7 @@ function doGet(e) {
 
     return jsonOut_({
       ok: true,
-      version: 2,
+      version: 3,
       spreadsheet_name: ss.getName(),
       history: history,
       memos: memos,
@@ -419,6 +419,49 @@ function doPost(e) {
     if (action === 'add_memo') {
       memoSheet.appendRow([nowStr, body.category || 'メモ', body.content || '']);
       return jsonOut_({ ok: true, memo_rows: Math.max(0, memoSheet.getLastRow() - 1) });
+    }
+
+    if (action === 'update_memo') {
+      const oldContent = String(body.old_content || '').trim();
+      const newCategory = String(body.category || '').trim();
+      const newContent = String(body.content || '').trim();
+      if (!newContent) return jsonOut_({ ok: false, error: 'empty content' });
+      const last = memoSheet.getLastRow();
+      let updated = false;
+      if (last > 1 && oldContent) {
+        const vals = memoSheet.getRange(2, 1, last - 1, 3).getValues();
+        for (let i = vals.length - 1; i >= 0; i--) {
+          const cur = String(vals[i][2] || '').trim();
+          if (cur === oldContent || (oldContent.length >= 2 && cur.indexOf(oldContent) !== -1)) {
+            const cat = newCategory || String(vals[i][1] || 'メモ');
+            memoSheet.getRange(i + 2, 1, 1, 3).setValues([[nowStr, cat, newContent]]);
+            updated = true;
+            break;
+          }
+        }
+      }
+      if (!updated) {
+        memoSheet.appendRow([nowStr, newCategory || 'メモ', newContent]);
+      }
+      return jsonOut_({ ok: true, updated: updated, memo_rows: Math.max(0, memoSheet.getLastRow() - 1) });
+    }
+
+    if (action === 'delete_memo') {
+      const target = String(body.target_content || body.content || '').trim();
+      if (!target) return jsonOut_({ ok: false, error: 'empty target_content' });
+      const last = memoSheet.getLastRow();
+      let deleted = 0;
+      if (last > 1) {
+        const vals = memoSheet.getRange(2, 1, last - 1, 3).getValues();
+        for (let i = vals.length - 1; i >= 0; i--) {
+          const cur = String(vals[i][2] || '').trim();
+          if (cur === target || (target.length >= 2 && cur.indexOf(target) !== -1)) {
+            memoSheet.deleteRow(i + 2);
+            deleted++;
+          }
+        }
+      }
+      return jsonOut_({ ok: true, deleted: deleted, memo_rows: Math.max(0, memoSheet.getLastRow() - 1) });
     }
 
     if (action === 'update_status') {

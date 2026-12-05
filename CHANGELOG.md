@@ -516,6 +516,23 @@ git checkout <タグ名>
   - v3.9 へ戻す: `git checkout release/v3.9-cloud-run-tokyo-zundamon`
   - v3.8.1 へ戻す: `git checkout release/v3.8.1-cloud-vad-speed-fix`
 
+### [Release v4.0] 2026-12-05 21:25 — 音声による記憶メモ自動登録/修正/忘却・予報日連動天気アニメ・吹き出し上側アニメ配置
+- **Git タグ**: `release/v4.0-voice-memory-forecast-scenes`
+- **変更ファイル**:
+  - `server/voice_memo.py` *(新規)*, `server/sheets_memory.py`, `server/gas/Code.gs`, `server/main.py`, `.gitignore`:
+    - 「覚えておいて」「記憶して」「メモして」「忘れないで」等の音声指示から人物名・記念日・好み・予定を自動整理して **Google スプレッドシート「記憶メモ」シートへ自動追加**
+    - 音声での **修正（「〜じゃなくて〜に修正して」）**・**忘却（「〜のこと忘れて」「記憶を消して」）** に対応（`Code.gs` GAS v3 に `update_memo` / `delete_memo` を追加、さらに GAS v2 のままでもローカル永続オーバーライド `.memo_local_state.json` で修正・削除が復活しないよう保護）
+    - 「鍵を忘れちゃった」等の日常雑談は誤削除しないよう判定
+  - `server/context_info.py`, `server/mood_scene.py`, `cloud_server/app.py`:
+    - 「明日の天気は？」「明後日雨降る？」など予報日を尋ねた際は現在天気ではなく **その予報日の天気（晴れ/雨/雪/雷/台風）** をアニメーション表示するよう修正（夜間に明日の晴れを聞いても夜空にならず快晴アニメを表示）
+    - 「今の天気」「天気教えて」等は現在の実天気に連動、特定都市の天気質問にも対応
+  - `firmware/main/display.c`:
+    - 時刻表示を左上詰め (`x=4..87`)・録音赤丸を右隣 (`x=92..109`) へ調整
+    - 全シーンアニメーションを **吹き出しより上側 (`y=0..167`)** に収め、吹き出しの後ろに隠れないよう改善（太陽・三日月も左詰め時計と非干渉の `x=114..116` へ調整し、雪だるまも吹き出し上の左マージンへ配置）
+- **ロールバック方法**:
+  - v4.0 へ戻す: `git checkout release/v4.0-voice-memory-forecast-scenes`
+  - v3.9 へ戻す: `git checkout release/v3.9-cloud-run-tokyo-zundamon`
+
 
 
 
