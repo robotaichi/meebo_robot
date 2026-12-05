@@ -1941,6 +1941,7 @@ void display_clear_mood(spi_device_handle_t spi)
 static bool            s_scene_active = false;
 static display_scene_t s_scene_last   = DISPLAY_SCENE_NONE;
 static int64_t         s_scene_last_ms = 0;
+static int64_t         s_scene_start_ms = 0;
 static bool            s_scene_had_bottom = false;
 
 // 台風シーン専用: ぐるぐる目が回る渦巻き目 (@_@)
@@ -2199,31 +2200,41 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
             SKY_CIRC(lx, ly, 3, (i % 2 == 0) ? c_lime : c_orange);
         }
     } else if (scene == DISPLAY_SCENE_CELEBRATE) {
-        // クラッカーから飛び出して頭上へ弧を描くくるくる紙テープ＋カラフル紙吹雪＋キラキラ4芒星！
+        // クラッカーから一度パッと飛び出して頭上でゆらゆら揺れ続ける紙テープ (逆戻り・ワープゼロ!) ＋ 舞い落ちる紙吹雪＋キラキラ4芒星！
         static const uint16_t cel_cols[6] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xFD20, 0xF800 };
-        for (int r = 0; r < 3; r++) {
-            uint16_t col_l = to_be565(cel_cols[(r * 2) % 6]);
-            uint16_t col_r = to_be565(cel_cols[(r * 2 + 1) % 6]);
-            int prog = (tick * 2 + r * 9) % 34;
-            int prev_lx = -999, prev_ly = -999;
-            int prev_rx = -999, prev_ry = -999;
-            for (int t = 0; t <= 22; t += 2) {
-                float tf = (float)t;
-                int lx = 8 + prog * 2 + (int)(tf * 1.9f);
-                int ly = 50 - r * 7 - (int)(tf * 1.15f) + (int)(sinf(tf * 0.45f - (float)tick * 0.30f + r * 1.7f) * 3.5f);
-                int rx = 211 - prog * 2 - (int)(tf * 1.9f);
-                int ry = 50 - r * 7 - (int)(tf * 1.15f) + (int)(cosf(tf * 0.45f - (float)tick * 0.30f + r * 1.7f) * 3.5f);
-                if (prev_lx != -999) {
-                    SKY_LINE(prev_lx, prev_ly, lx, ly, 2, col_l);
-                    SKY_LINE(prev_rx, prev_ry, rx, ry, 2, col_r);
+        int64_t el = now_ms - s_scene_start_ms;
+        if (el < 0) el = 0;
+        // 240ms〜760ms で左右から中央頭上へ一気に伸びきり、その後は戻らずに風でひらひら揺れ続ける
+        float sr = (el <= 240) ? 0.0f : ((el >= 760) ? 1.0f : (float)(el - 240) / 520.0f);
+        sr = 1.0f - (1.0f - sr) * (1.0f - sr);
+        int max_t = (int)(sr * 44.0f);
+        if (max_t >= 4) {
+            for (int r = 0; r < 2; r++) {
+                uint16_t col_l = to_be565(cel_cols[(r * 2) % 6]);
+                uint16_t col_r = to_be565(cel_cols[(r * 2 + 1) % 6]);
+                int prev_lx = -999, prev_ly = -999;
+                int prev_rx = -999, prev_ry = -999;
+                for (int t = 0; t <= max_t; t += 2) {
+                    float tf = (float)t;
+                    // 外向きに波が流れる自然な紙テープの揺れ (絶対に戻らない!)
+                    float wave_l = sinf(tf * 0.28f - (float)el * 0.0055f + (float)r * 1.9f) * 3.2f;
+                    float wave_r = cosf(tf * 0.28f - (float)el * 0.0055f + (float)r * 1.9f) * 3.2f;
+                    int lx = 6 + (int)(tf * 2.0f);
+                    int ly = 52 - r * 8 - (int)(tf * 0.85f) + (int)((tf * tf) * 0.008f) + (int)wave_l;
+                    int rx = 211 - (int)(tf * 2.0f);
+                    int ry = 52 - r * 8 - (int)(tf * 0.85f) + (int)((tf * tf) * 0.008f) + (int)wave_r;
+                    if (prev_lx != -999) {
+                        SKY_LINE(prev_lx, prev_ly, lx, ly, 2, col_l);
+                        SKY_LINE(prev_rx, prev_ry, rx, ry, 2, col_r);
+                    }
+                    prev_lx = lx; prev_ly = ly;
+                    prev_rx = rx; prev_ry = ry;
                 }
-                prev_lx = lx; prev_ly = ly;
-                prev_rx = rx; prev_ry = ry;
             }
         }
-        // ひらひら舞うカラフル紙吹雪 (縦・横・斜めの形状ミックス)
-        for (int i = 0; i < 18; i++) {
-            int cx = (i * 13 + (int)(sinf((float)(tick + i * 3) * 0.22f) * 7.0f)) % 210;
+        // ひらひら舞い落ち続けるカラフル紙吹雪 (上から下へ自然落下)
+        for (int i = 0; i < 20; i++) {
+            int cx = (i * 11 + (int)(sinf((float)(tick + i * 3) * 0.18f) * 6.0f)) % 210;
             if (cx < 4) cx += 210;
             int cy = (tick * (1 + (i % 2)) + i * 17) % 54;
             uint16_t cc = to_be565(cel_cols[i % 6]);
@@ -2313,7 +2324,7 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
 
 // 本格パーティークラッカー描画 (🎉 3D紅白金しま模様コーン＋立体口元＋引きひも＋破裂フラッシュ＋くるくる紙テープ)
 // 単一 52x56 キャンバス内で完全左右対称ミラーリング (x -> cw - 1 - lx) → 位置ずれゼロ！
-static void draw_cracker_in_box(uint16_t *buf, int cw, int ch, bool is_left, int tick)
+static void draw_cracker_in_box(uint16_t *buf, int cw, int ch, bool is_left, int64_t now_ms)
 {
     uint16_t c_white   = to_be565(0xFFFF);
     uint16_t c_w_sh    = to_be565(0xBDF7);
@@ -2393,63 +2404,72 @@ static void draw_cracker_in_box(uint16_t *buf, int cw, int ch, bool is_left, int
         }
     }
 
-    // 3. 口元から勢いよく弾け出る「パンッ！」破裂フラッシュ＆くるくる紙テープ4本
-    int phase = tick % 18;
-    if (phase < 9) {
-        int fl = 5 + (phase < 5 ? phase : (8 - phase));
+    // 3. 口元から一度パッと飛び出す「パンッ！」破裂フラッシュ＆くるくる紙テープ4本 (絶対に筒へ吸い戻らないワンショット発射＋風揺れ!)
+    int64_t el = now_ms - s_scene_start_ms;
+    if (el < 0) el = 0;
+    if (el < 280) {
+        int fl = (el < 140) ? (4 + (int)(el / 20)) : (11 - (int)((el - 140) / 20));
+        if (fl < 2) fl = 2;
         CRK_LINE(31, 26, 31 + fl, 26 - fl, 2, c_white);
         CRK_LINE(30, 24, 30 + fl / 2, 24 - fl, 1, c_gold_hi);
         CRK_LINE(33, 27, 33 + fl, 27 - fl / 3, 1, c_gold_hi);
         CRK_CIRC(32, 25, 2, c_white);
     }
 
-    // 4本のくるくる紙テープ (口元の奥から上・右上・右へ勢いよく飛び出す！上端から part==0 へシームレス接続)
-    int reach = 12 + (phase * 18) / 18; // 12..30px で伸び続ける躍動感
-    for (int r = 0; r < 4; r++) {
-        uint16_t rcol = to_be565(rib_cols[r]);
-        int px_prev = 30, py_prev = 26;
-        for (int t = 2; t <= reach; t += 2) {
-            float tf = (float)t;
-            float wave = sinf(tf * 0.58f - (float)tick * 0.38f + (float)r * 1.6f);
-            int rx, ry;
-            if (r == 0) {
-                // ピンク: ほぼ真上〜やや右上へ (part==0 へ抜ける)
-                rx = 30 + (int)(tf * 0.42f + wave * 2.8f);
-                ry = 26 - (int)(tf * 1.05f);
-            } else if (r == 1) {
-                // シアン: 45度右上へダイナミックに飛ぶ
-                rx = 31 + (int)(tf * 0.85f + wave * 2.4f);
-                ry = 25 - (int)(tf * 0.85f);
-            } else if (r == 2) {
-                // ゴールド: 上〜やや左寄りへ高く噴き上がる (part==0 へ抜ける)
-                rx = 28 + (int)(tf * 0.14f + wave * 2.6f);
-                ry = 24 - (int)(tf * 1.00f);
-            } else {
-                // ライム: 右横〜やや上へ弾ける
-                rx = 32 + (int)(tf * 0.92f);
-                ry = 28 - (int)(tf * 0.34f + wave * 2.4f);
+    // 4本のくるくる紙テープ: 0〜380ms で勢いよく伸びきり、その後は最大長を保って外側へ波打ち続ける（戻らない！）
+    float lr = (el >= 380) ? 1.0f : ((float)el / 380.0f);
+    lr = 1.0f - (1.0f - lr) * (1.0f - lr);
+    int reach = (int)(lr * 32.0f);
+    if (reach >= 2) {
+        for (int r = 0; r < 4; r++) {
+            uint16_t rcol = to_be565(rib_cols[r]);
+            int px_prev = 30, py_prev = 26;
+            for (int t = 2; t <= reach; t += 2) {
+                float tf = (float)t;
+                float wave = sinf(tf * 0.48f - (float)el * 0.0065f + (float)r * 1.6f);
+                int rx, ry;
+                if (r == 0) {
+                    // ピンク: ほぼ真上〜やや右上へ (part==0 へシームレス接続)
+                    rx = 30 + (int)(tf * 0.42f + wave * 2.4f);
+                    ry = 26 - (int)(tf * 1.05f);
+                } else if (r == 1) {
+                    // シアン: 45度右上へダイナミックに伸びる
+                    rx = 31 + (int)(tf * 0.85f + wave * 2.2f);
+                    ry = 25 - (int)(tf * 0.85f);
+                } else if (r == 2) {
+                    // ゴールド: 上〜やや左寄りへ高く噴き上がる (part==0 へシームレス接続)
+                    rx = 28 + (int)(tf * 0.14f + wave * 2.3f);
+                    ry = 24 - (int)(tf * 1.00f);
+                } else {
+                    // ライム: 右横〜やや上へ弾ける
+                    rx = 32 + (int)(tf * 0.92f);
+                    ry = 28 - (int)(tf * 0.34f + wave * 2.2f);
+                }
+                CRK_LINE(px_prev, py_prev, rx, ry, 2, rcol);
+                px_prev = rx;
+                py_prev = ry;
             }
-            CRK_LINE(px_prev, py_prev, rx, ry, 2, rcol);
-            px_prev = rx;
-            py_prev = ry;
         }
     }
 
-    // 4. 弾け飛ぶ紙吹雪＆キラキラ星粒 (放物線アニメーション)
+    // 4. 発射直後に勢いよく画面外まで飛び抜ける紙吹雪＆キラキラ星粒 (途中で戻らず画面外へ抜ける!)
     for (int j = 0; j < 6; j++) {
-        int p = (tick + j * 3) % 16;
-        int sx = 32 + (p * (6 + (j % 3) * 3)) / 6;
-        int sy = 24 - (p * (9 - (j % 3) * 2)) / 5 + (p * p) / 14;
-        uint16_t sc = to_be565(rib_cols[j % 4]);
-        if (j % 2 == 0) {
-            // 4芒ミニキラキラ
-            CRK_PX(sx, sy, c_white);
-            CRK_PX(sx - 1, sy, sc); CRK_PX(sx + 1, sy, sc);
-            CRK_PX(sx, sy - 1, sc); CRK_PX(sx, sy + 1, sc);
-        } else {
-            // ひらひら紙吹雪チップ
-            CRK_PX(sx, sy, sc); CRK_PX(sx + 1, sy, sc);
-            CRK_PX(sx, sy + 1, sc); CRK_PX(sx + 1, sy + 1, c_white);
+        int64_t pel = el - (int64_t)j * 65;
+        if (pel < 0) continue;
+        // 発射後 900ms 以降はゆっくり舞い落ちる星くずに切り替え、口元から不自然に湧き戻らないようにする
+        if (pel < 900) {
+            float pf = (float)pel / 38.0f;
+            int sx = 32 + (int)(pf * (1.25f + (float)(j % 3) * 0.55f));
+            int sy = 25 - (int)(pf * (1.75f - (float)(j % 3) * 0.30f)) + (int)(pf * pf * 0.035f);
+            uint16_t sc = to_be565(rib_cols[j % 4]);
+            if (j % 2 == 0) {
+                CRK_PX(sx, sy, c_white);
+                CRK_PX(sx - 1, sy, sc); CRK_PX(sx + 1, sy, sc);
+                CRK_PX(sx, sy - 1, sc); CRK_PX(sx, sy + 1, sc);
+            } else {
+                CRK_PX(sx, sy, sc); CRK_PX(sx + 1, sy, sc);
+                CRK_PX(sx, sy + 1, sc); CRK_PX(sx + 1, sy + 1, c_white);
+            }
         }
     }
 
@@ -2459,7 +2479,7 @@ static void draw_cracker_in_box(uint16_t *buf, int cw, int ch, bool is_left, int
 }
 
 // クラッカー直上 (part==0, y=56..111) のシームレスな紙テープ＆キラキラ破裂ゾーン
-static void draw_cracker_burst_upper(uint16_t *buf, int cw, int ch, bool is_left, int tick)
+static void draw_cracker_burst_upper(uint16_t *buf, int cw, int ch, bool is_left, int tick, int64_t now_ms)
 {
     uint16_t c_white = to_be565(0xFFFF);
     uint16_t c_gold  = to_be565(0xFFE0);
@@ -2470,19 +2490,26 @@ static void draw_cracker_burst_upper(uint16_t *buf, int cw, int ch, bool is_left
     #define UCRK_LINE(x0, y0, x1, y1, th, col) canvas_line(buf, cw, ch, \
         is_left ? (x0) : (cw - 1 - (x0)), (y0), is_left ? (x1) : (cw - 1 - (x1)), (y1), (th), (col))
 
-    // 下のクラッカー口元から勢いよく突き抜けてきたくるくる紙テープ2本
-    for (int r = 0; r < 2; r++) {
-        uint16_t col = to_be565(cel_cols[r]);
-        int px_prev = (r == 0) ? 40 : 30;
-        int py_prev = 55;
-        for (int t = 4; t <= 42; t += 3) {
-            float tf = (float)t;
-            float wave = sinf(tf * 0.36f - (float)tick * 0.34f + r * 2.1f);
-            int rx = ((r == 0) ? 40 : 30) + (int)(wave * 4.2f) + (r == 0 ? (t / 7) : -(t / 6));
-            int ry = 55 - t;
-            UCRK_LINE(px_prev, py_prev, rx, ry, 2, col);
-            px_prev = rx;
-            py_prev = ry;
+    // 下のクラッカー口元から 180〜560ms で勢いよく突き抜け、伸びきった後は戻らずに風でゆらゆら揺れ続ける
+    int64_t el = now_ms - s_scene_start_ms;
+    if (el < 0) el = 0;
+    float ur = (el <= 180) ? 0.0f : ((el >= 560) ? 1.0f : (float)(el - 180) / 380.0f);
+    ur = 1.0f - (1.0f - ur) * (1.0f - ur);
+    int u_len = (int)(ur * 44.0f);
+    if (u_len >= 4) {
+        for (int r = 0; r < 2; r++) {
+            uint16_t col = to_be565(cel_cols[r]);
+            int px_prev = (r == 0) ? 40 : 30;
+            int py_prev = 55;
+            for (int t = 4; t <= u_len; t += 3) {
+                float tf = (float)t;
+                float wave = sinf(tf * 0.34f - (float)el * 0.0055f + (float)r * 2.1f);
+                int rx = ((r == 0) ? 40 : 30) + (int)(wave * 3.8f) + (r == 0 ? (t / 7) : -(t / 6));
+                int ry = 55 - t;
+                UCRK_LINE(px_prev, py_prev, rx, ry, 2, col);
+                px_prev = rx;
+                py_prev = ry;
+            }
         }
     }
 
@@ -2662,9 +2689,9 @@ static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, b
             }
         } else if (scene == DISPLAY_SCENE_CELEBRATE) {
             if (part == 1) {
-                draw_cracker_in_box(s_think_eye_canvas, cw, ch, is_left, tick);
+                draw_cracker_in_box(s_think_eye_canvas, cw, ch, is_left, now_ms);
             } else if (part == 0) {
-                draw_cracker_burst_upper(s_think_eye_canvas, cw, ch, is_left, tick);
+                draw_cracker_burst_upper(s_think_eye_canvas, cw, ch, is_left, tick, now_ms);
             } else {
                 static const uint16_t cel_cols[5] = { 0xFB56, 0xFFE0, 0x07FF, 0x07E0, 0xF800 };
                 for (int i = 0; i < 6; i++) {
@@ -2867,6 +2894,7 @@ void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t 
         display_fill_rect_internal(spi, 264, 56, 52, 112, COLOR_BLACK);
         s_scene_active = true;
         s_scene_last = scene;
+        s_scene_start_ms = now_ms;
     }
 
     // 上部スカイ (x=0..217, y=0..55 を高さ14px×4ストリップで一括SPI転送 → ちらつきゼロ)

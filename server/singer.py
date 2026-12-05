@@ -12,6 +12,7 @@ VOICEVOX リアルタイム歌唱エンジン & 口笛シンセサイザー
      LLM が曲調・BPM・キー・リズム付きスコアを生成して歌唱）
 """
 
+import difflib
 import logging
 import math
 import random
@@ -597,10 +598,17 @@ def lookup_itunes_jp(query: str) -> Optional[dict]:
             log.debug(f"iTunes lookup failed ({q}): {e}")
     if not results:
         return None
-    # Backing Track / Instrumental / カラオケ版は除外して本物の歌を優先
+    # Backing Track / Instrumental / カラオケ / オルゴール / 睡眠用BGM 等のスパム系カバーは除外して本物の歌を優先
+    _JUNK_WORDS = (
+        "backing track", "instrumental", "karaoke", "カラオケ", "off vocal",
+        "オルゴール", "music box", "relaxing", "bgm", "睡眠用", "作業用", "α波", "癒し", "(cover)",
+    )
     vocal_results = [
         it for it in results
-        if not any(b in str(it.get("trackName", "")).lower() for b in ("backing track", "instrumental", "karaoke", "カラオケ", "off vocal"))
+        if not any(
+            b in (str(it.get("trackName", "")) + " " + str(it.get("artistName", ""))).lower()
+            for b in _JUNK_WORDS
+        )
     ]
     if vocal_results:
         results = vocal_results
@@ -615,6 +623,129 @@ def lookup_itunes_jp(query: str) -> Optional[dict]:
         "track": str(pick.get("trackName") or ""),
         "genre": str(pick.get("primaryGenreName") or "J-Pop"),
     }
+
+
+def _to_hiragana(s: str) -> str:
+    """カタカナをひらがなへ正規化し、記号・空白を除去して音声認識ゆらぎを吸収する。"""
+    out = []
+    for ch in s or "":
+        code = ord(ch)
+        if 0x30A1 <= code <= 0x30F6:
+            out.append(chr(code - 0x60))
+        elif (0x3041 <= code <= 0x3096) or ch.isalnum() or ch == "ー":
+            out.append(ch.lower())
+    return "".join(out)
+
+
+_BUILTIN_FUZZY_ALIASES: list[tuple[str, tuple[str, ...]]] = [
+    ("tulip", ("ちゅーりっぷ", "ちゅうりっぷ")),
+    ("twinkle", ("きらきらぼし", "きらきらほし", "きらきら")),
+    ("doremi", ("どれみのうた", "どれみ")),
+    ("frog", ("かえるのうた", "かえるのがっしょう")),
+    ("butterfly", ("ちょうちょう",)),
+    ("musunde", ("むすんでひらいて",)),
+    ("zousan", ("ぞうさん", "ぞうさんのうた")),
+    ("donguri", ("どんぐりころころ",)),
+    ("mary", ("めりーさんのひつじ", "めりいさんのひつじ")),
+    ("birthday", ("はっぴーばーすでー", "ばーすでーそんぐ")),
+    ("jingle", ("じんぐるべる",)),
+    ("silent_night", ("きよしこのよる", "きよしこのよ", "さいれんとないと")),
+    ("we_wish", ("おめでとうくりすます", "うぃーうぃっしゅゆーあめりーくりすます")),
+    ("rudolph", ("あかはなのとなかい", "となかい")),
+    ("santa_town", ("さんたがまちにやってくる",)),
+    ("awatenbou", ("あわてんぼうのさんたくろーす", "あわてんぼう")),
+    ("tanabata", ("たなばたさま", "たなばた")),
+]
+
+
+def _match_builtin_song(text: str, allow_generic_xmas: bool = True) -> Optional[str]:
+    """完全一致キーワード＋音声認識1〜2文字誤変換を吸収するファジー照合で内蔵曲を特定する。"""
+    if not text:
+        return None
+    if any(k in text for k in ("チューリップ", "ちゅーりっぷ")):
+        return "tulip"
+    if any(k in text for k in ("きらきら", "キラキラ")):
+        return "twinkle"
+    if any(k in text for k in ("ドレミ", "どれみ")):
+        return "doremi"
+    if any(k in text for k in ("かえる", "カエル")):
+        return "frog"
+    if any(k in text for k in ("ちょうちょう", "チョウチョウ", "蝶々")):
+        return "butterfly"
+    if any(k in text for k in ("むすんで", "結んで")):
+        return "musunde"
+    if any(k in text for k in ("ぞうさん", "ゾウサン", "象さん")):
+        return "zousan"
+    if any(k in text for k in ("どんぐり", "ドングリ")):
+        return "donguri"
+    if any(k in text for k in ("メリーさん", "めりーさん", "ひつじ")):
+        return "mary"
+    if any(k in text for k in ("バースデー", "誕生日", "たんじょうび")):
+        return "birthday"
+    if any(k in text for k in ("ジングルベル", "じんぐるべる")):
+        return "jingle"
+    if any(k in text for k in ("きよしこの", "サイレントナイト", "silent night", "Silent Night")):
+        return "silent_night"
+    if any(k in text for k in ("おめでとうクリスマス", "ウィーウィッシュ", "ウィッシュユー", "we wish", "We Wish")):
+        return "we_wish"
+    if any(k in text for k in ("赤鼻", "あかはな", "トナカイ", "となかい", "ルドルフ")):
+        return "rudolph"
+    if any(k in text for k in ("サンタが街", "サンタがまち", "カミングトゥ")):
+        return "santa_town"
+    if any(k in text for k in ("あわてんぼう", "リンリンリン", "りんりんりん")):
+        return "awatenbou"
+    if any(k in text for k in ("たなばた", "七夕")):
+        return "tanabata"
+    if "ミーボ" in text and "オリジナル" not in text and not any(k in text for k in ("歌って", "うたって")):
+        return "meebo"
+
+    # ファジー照合: STT の 1〜2 文字聞き間違い（「リングルベル」→「ジングルベル」等）を確実に救済！
+    core = _extract_song_topic(text) or text
+    core_h = _to_hiragana(core)
+    if len(core_h) >= 3:
+        best_key, best_ratio = None, 0.0
+        for key, aliases in _BUILTIN_FUZZY_ALIASES:
+            for al in aliases:
+                ratio = difflib.SequenceMatcher(None, core_h, al).ratio()
+                if ratio > best_ratio:
+                    best_ratio = ratio
+                    best_key = key
+        if best_key and best_ratio >= 0.72:
+            log.info(f"Fuzzy matched built-in song: {core!r} -> {best_key} (ratio={best_ratio:.2f})")
+            return best_key
+
+    if allow_generic_xmas and any(k in text for k in ("クリスマス", "サンタ")):
+        cands = [k for k in _CHRISTMAS_SONG_KEYS if k != _last_song_key]
+        return random.choice(cands)
+    return None
+
+
+def _is_valid_composed_song(composed: dict) -> bool:
+    """LLM 作曲スコアの品質ガード（意味不明な文字羅列・不整合・極端な短尺を厳格に弾く）。"""
+    if not composed or not isinstance(composed, dict):
+        return False
+    events = composed.get("events") or []
+    disp = str(composed.get("display") or "").strip()
+    if len(events) < 10 or len(disp) < 6:
+        return False
+    # コード断片やスパム記号が混入した display を拒否
+    if any(bad in disp for bad in ("{", "}", "[", "]", "http", "Cover", "BGM", "オルゴール")):
+        return False
+    mora_str = "".join(e[0] for e in events if e[0] != "R")
+    if len(mora_str) < 8:
+        return False
+    # display がひらがな・カタカナ中心なら、score のモーラ列との類似度を確認（ズレた意味不明歌詞を防止）
+    disp_h = _to_hiragana(disp)
+    mora_h = _to_hiragana(mora_str)
+    if disp_h and all(("\u3040" <= c <= "\u309f" or c == "ー") for c in disp_h):
+        sim = difflib.SequenceMatcher(None, disp_h, mora_h).ratio()
+        if sim < 0.55:
+            log.warning(f"Rejected mismatched LLM song score: display={disp!r} vs moras={mora_str!r} (sim={sim:.2f})")
+            return False
+    # 同一文字の異常連打やランダム文字羅列（頻出助詞/母音構造を欠く異常列）を検出
+    if len(set(mora_h)) <= 2:
+        return False
+    return True
 
 
 def _synth_events_bar(events: list[ScoreEvent], bpm: float, client: httpx.Client, url: str) -> bytes:
@@ -780,47 +911,8 @@ def sing(user_text: str, score_fn=None, user_name: str = config.USER_NAME) -> tu
             log.info(f"Sang Sheets song {cs['title']!r} ({len(pcm)}B in {(time.perf_counter()-t0)*1000:.0f}ms)")
             return disp, pcm
 
-    # 2. 内蔵レパートリー（本家楽譜に忠実な 12 曲 + ミーボのうた）の照合
-    song_key = None
-    if any(k in user_text for k in ("チューリップ", "ちゅーりっぷ")):
-        song_key = "tulip"
-    elif any(k in user_text for k in ("きらきら", "キラキラ")):
-        song_key = "twinkle"
-    elif any(k in user_text for k in ("ドレミ", "どれみ")):
-        song_key = "doremi"
-    elif any(k in user_text for k in ("かえる", "カエル")):
-        song_key = "frog"
-    elif any(k in user_text for k in ("ちょうちょう", "チョウチョウ", "蝶々")):
-        song_key = "butterfly"
-    elif any(k in user_text for k in ("むすんで", "結んで")):
-        song_key = "musunde"
-    elif any(k in user_text for k in ("ぞうさん", "ゾウサン", "象さん")):
-        song_key = "zousan"
-    elif any(k in user_text for k in ("どんぐり", "ドングリ")):
-        song_key = "donguri"
-    elif any(k in user_text for k in ("メリーさん", "めりーさん", "ひつじ")):
-        song_key = "mary"
-    elif any(k in user_text for k in ("バースデー", "誕生日", "たんじょうび")):
-        song_key = "birthday"
-    elif any(k in user_text for k in ("ジングルベル", "じんぐるべる")):
-        song_key = "jingle"
-    elif any(k in user_text for k in ("きよしこの", "サイレントナイト", "silent night", "Silent Night")):
-        song_key = "silent_night"
-    elif any(k in user_text for k in ("おめでとうクリスマス", "ウィーウィッシュ", "ウィッシュユー", "we wish", "We Wish")):
-        song_key = "we_wish"
-    elif any(k in user_text for k in ("赤鼻", "あかはな", "トナカイ", "となかい", "ルドルフ")):
-        song_key = "rudolph"
-    elif any(k in user_text for k in ("サンタが街", "サンタがまち", "カミングトゥ")):
-        song_key = "santa_town"
-    elif any(k in user_text for k in ("あわてんぼう", "リンリンリン", "りんりんりん")):
-        song_key = "awatenbou"
-    elif any(k in user_text for k in ("クリスマス", "サンタ")):
-        cands = [k for k in _CHRISTMAS_SONG_KEYS if k != _last_song_key]
-        song_key = random.choice(cands)
-    elif any(k in user_text for k in ("たなばた", "七夕")):
-        song_key = "tanabata"
-    elif "ミーボ" in user_text and "オリジナル" not in user_text:
-        song_key = "meebo"
+    # 2. 内蔵レパートリー（本家楽譜に忠実な童謡・定番曲・クリスマス曲6曲 + ミーボのうた）の照合（ファジー対応）
+    song_key = _match_builtin_song(user_text, allow_generic_xmas=True)
 
     # 3. SixTONES ほか任意アーティスト・任意曲名・オリジナルテーマ → iTunes JP 照合 + LLM 音階スコア作曲
     topic = _extract_song_topic(user_text) if song_key is None else None
@@ -829,24 +921,34 @@ def sing(user_text: str, score_fn=None, user_name: str = config.USER_NAME) -> tu
         artist = info["artist"] if info else ""
         track = info["track"] if info else topic
         genre = info["genre"] if info else ""
-        composed = score_fn(topic=topic, artist=artist, track=track, genre=genre)
-        if composed and composed.get("events"):
-            bpm = float(composed.get("bpm") or 120)
-            events: list[ScoreEvent] = composed["events"]
-            # 12音符ごとに小節分割して自然なブレスで合成
-            client = httpx.Client(timeout=18.0)
-            try:
-                pcm_parts = []
-                breath = b"\x00\x00" * int(config.TTS_SAMPLE_RATE * 0.08)
-                for i in range(0, len(events), 12):
-                    pcm_parts.append(_synth_events_bar(events[i : i + 12], bpm, client, url))
-                pcm = breath.join(pcm_parts)
-            finally:
-                client.close()
-            title_label = f"{artist}「{track}」" if artist else track
-            lyric_disp = composed.get("display") or "".join(e[0] for e in events if e[0] != "R")
-            log.info(f"Sang artist/custom song {title_label} (BPM={bpm}, {len(events)} notes, {len(pcm)}B in {(time.perf_counter()-t0)*1000:.0f}ms)")
-            return f"♪{title_label} {lyric_disp}♪", pcm
+        # iTunes が解決した曲名が実は内蔵曲（カバーやオルゴール版等）だった場合は即座に本家内蔵楽譜へ切替！
+        rematch = _match_builtin_song(track, allow_generic_xmas=False)
+        if rematch is not None:
+            log.info(f"Re-routed iTunes track {track!r} to authentic built-in song {rematch!r}")
+            song_key = rematch
+        else:
+            # タイトルから余分な「〜...〜」「[...」「(Cover)」等の装飾を除去
+            clean_track = re.sub(r"[〜~].*?[〜~]|\[.*?\]|\(.*?cover.*?\)", "", track, flags=re.IGNORECASE).strip() or track
+            composed = score_fn(topic=topic, artist=artist, track=clean_track, genre=genre)
+            if _is_valid_composed_song(composed):
+                bpm = float(composed.get("bpm") or 120)
+                events: list[ScoreEvent] = composed["events"]
+                client = httpx.Client(timeout=18.0)
+                try:
+                    pcm_parts = []
+                    breath = b"\x00\x00" * int(config.TTS_SAMPLE_RATE * 0.08)
+                    for i in range(0, len(events), 12):
+                        pcm_parts.append(_synth_events_bar(events[i : i + 12], bpm, client, url))
+                    pcm = breath.join(pcm_parts)
+                finally:
+                    client.close()
+                title_label = f"{artist}「{clean_track}」" if artist else clean_track
+                lyric_disp = composed.get("display") or "".join(e[0] for e in events if e[0] != "R")
+                _last_song_key = None
+                log.info(f"Sang artist/custom song {title_label} (BPM={bpm}, {len(events)} notes, {len(pcm)}B in {(time.perf_counter()-t0)*1000:.0f}ms)")
+                return f"♪{title_label} {lyric_disp}♪", pcm
+            else:
+                log.warning(f"LLM score rejected by quality guard for topic={topic!r} track={track!r}; falling back to built-in repertoire")
 
     # 4. 曲名指定なしの「何か歌って」→ 実在する定番童謡を中心にランダム選曲
     if song_key is None:

@@ -715,6 +715,28 @@ git checkout <タグ名>
   - v5.3 へ戻す: `git checkout release/v5.3-christmas-songs-pack`
   - v5.2 へ戻す: `git checkout release/v5.2-clock-badges-and-party-cracker`
 
+### [Release v5.3.1] 2026-12-06 00:14 — クラッカー紙テープの逆戻り修正 & 曲名誤認識時のバグ応答を4重ガードで根治
+- **Git タグ**: `release/v5.3.1-cracker-physics-and-song-guards`
+- **原因調査（「ジングルベルを歌って」後の異常応答）**:
+  - 実機ログより、音声認識が「ジングルベル」を1文字違いの「リングルベル」と誤認識 → 内蔵曲の完全一致から漏れて iTunes 検索へフォールバック → スパム系カバー曲（`Relaxing BGM Lab「ジングルベル〜波音に包まれる聖夜のオルゴール〜 (Cover) [ディズニーソング]」`）を取得 → LLM 作曲が意味不明文字列（`ららみめぬるふゆほしかさきら`）を生成し、そのまま検証なしで読み上げてしまったことが判明。
+  - 併せて「1分間のタイマーをセットして」→「1分間の台湾をセットして」の音声認識ミスも確認。
+- **変更ファイル**:
+  - `firmware/main/display.c`:
+    - シーン開始時刻 `s_scene_start_ms` を導入し、クラッカーの破裂フラッシュ・紙テープ4本・直上テープ・頭上テープを**ワンショット発射（0〜760ms で伸びきり）→ 伸びた状態を維持して外向きにひらひら揺れ続ける**自然な物理アニメーションへ刷新（ループ時に筒へ吸い戻る不自然挙動を完全解消）
+  - `server/stt.py`, `server/stt_corrections.json`:
+    - Whisper 初期プロンプトに全内蔵曲名・クリスマス曲名・タイマー/ストップウォッチ/アラーム語彙を追加し、「リングルベル→ジングルベル」「〜の台湾→〜のタイマー」「タイマーをベッド→タイマーをセット」等の自動補正ルールを追加
+  - `server/singer.py`, `server/llm.py`:
+    - **4重の再発防止ガード**を実装：
+      1. `_match_builtin_song()` に `difflib.SequenceMatcher` による**ファジー照合（閾値 0.72）**を追加し、1〜2文字の聞き間違い（「リングルベル」「メリーさんのひつぎ」等）を即座に本家内蔵曲へ救済
+      2. **iTunes 検索結果のスパム除外**（オルゴール / BGM / Relaxing / Cover / 睡眠用 等）＆**解決済み曲名の内蔵曲再照合**（カバー曲にヒットしても本家内蔵楽譜へ自動切替）
+      3. `_is_valid_composed_song()` 品質ゲートを新設し、空表示・不整合モーラ・意味不明な文字羅列を厳格に拒否して安全な内蔵曲へフォールバック
+      4. `llm.compose_song_score()` のプロンプトに「意味の通じる自然な日本語ひらがな・displayとscoreの一致」を明示
+- **検証結果**:
+  - 誤認識・ファジー照合・iTunes 再照合・異常スコア拒否の全リグレッションテスト通過、CoreS3 実機フラッシュ＆再接続確認完了
+- **ロールバック方法**:
+  - v5.3.1 へ戻す: `git checkout release/v5.3.1-cracker-physics-and-song-guards`
+  - v5.3 へ戻す: `git checkout release/v5.3-christmas-songs-pack`
+
 
 
 
