@@ -837,6 +837,21 @@ git checkout <タグ名>
   - v5.5 へ戻す: `git checkout release/v5.5-full-verse1-and-birthday-songs`
   - v5.4.3 へ戻す: `git checkout release/v5.4.3-warm-sustain-and-silent-night`
 
+### [Release v5.5.1] 2026-12-06 03:15 — ハッピーバースデー／たんじょうびのうたの語尾途切れ解消・豊かなロングトーン化
+- **Git タグ**: `release/v5.5.1-birthday-full-sustain`
+- **原因**:
+  - `はっぴいばあすでとぅうゆう` を 12 モーラ単一フレーズで合成していたため、VOICEVOX の文末音量減衰により後半 `とぅうゆう` の音量が最大 20 分の 1（RMS `0.001`）まで落ち込んで途切れて聞こえていた。また「ユー」を `ゆ(1.0)+う(0.75)` に分割していたため末尾 `う` が TD-PSOLA 閾値未満となりすぐ減衰していた。
+- **変更ファイル**:
+  - `server/singer.py`:
+    - `birthday` / `birthday_jp` で「トゥーユー」「ディア〇〇」「おめでとう」直前に極短 `0.05` 拍ブレスを入れて独立セグメント化し、文末減衰を解消
+    - 「ばー」「とぅー」「ゆーーー」「おめでとーーー」を単モーラ長音へ統合して TD-PSOLA で最後まで伸びやかに持続（最終音は 2.75 拍＝約 1.5 秒の豊かなロングトーン、BPM 108）
+    - `_build_birthday_name_events()` も語尾が無声化しやすい名前（例：`たいち`）に純母音を続けて豊かに伸ばすよう改善
+- **検証結果**:
+  - `birthday` 最終 1.2 秒の RMS が `0.004 → 0.023` へ大幅改善、モーラ不一致 **0件**、フォールバック **0件**、20〜120Hz バズ **`0.01%`**
+- **ロールバック方法**:
+  - v5.5.1 へ戻す: `git checkout release/v5.5.1-birthday-full-sustain`
+  - v5.5 へ戻す: `git checkout release/v5.5-full-verse1-and-birthday-songs`
+
 
 
 
