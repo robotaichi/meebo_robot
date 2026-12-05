@@ -459,6 +459,31 @@ class MeeboHub:
                         asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, memo_res.reply, active_user))
                         return
 
+                # 直接的な天気質問（「明日の天気は？」「今の天気は？」等）は Open-Meteo 実データから 0ms・誤読ゼロで回答
+                # （今日と明日の取り違えを完全に防ぎ、アニメーションとも100%一致させる）
+                direct_weather = context_info.build_direct_weather_reply(transcript, query_weather)
+                if direct_weather:
+                    wpcm = await asyncio.to_thread(tts.synthesize_pcm16, direct_weather, False)
+                    if wpcm:
+                        wdur_ms = int(len(wpcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
+                        await self.send_json({
+                            "type": "speech_start",
+                            "text": direct_weather,
+                            "emotion": "normal",
+                            "mood": display_mood,
+                            "scene": cur_scene,
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": wdur_ms,
+                        })
+                        await self.send_pcm_stream(wpcm)
+                        await self.send_json({"type": "speech_end"})
+                        total_ms = int((time.perf_counter() - t_start) * 1000)
+                        self.add_log("assistant", direct_weather, {"stt_ms": stt_ms, "total_ms": total_ms, "direct_weather": True})
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", direct_weather))
+                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, direct_weather, active_user))
+                        return
+
                 await self.send_json({"type": "status", "state": "thinking", "text": "考え中..."})
 
                 # 短期記憶 + スプレッドシート蓄積記憶・メモを統合 (0msキャッシュ)

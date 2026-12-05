@@ -323,31 +323,106 @@ class ContextManager:
 
     @staticmethod
     def _format_weather_line(label: str, w: dict[str, Any]) -> str:
-        parts = [f"{label}（{w['place']}）の天気: 現在{w['current_weather']}"]
+        place = w.get("place") or "現在地"
+        rows = []
+        cur_parts = [f"【現在(いま)】{label}({place}): {w.get('current_weather', '不明')}"]
         if w.get("temp_c") is not None:
-            parts.append(f"気温{w['temp_c']}度")
+            cur_parts.append(f"気温{w['temp_c']}度")
         if w.get("humidity_pct") is not None:
-            parts.append(f"湿度{w['humidity_pct']}%")
-        line = "・".join(parts)
-        today = w.get("today")
-        if today:
-            line += (
-                f" / 今日: {today['weather']}（最高{today['temp_max']}度・最低{today['temp_min']}度"
-                f"・降水確率{today['precip_prob']}%）"
+            cur_parts.append(f"湿度{w['humidity_pct']}%")
+        rows.append("・".join(cur_parts))
+        for key, lbl in (("today", "今日"), ("tomorrow", "明日"), ("day_after_tomorrow", "明後日")):
+            d = w.get(key)
+            if d:
+                rows.append(
+                    f"【{lbl}({d.get('date', '')})】{place}: {d['weather']} / "
+                    f"最高{d['temp_max']}度・最低{d['temp_min']}度 / 降水確率{d['precip_prob']}%"
+                )
+        return "\n- ".join(rows)
+
+    @staticmethod
+    def build_direct_weather_reply(user_text: str, w: dict[str, Any]) -> Optional[str]:
+        """
+        「明日の天気は？」「今の天気は？」「明後日雨降る？」等の直接的な天気質問に対し、
+        Open-Meteo の正確な実測・予報データから 0ms・誤読ゼロで返答文を生成する。
+        """
+        t = (user_text or "").strip()
+        if not t or not w:
+            return None
+        # アニメ演出リクエスト（「雨のアニメ見せて」等）や雑談（「雨やだな」）は除外
+        if any(k in t for k in ("見せて", "出して", "アニメ", "演出", "ピクニック", "洗濯", "服", "コーデ", "旅行")):
+            return None
+        is_direct = (
+            any(k in t for k in ("天気", "てんき", "気温", "きおん"))
+            or (
+                any(k in t for k in ("今日", "きょう", "明日", "あした", "あす", "明後日", "あさって", "今", "いま"))
+                and any(k in t for k in ("雨降", "雪降", "晴れ", "傘", "降る", "降って"))
             )
-        tmr = w.get("tomorrow")
-        if tmr:
-            line += (
-                f" / 明日: {tmr['weather']}（最高{tmr['temp_max']}度・最低{tmr['temp_min']}度"
-                f"・降水確率{tmr['precip_prob']}%）"
+        )
+        if not is_direct:
+            return None
+
+        place = w.get("place") or "現在地"
+
+        def _fmt_date(d_str: str) -> str:
+            parts = str(d_str or "").split("-")
+            if len(parts) == 3:
+                return f"{int(parts[1])}月{int(parts[2])}日"
+            return ""
+
+        def _umbrella_tip(weather_ja: str, prob) -> str:
+            if any(k in weather_ja for k in ("雨", "雪", "雷", "みぞれ")) or (isinstance(prob, (int, float)) and prob >= 50):
+                return "傘を持っていくと安心だよ！"
+            return ""
+
+        if any(k in t for k in ("明後日", "あさって")):
+            d = w.get("day_after_tomorrow")
+            if not d:
+                return None
+            dt = _fmt_date(d.get("date", ""))
+            dt_s = f"（{dt}）" if dt else ""
+            tip = _umbrella_tip(d["weather"], d.get("precip_prob"))
+            return (
+                f"明後日{dt_s}の{place}は{d['weather']}だよ！"
+                f"最高{d['temp_max']}度、最低{d['temp_min']}度で、降水確率は{d['precip_prob']}%だよ！{tip}"
             )
-        dat = w.get("day_after_tomorrow")
-        if dat:
-            line += (
-                f" / 明後日: {dat['weather']}（最高{dat['temp_max']}度・最低{dat['temp_min']}度"
-                f"・降水確率{dat['precip_prob']}%）"
+
+        if any(k in t for k in ("明日", "あした", "あす")):
+            d = w.get("tomorrow")
+            if not d:
+                return None
+            dt = _fmt_date(d.get("date", ""))
+            dt_s = f"（{dt}）" if dt else ""
+            tip = _umbrella_tip(d["weather"], d.get("precip_prob"))
+            return (
+                f"明日{dt_s}の{place}は{d['weather']}だよ！"
+                f"最高{d['temp_max']}度、最低{d['temp_min']}度で、降水確率は{d['precip_prob']}%だよ！{tip}"
             )
-        return line
+
+        t_no_today = t.replace("今日", "")
+        if any(k in t for k in ("今日", "きょう")) and not any(k in t_no_today for k in ("今", "いま", "現在")):
+            d = w.get("today")
+            cur = w.get("current_weather", "")
+            temp = w.get("temp_c")
+            if d:
+                cur_s = f"今は{cur}・{temp}度で、" if cur and temp is not None else ""
+                tip = _umbrella_tip(d["weather"], d.get("precip_prob"))
+                return (
+                    f"今日の{place}は{d['weather']}だよ！{cur_s}"
+                    f"最高{d['temp_max']}度、最低{d['temp_min']}度、降水確率は{d['precip_prob']}%だよ！{tip}"
+                )
+
+        # 今の天気・指定なしの「天気は？」
+        cur = w.get("current_weather", "不明")
+        temp = w.get("temp_c")
+        d = w.get("today")
+        temp_s = f"気温は{temp}度" if temp is not None else ""
+        if d:
+            return (
+                f"いまの{place}は{cur}で、{temp_s}だよ！"
+                f"今日は最高{d['temp_max']}度、最低{d['temp_min']}度、降水確率は{d['precip_prob']}%だよ！"
+            )
+        return f"いまの{place}は{cur}で、{temp_s}だよ！"
 
     # ── LLM プロンプト用リアルタイム情報生成 ──
 
