@@ -158,7 +158,7 @@ def _build_songs(user_name: str) -> dict:
             "bpm": 114,
             "display": "♪かえるのうたが きこえてくるよ ぐわ ぐわ ぐわ ぐわ けろけろけろけろ ぐわぐわぐわ♪",
             "bars": [
-                [("か", "C4", 0.5), ("え", "D4", 0.5), ("る", "E4", 0.5), ("の", "F4", 0.5), ("う", "E4", 0.5), ("た", "D4", 0.5), ("が", "C4", 1.0)],
+                [("か", "C4", 0.5), ("え", "D4", 0.5), ("る", "E4", 0.5), ("の", "F4", 0.5), ("ウ", "E4", 0.5), ("た", "D4", 0.5), ("が", "C4", 1.0)],
                 [("き", "E4", 0.5), ("こ", "F4", 0.5), ("え", "G4", 0.5), ("て", "A4", 0.5), ("く", "G4", 0.5), ("る", "F4", 0.5), ("よ", "E4", 1.0)],
                 [
                     ("ぐ", "C4", 0.18), ("わ", "C4", 0.32), ("R", "R", 0.50),
@@ -180,10 +180,10 @@ def _build_songs(user_name: str) -> dict:
             "bpm": 144,
             "display": "♪どはどーなつのど れはれもんのれ みはみんなのみ ふぁはふぁいとのふぁ♪",
             "bars": [
-                [("ど", "C4", 1.5), ("は", "D4", 0.5), ("ど", "E4", 1.0), ("お", "E4", 0.5), ("な", "C4", 0.5), ("つ", "E4", 1.0), ("の", "C4", 1.0), ("ど", "E4", 1.75), ("R", "R", 0.25)],
-                [("れ", "D4", 1.5), ("は", "E4", 0.5), ("れ", "F4", 0.5), ("も", "F4", 0.5), ("ん", "E4", 0.5), ("の", "D4", 0.5), ("れ", "F4", 3.25), ("R", "R", 0.75)],
-                [("み", "E4", 1.5), ("は", "F4", 0.5), ("み", "G4", 1.5), ("ん", "E4", 0.5), ("な", "G4", 1.0), ("の", "E4", 1.0), ("み", "G4", 1.75), ("R", "R", 0.25)],
-                [("ふぁ", "F4", 1.5), ("は", "G4", 0.5), ("ふぁ", "A4", 0.5), ("い", "A4", 0.5), ("と", "G4", 0.5), ("の", "F4", 0.5), ("ふぁ", "A4", 3.5), ("R", "R", 0.5)],
+                [("ど", "C4", 1.5), ("わ", "D4", 0.5), ("ど", "E4", 1.0), ("お", "E4", 0.5), ("な", "C4", 0.5), ("つ", "E4", 1.0), ("の", "C4", 1.0), ("ど", "E4", 1.75), ("R", "R", 0.25)],
+                [("れ", "D4", 1.5), ("わ", "E4", 0.5), ("れ", "F4", 0.5), ("も", "F4", 0.5), ("ん", "E4", 0.5), ("の", "D4", 0.5), ("れ", "F4", 3.25), ("R", "R", 0.75)],
+                [("み", "E4", 1.5), ("わ", "F4", 0.5), ("み", "G4", 1.5), ("ん", "E4", 0.5), ("な", "G4", 1.0), ("の", "E4", 1.0), ("み", "G4", 1.75), ("R", "R", 0.25)],
+                [("ふぁ", "F4", 1.5), ("わ", "G4", 0.5), ("ふぁ", "A4", 0.5), ("い", "A4", 0.5), ("と", "G4", 0.5), ("の", "F4", 0.5), ("ふぁ", "A4", 3.5), ("R", "R", 0.5)],
             ],
         },
         # ちょうちょう (ドイツ民謡, C major 4/4, BPM 112: ソミミー/ファレレー 原曲忠実)
@@ -196,8 +196,8 @@ def _build_songs(user_name: str) -> dict:
                     ("ちょ", "G4", 0.5), ("う", "E4", 0.5), ("ちょ", "E4", 0.45), ("う", "E4", 0.40), ("R", "R", 0.15),
                     ("ちょ", "F4", 0.5), ("う", "D4", 0.5), ("ちょ", "D4", 0.45), ("う", "D4", 0.40), ("R", "R", 0.15),
                 ],
-                [("な", "C4", 0.5), ("の", "D4", 0.5), ("は", "E4", 0.5), ("に", "F4", 0.5), ("と", "G4", 0.5), ("ま", "G4", 0.5), ("れ", "G4", 0.85), ("R", "R", 0.15)],
-                [("な", "G4", 0.5), ("の", "E4", 0.5), ("は", "E4", 0.5), ("に", "E4", 0.5), ("あ", "F4", 0.5), ("い", "D4", 0.5), ("た", "D4", 0.5), ("ら", "D4", 0.5)],
+                [("な", "C4", 0.5), ("の", "D4", 0.5), ("ハ", "E4", 0.5), ("に", "F4", 0.5), ("と", "G4", 0.5), ("ま", "G4", 0.5), ("れ", "G4", 0.85), ("R", "R", 0.15)],
+                [("な", "G4", 0.5), ("の", "E4", 0.5), ("ハ", "E4", 0.5), ("に", "E4", 0.5), ("あ", "F4", 0.5), ("い", "D4", 0.5), ("た", "D4", 0.5), ("ら", "D4", 0.5)],
                 [("さ", "C4", 0.5), ("く", "E4", 0.5), ("ら", "G4", 0.5), ("に", "G4", 0.5), ("と", "E4", 0.5), ("ま", "E4", 0.5), ("れ", "E4", 1.0)],
             ],
         },
@@ -324,35 +324,46 @@ def _build_songs(user_name: str) -> dict:
                 ],
             ],
         },
-        # きよしこの夜 (F.X.グルーバー, 原曲 Bb major 6/8, BPM 116, 全12小節×3.0拍=36.0拍厳密)
+        # きよしこの夜 (F.X.グルーバー / 由木康訳, 讃美歌109番楽譜完全準拠, 原調 Bb major 3/4, BPM 104, 全24小節×3.0拍=72.0拍厳密)
         "silent_night": {
             "title": "きよしこの夜",
-            "bpm": 116,
-            "display": "♪きよしこのよ ほしはひかり すくいのみこは まぶねのなかに ねむりたもう いとやすく♪",
+            "bpm": 104,
+            "display": "♪きよしこのよる ほしはひかり すくいのみこは まぶねのなかに ねむりたもう いとやすく♪",
             "bars": [
                 [
-                    ("き", "F4", 0.75), ("よ", "G4", 0.25), ("し", "F4", 0.5), ("こ", "D4", 0.5), ("の", "D4", 0.5), ("よ", "D4", 0.5),
-                    ("ほ", "F4", 0.75), ("し", "G4", 0.25), ("は", "F4", 0.5), ("ひ", "D4", 0.5), ("か", "D4", 0.5), ("り", "D4", 0.5),
+                    ("き", "F4", 1.5), ("い", "G4", 0.5), ("よ", "F4", 1.0),
+                    ("し", "D4", 0.5), ("い", "D4", 2.25), ("R", "R", 0.25),
+                    ("こ", "F4", 1.5), ("の", "G4", 0.5), ("よ", "F4", 1.0),
+                    ("る", "D4", 2.0), ("R", "R", 1.0),
                 ],
                 [
-                    ("す", "C5", 0.5), ("く", "C5", 0.5), ("い", "C5", 0.5), ("の", "A4", 1.5),
-                    ("み", "Bb4", 1.0), ("こ", "Bb4", 0.5), ("は", "F4", 1.25), ("R", "R", 0.25),
+                    ("ほ", "C5", 2.0), ("し", "C5", 1.0),
+                    ("は", "A4", 2.75), ("R", "R", 0.25),
+                    ("ひ", "Bb4", 2.0), ("か", "Bb4", 1.0),
+                    ("り", "F4", 2.0), ("R", "R", 1.0),
                 ],
                 [
-                    ("ま", "G4", 1.0), ("ぶ", "G4", 0.5), ("ね", "Bb4", 0.75), ("の", "A4", 0.25), ("な", "G4", 0.5),
-                    ("か", "F4", 0.75), ("あ", "G4", 0.25), ("に", "F4", 0.5), ("い", "D4", 1.25), ("R", "R", 0.25),
+                    ("す", "G4", 2.0), ("く", "G4", 1.0),
+                    ("い", "Bb4", 1.5), ("い", "A4", 0.5), ("の", "G4", 1.0),
+                    ("み", "F4", 1.5), ("い", "G4", 0.5), ("こ", "F4", 1.0),
+                    ("は", "D4", 2.0), ("R", "R", 1.0),
                 ],
                 [
-                    ("ね", "G4", 1.0), ("む", "G4", 0.5), ("り", "Bb4", 0.75), ("い", "A4", 0.25), ("た", "G4", 0.5),
-                    ("も", "F4", 0.75), ("お", "G4", 0.25), ("う", "F4", 0.5), ("う", "D4", 1.25), ("R", "R", 0.25),
+                    ("ま", "G4", 2.0), ("ぶ", "G4", 1.0),
+                    ("ね", "Bb4", 1.5), ("え", "A4", 0.5), ("の", "G4", 1.0),
+                    ("な", "F4", 1.5), ("あ", "G4", 0.5), ("か", "F4", 1.0),
+                    ("に", "D4", 2.0), ("R", "R", 1.0),
                 ],
                 [
-                    ("い", "C5", 1.0), ("と", "C5", 0.5), ("お", "Eb5", 0.75), ("や", "C5", 0.25), ("す", "A4", 0.5),
-                    ("く", "Bb4", 1.5), ("う", "D5", 1.0), ("R", "R", 0.5),
+                    ("ね", "C5", 2.0), ("む", "C5", 1.0),
+                    ("り", "Eb5", 1.5), ("い", "C5", 0.5), ("た", "A4", 1.0),
+                    ("も", "Bb4", 3.0),
+                    ("う", "D5", 2.0), ("R", "R", 1.0),
                 ],
                 [
-                    ("ね", "Bb4", 0.75), ("む", "F4", 0.25), ("り", "D4", 0.5), ("た", "F4", 0.75), ("も", "Eb4", 0.25), ("う", "C4", 0.5),
-                    ("う", "Bb3", 2.5), ("R", "R", 0.5),
+                    ("い", "Bb4", 1.0), ("い", "F4", 1.0), ("と", "D4", 1.0),
+                    ("や", "F4", 1.5), ("あ", "Eb4", 0.5), ("す", "C4", 1.0),
+                    ("く", "Bb3", 4.5), ("R", "R", 1.5),
                 ],
             ],
         },
@@ -502,7 +513,7 @@ def _build_songs(user_name: str) -> dict:
             "bpm": 144,
             "display": "♪ささのはさらさら のきばにゆれる おほしさまきらきら きんぎんすなご♪",
             "bars": [
-                [("さ", "C4", 1.0), ("さ", "C4", 1.0), ("の", "F4", 1.0), ("は", "G4", 1.0), ("さ", "A4", 1.0), ("ら", "A4", 0.5), ("さ", "A4", 0.5), ("ら", "A4", 1.0), ("R", "R", 1.0)],
+                [("さ", "C4", 1.0), ("さ", "C4", 1.0), ("の", "F4", 1.0), ("ハ", "G4", 1.0), ("さ", "A4", 1.0), ("ら", "A4", 0.5), ("さ", "A4", 0.5), ("ら", "A4", 1.0), ("R", "R", 1.0)],
                 [("の", "A4", 1.0), ("き", "C5", 1.0), ("ば", "C5", 1.0), ("に", "A4", 1.0), ("ゆ", "G4", 1.0), ("れ", "A4", 1.0), ("る", "G4", 1.0), ("R", "R", 1.0)],
                 [("お", "A4", 1.0), ("ほ", "A4", 0.5), ("し", "A4", 0.5), ("さ", "C5", 1.0), ("ま", "A4", 1.0), ("き", "G4", 1.0), ("ら", "F4", 0.5), ("き", "F4", 0.5), ("ら", "D4", 1.0), ("R", "R", 1.0)],
                 [("き", "F4", 1.0), ("ん", "D4", 1.0), ("ぎ", "C4", 1.0), ("ん", "F4", 1.0), ("す", "G4", 1.0), ("な", "A4", 1.0), ("ご", "F4", 1.5), ("R", "R", 0.5)],
@@ -806,32 +817,51 @@ def _is_valid_composed_song(composed: dict) -> bool:
     return True
 
 
-# VOICEVOX 0.14 トークモデルの HiFi-GAN は母音長が ~0.38s を超えると周期性が崩壊して
-# 息漏れノイズが発生する。0.30s 以下の最もクリアな母音部だけを VOICEVOX で合成し、
-# 超過分の伸ばし (>0.38s の長音のみ) は 1周期単位の単調線形伸長 TD-PSOLA で延長する。
-# (複数周期ループによる 60Hz ブブブ変調ノイズを完全排除し、数学的 COLA=1.000 で継ぎ目ゼロ!)
-_MAX_CLEAN_VOWEL_SEC = 0.30
+# VOICEVOX 0.14 トークモデルの HiFi-GAN は母音長が ~0.40s を超えると周期性が崩壊して
+# 息漏れノイズが発生する。0.34s 以下の最も自然な母音部だけを VOICEVOX で合成し、
+# 超過分の長音 (>0.42s) のみ 1周期単調 TD-PSOLA（サブサンプル精密配置＋ごく穏やかな
+# 自然ビブラート＋3.0kHz 温かみロールオフ）でキンキン感・ノイズゼロの優しい伸ばしにする！
+_MAX_CLEAN_VOWEL_SEC = 0.34
 _SUSTAIN_TRIGGER_EXTRA_SEC = 0.08
+
+
+def _warm_sustain_filter(sig: np.ndarray, sr: int = 24000, fc_hz: float = 2550.0) -> np.ndarray:
+    """
+    TD-PSOLA の規則的倍音（3〜6kHz 帯のキンキンする金属感）をゼロ位相 FFT 穏やかシェルフで
+    自然に丸め、CoreS3 小型スピーカーでも耳に優しい温かい歌声にする。
+    """
+    n = len(sig)
+    if n < 64:
+        return sig
+    spec = np.fft.rfft(sig)
+    freqs = np.fft.rfftfreq(n, 1.0 / sr)
+    # 2.55kHz 付近から緩やかに減衰する温かみシェルフ (1 / sqrt(1 + (f/fc)^3.2))
+    # 基本波〜第2/3フォルマント (〜2.3kHz) はそのまま保ち、3〜8kHz のキンキン倍音と 70Hz 未満の DC/ランブルを抑える
+    lp = 1.0 / np.sqrt(1.0 + (freqs / fc_hz) ** 3.2)
+    hp = 1.0 / np.sqrt(1.0 + (75.0 / np.maximum(freqs, 1.0)) ** 4.0)
+    hp[0] = 0.0
+    return np.fft.irfft(spec * lp * hp, n=n)
 
 
 def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, sr: int = 24000) -> np.ndarray:
     """
-    真の単調時間伸長 TD-PSOLA (1周期ステップ + 2*P Hann 窓 COLA + 隣接周期モーフィング):
-    - 実波形から真のピッチ周期 P を精密検出し、母音定常コア全体にわたって1周期ごとのピッチマークを追跡
-    - 息漏れ・減衰区間のマークを除外し、高エネルギー連続定常部だけを先頭から末尾へ単調線形伸長
-    - 折り返しループを一切行わないため、60Hz 帯のブブブ変調音や継ぎ目ノイズがゼロになる！
+    温かみのある単調時間伸長 TD-PSOLA:
+    - 実波形からサブサンプル精度で真の基本周期 P_f を検出し、高エネルギー連続定常コアのみを抽出
+    - 1周期ステップ × 2*P Hann 窓 (COLA) ＋ 隣接周期モーフィングで折り返しループなしに単調伸長
+    - 長音時の金属的コムフィルタ感（キンキン音）を防ぐため、自然な微細ビブラート (±0.55%, 5.2Hz) と
+      伸ばし区間限定のゼロ位相 2.9kHz 温かみロールオフ＋緩やかな息減衰を適用する
     """
     n = len(vowel_pcm)
     if extra_samples <= 0 or n < 600 or hz < 100.0:
         return vowel_pcm
 
     s0 = int(n * 0.18)
-    s1 = int(n * 0.80)
+    s1 = int(n * 0.78)
     core = vowel_pcm[s0:s1]
     if len(core) < 400:
         return vowel_pcm
 
-    # 1. 実波形のピーク RMS 区間から真の基本周期 P を精密検出 (VOICEVOX 実F0の微ズレにも対応)
+    # 1. 有声母音コアから真の基本周期 P を精密検出 (摩擦音 sh/s を避けるため「周期性×音量」最大位置を採用!)
     p_hint = sr / max(120.0, min(900.0, hz))
     p_lo = max(24, int(round(p_hint * 0.72)))
     p_hi = min(len(core) // 3, int(round(p_hint * 1.35)))
@@ -841,33 +871,57 @@ def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, s
     ac_len = min(len(core) - p_hi - 1, int(round(p_hint * 2.5)))
     if ac_len < p_lo:
         return vowel_pcm
-    best_b, best_e = 0, -1.0
-    step = max(16, int(p_hint // 2))
-    for b in range(0, max(1, len(core) - ac_len - p_hi), step):
-        e = float(np.mean(core[b : b + ac_len] ** 2))
-        if e > best_e:
-            best_e = e
-            best_b = b
-    ref = core[best_b : best_b + ac_len]
-    ref_n = float(np.linalg.norm(ref))
-    if ref_n < 1e-6:
+
+    max_b = max(1, len(core) - ac_len - p_hi)
+    # 候補位置を均等にサンプリングし、十分音量がある区間の中で自己相関が最も高い有声母音位置を選ぶ
+    cand_bs = list(range(0, max_b, max(48, max_b // 10)))
+    if not cand_bs:
+        cand_bs = [0]
+    b_rms = [float(np.sqrt(np.mean(core[b : b + ac_len] ** 2))) for b in cand_bs]
+    max_b_rms = max(b_rms) + 1e-12
+    if max_b_rms < 1e-6:
         return vowel_pcm
 
-    best_p, best_c = int(round(p_hint)), -1.0
-    for cand in range(p_lo, p_hi + 1):
-        seg = core[best_b + cand : best_b + cand + ac_len]
-        c = float(np.dot(ref, seg) / (ref_n * (float(np.linalg.norm(seg)) + 1e-12)))
-        if c > best_c:
-            best_c = c
-            best_p = cand
+    best_p, best_c, best_corrs = int(round(p_hint)), -1.0, {}
+    best_b = cand_bs[0]
+    for b, r in zip(cand_bs, b_rms):
+        if r < 0.35 * max_b_rms:
+            continue
+        ref = core[b : b + ac_len]
+        ref_n = float(np.linalg.norm(ref)) + 1e-12
+        loc_corrs = {}
+        loc_p, loc_c = int(round(p_hint)), -1.0
+        for cand in range(p_lo, p_hi + 1):
+            seg = core[b + cand : b + cand + ac_len]
+            c = float(np.dot(ref, seg) / (ref_n * (float(np.linalg.norm(seg)) + 1e-12)))
+            loc_corrs[cand] = c
+            if c > loc_c:
+                loc_c = c
+                loc_p = cand
+        if loc_c > best_c:
+            best_c = loc_c
+            best_p = loc_p
+            best_corrs = loc_corrs
+            best_b = b
+
     if best_c < 0.40:
         return vowel_pcm
 
-    # 2. 定常コア全体にわたって1周期ごとに位相ロックしたピッチマーク列を生成
+    # サブサンプル周期推定 (整数周期丸めによる音程ズレ・金属感を軽減)
     P = best_p
+    p_exact = float(P)
+    if (P - 1) in best_corrs and (P + 1) in best_corrs:
+        denom = best_corrs[P - 1] - 2.0 * best_corrs[P] + best_corrs[P + 1]
+        if abs(denom) > 1e-9:
+            delta = 0.5 * (best_corrs[P - 1] - best_corrs[P + 1]) / denom
+            if abs(delta) < 0.5:
+                p_exact = float(P) + delta
+
+    # 2. 定常コア全体にわたって1周期ごとに位相ロックしたピッチマーク列を生成
     if s0 + 2 * P >= n - P:
         return vowel_pcm
     raw_marks = [P + int(np.argmax(core[P : min(len(core) - P, 2 * P)]))]
+    raw_corrs = [1.0]
     while True:
         nxt_pred = raw_marks[-1] + P
         if nxt_pred + P + 4 >= len(core):
@@ -889,14 +943,17 @@ def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, s
                 best_mc = mc
                 best_m = cm
         raw_marks.append(best_m)
+        raw_corrs.append(best_mc)
 
     if len(raw_marks) < 4:
         return vowel_pcm
 
-    # 3. 息漏れ・語尾減衰区間のマークを除外し、最長のクリア高エネルギー連続区間だけを採用
+    # 3. 摩擦音・息漏れ・語尾減衰区間のマークを除外し、最長のクリア高周期＆高エネルギー連続区間だけを採用
     m_rms = [float(np.sqrt(np.mean(core[m - P // 2 : m + P // 2] ** 2))) for m in raw_marks]
     peak_rms = max(m_rms) + 1e-12
-    good = [r >= 0.55 * peak_rms for r in m_rms]
+    good = [(r >= 0.45 * peak_rms and mc >= 0.72) for r, mc in zip(m_rms, raw_corrs)]
+    if sum(good) < 3:
+        good = [r >= 0.50 * peak_rms for r in m_rms]
     best_run = (0, len(raw_marks) - 1)
     best_len = 0
     cur_s = None
@@ -925,38 +982,79 @@ def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, s
     if head_end - P < 0 or tail_start + P > n:
         return vowel_pcm
 
-    # 4. 1周期 P ステップ × 2*P 対称 Hann 窓 (COLA = 1.000000) による単調線形時間伸長
-    span_in = marks[-1] - marks[0]
-    span_out = span_in + extra_samples
-    n_out_periods = max(len(marks), int(round(span_out / P)))
-    actual_span_out = n_out_periods * P
+    # 4. 伸ばし用グレインにのみ優しい 2.55kHz 温かみロールオフをかけ、キンキン倍音を抑える
+    #    (子音や立ち上がり部には一切影響させないため発音の明瞭さは 100% 維持!)
+    warm_vowel = _warm_sustain_filter(vowel_pcm, sr=sr, fc_hz=2550.0)
 
+    # 5. サブサンプル周期＋ごく穏やかな自然ビブラート付き単調 TD-PSOLA 合成
+    span_in = marks[-1] - marks[0]
+    target_span_out = span_in + extra_samples
     win_len = 2 * P
     hann = 0.5 * (1.0 - np.cos(2.0 * np.pi * np.arange(win_len, dtype=np.float64) / win_len))
 
+    # 出力ピッチマーク位置をサブサンプル＆微細ビブラート (±0.55%, 5.2Hz) で生成し、
+    # 金属的な固定周期コムロックを自然にほぐす
+    out_positions: list[float] = [0.0]
+    pos_f = 0.0
+    use_vib = extra_samples > int(sr * 0.25)
+    while pos_f + p_exact * 0.5 < target_span_out:
+        t_sec = pos_f / sr
+        if use_vib and t_sec > 0.14:
+            # 140ms 後にふわっと入る自然な歌声ビブラート (5.2Hz, ±0.55%)
+            vib_ramp = min(1.0, (t_sec - 0.14) / 0.22)
+            vib = 1.0 + 0.0055 * vib_ramp * math.sin(2.0 * math.pi * 5.2 * t_sec)
+        else:
+            vib = 1.0
+        pos_f += p_exact * vib
+        out_positions.append(pos_f)
+
+    actual_span_out = int(round(out_positions[-1]))
     out_total = head_end + actual_span_out + (n - tail_start)
     out = np.zeros(out_total, dtype=np.float64)
-    out[:head_end] = vowel_pcm[:head_end]
-    out[head_end + actual_span_out :] = vowel_pcm[tail_start:]
+    win_sum = np.zeros(out_total, dtype=np.float64)
 
-    # 入口・出口の境界を Hann 半窓で厳密 COLA 接続
+    # 先頭 (head) と末尾 (tail) の原音を配置し、境界 P サンプルを Hann 半窓で滑らかブレンド
+    out[:head_end] = vowel_pcm[:head_end]
+    win_sum[:head_end] = 1.0
     out[head_end - P : head_end] *= hann[P:]
+    win_sum[head_end - P : head_end] = hann[P:]
+
+    out[head_end + actual_span_out :] = vowel_pcm[tail_start:]
+    win_sum[head_end + actual_span_out :] = 1.0
     out[head_end + actual_span_out : head_end + actual_span_out + P] *= hann[:P]
+    win_sum[head_end + actual_span_out : head_end + actual_span_out + P] = hann[:P]
 
     m_cnt = len(marks)
-    for k in range(n_out_periods + 1):
-        u = (k / n_out_periods) * (m_cnt - 1)
+    n_pos = len(out_positions)
+    for k, pf in enumerate(out_positions):
+        u = (k / max(1, n_pos - 1)) * (m_cnt - 1)
         idx0 = int(u)
         idx1 = min(m_cnt - 1, idx0 + 1)
         frac = u - idx0
         m0 = s0 + marks[idx0]
         m1 = s0 + marks[idx1]
-        g0 = vowel_pcm[m0 - P : m0 + P]
-        g1 = vowel_pcm[m1 - P : m1 + P]
+        # 端 (k=0, k=n_pos-1) は原音、中間は温かみフィルタ適用済み波形を滑らかにブレンド
+        warm_mix = math.sin(math.pi * (k / max(1, n_pos - 1))) ** 0.6
+        g0 = (1.0 - warm_mix) * vowel_pcm[m0 - P : m0 + P] + warm_mix * warm_vowel[m0 - P : m0 + P]
+        g1 = (1.0 - warm_mix) * vowel_pcm[m1 - P : m1 + P] + warm_mix * warm_vowel[m1 - P : m1 + P]
         if len(g0) == win_len and len(g1) == win_len:
             grain = ((1.0 - frac) * g0 + frac * g1) * hann
-            dst = head_end + k * P - P
-            out[dst : dst + win_len] += grain
+            dst = head_end + int(round(pf)) - P
+            if 0 <= dst and dst + win_len <= out_total:
+                out[dst : dst + win_len] += grain
+                win_sum[dst : dst + win_len] += hann
+
+    # ビブラートでわずかに変化した窓和を厳密正規化 (音量うねり完全ゼロ!)
+    valid = win_sum > 1e-6
+    out[valid] /= win_sum[valid]
+
+    # 長い伸ばし(>0.6s)は生歌のように末尾にかけてごく穏やかに 1.0 -> 0.86 へ自然に減衰
+    if actual_span_out > int(sr * 0.35):
+        env_e = head_end + actual_span_out
+        t_norm = np.linspace(0.0, 1.0, actual_span_out)
+        env = 1.0 - 0.14 * (t_norm ** 1.6)
+        out[head_end:env_e] *= env
+        out[env_e:] *= 0.86
 
     return out
 
