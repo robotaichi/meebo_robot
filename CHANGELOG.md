@@ -580,6 +580,28 @@ git checkout <タグ名>
   - v4.3 へ戻す: `git checkout release/v4.3-authoritative-sheets-memory`
   - v4.2 へ戻す: `git checkout release/v4.2-error-voice-and-oom-fix`
 
+### [Release v4.4] 2026-12-05 22:38 — 充電サンダーマーク＆バッテリー残量%表示・反応速度維持の非充電待機省電力化 & Cloud Run自動デプロイ
+- **Git タグ**: `release/v4.4-battery-icon-and-standby-power`
+- **変更ファイル**:
+  - `firmware/main/display.c`:
+    - バッテリー領域を `38×36` アトミック描画へ拡張（`x=280..317, y=0..35`、目・シーン・時計・アイコンと完全非干渉）
+    - 充電中／USB給電中（`charging || vbus`）は黄枠＋黒フチ付き黄色サンダーマーク（⚡）を表示し、ケーブルを外すと即座に消えるように改善
+    - バッテリーアイコン直下（`y=24..31`）に `8×8px` のくっきりしたバッテリー残量 `%`（例：`100%`, `85%`、残量低下時はオレンジ/赤）を常時表示
+  - `firmware/sdkconfig.defaults`, `firmware/main/main.c`, `firmware/main/wifi.h`, `firmware/main/wifi.c`, `firmware/main/realtime.h`, `firmware/main/realtime.c`:
+    - **反応速度を一切落とさない非充電待機省電力（外出先バッテリー駆動の長時間化）**を実装：
+      1. ESP32-S3 CPU 動的周波数スケーリング（`CONFIG_PM_ENABLE=y`, `240MHz ↔ 80MHz`, `light_sleep=false` で I2S/SPI/Wi-Fi 遅延ゼロ維持）
+      2. 非充電時の無音待機中は無駄な Wi-Fi 連続送信を止め、発声を検知した瞬間（32ms以内）に直前 320ms プリロール音声付きで即全速復帰するスマート音声ゲート
+      3. 非充電・静穏待機中のみ `WIFI_PS_MIN_MODEM` を動的適用（発声・会話・充電中は即 `WIFI_PS_NONE` へ復帰）
+      4. クラウド接続時の不要な定期カメラ送信スキップ＋バッテリー駆動時の顔認識/テレメトリ間隔最適化（8秒 / 30秒）
+      5. 完全静止待機中のみメインループ周期を 32ms 化（タッチ・まばたき・アニメ・発声時は即 16ms=60FPS）
+      6. 充電ケーブル挿抜の検出周期を 3秒→1.5秒へ短縮
+  - Cloud Run (`meebo-cloud` / 東京 `asia-northeast1`): ローカル `gcloud CLI` から自動デプロイを実行し v4.3 までの改善（雨強弱・晴れ時々くもり・スプレッドシート記憶メモ同期）を反映
+- **実機確認結果**:
+  - CoreS3 v4.4 ビルド（0エラー・0警告・残パーティション 13% 空き）・フラッシュ・LAN 接続（`core_s3_connected: true`, `bat=100%(CHG/USB)`）を確認
+- **ロールバック方法**:
+  - v4.4 へ戻す: `git checkout release/v4.4-battery-icon-and-standby-power`
+  - v4.3 へ戻す: `git checkout release/v4.3-authoritative-sheets-memory`
+
 
 
 

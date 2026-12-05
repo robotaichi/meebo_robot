@@ -148,9 +148,10 @@ static byte_ring_t       s_up_ring;
 static byte_ring_t       s_stream_up_ring; // Silero VAD 常時自動聞き取り用 (64KB)
 static volatile bool     s_up_speech_end_pending = false;
 
-// カメラ送信制御
+// カメラ送信制御 & バッテリー省電力フラグ
 static volatile bool     s_cam_enabled = false;
 static volatile bool     s_face_reg_req = false;
+static volatile bool     s_on_battery = false;
 
 // メインループ通知用イベントキュー
 static QueueHandle_t     s_ev_queue = NULL;
@@ -656,7 +657,8 @@ static void realtime_conn_task(void *pv)
         int64_t now_ms = esp_timer_get_time() / 1000;
         if (s_ws_connected) {
             disconnected_since_ms = 0;
-            if (!was_ws_connected || (now_ms - last_telemetry_ms) >= 10000) {
+            int64_t tel_interval_ms = s_on_battery ? 30000 : 10000;
+            if (!was_ws_connected || (now_ms - last_telemetry_ms) >= tel_interval_ms) {
                 send_device_telemetry();
                 last_telemetry_ms = now_ms;
                 was_ws_connected = true;
@@ -865,7 +867,7 @@ static void realtime_tx_task(void *pv)
             vTaskDelay(1);
             continue;
         }
-        vTaskDelay(pdMS_TO_TICKS(10));
+        vTaskDelay(pdMS_TO_TICKS(s_on_battery ? 20 : 10));
     }
 }
 
@@ -875,7 +877,7 @@ static void realtime_cam_task(void *pv)
     int64_t last_sent_ms = 0;
     while (1) {
         if (!camera_module_is_ready() || !s_ws_connected) {
-            vTaskDelay(pdMS_TO_TICKS(200));
+            vTaskDelay(pdMS_TO_TICKS(250));
             continue;
         }
 
@@ -892,8 +894,14 @@ static void realtime_cam_task(void *pv)
             continue;
         }
 
+        // 24時間クラウド接続時は顔認識なしのため定期カメラ送信を省略（電池＆外出ギガを大幅節約）
+        if (s_using_cloud) {
+            vTaskDelay(pdMS_TO_TICKS(300));
+            continue;
+        }
+
         int64_t now_ms = esp_timer_get_time() / 1000;
-        int64_t interval_ms = s_using_remote ? FACE_CHECK_INTERVAL_REMOTE_MS : FACE_CHECK_INTERVAL_MS;
+        int64_t interval_ms = s_on_battery ? 8000 : (s_using_remote ? FACE_CHECK_INTERVAL_REMOTE_MS : FACE_CHECK_INTERVAL_MS);
         if (s_cam_enabled && !g_speaking && (now_ms - last_sent_ms) >= interval_ms) {
             last_sent_ms = now_ms;
             uint8_t *jpg = NULL;
@@ -903,7 +911,7 @@ static void realtime_cam_task(void *pv)
                 free(jpg);
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(s_on_battery ? 250 : 100));
     }
 }
 
@@ -1046,6 +1054,11 @@ void realtime_barge_in(void)
 void realtime_set_camera_enabled(bool enabled)
 {
     s_cam_enabled = enabled;
+}
+
+void realtime_set_battery_mode(bool on_battery)
+{
+    s_on_battery = on_battery;
 }
 
 void realtime_request_face_register(void)

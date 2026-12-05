@@ -44,4 +44,10 @@ const char* wifi_get_ip(void);
  */
 void wifi_reconnect_force(int ssid_num);
 
+/**
+ * @brief バッテリー待機時の WiFi Modem Sleep (WIFI_PS_MIN_MODEM) を動的に切替えます。
+ *        通話・発話・音声送信時は false (WIFI_PS_NONE) にして遅延ゼロを維持します。
+ */
+void wifi_set_power_save(bool enable);
+
 #endif // WIFI_H

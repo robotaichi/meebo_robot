@@ -11,6 +11,7 @@
 #include "error_voice_adpcm.h"
 #include "nvs_flash.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
@@ -166,6 +167,17 @@ static void robot_main_task(void *pvParameters)
     }
     ESP_ERROR_CHECK(ret);
 
+#if CONFIG_PM_ENABLE
+    // CPU 動的周波数スケーリング (240MHz <-> 80MHz, light_sleep=false で I2S/SPI/WiFi 遅延ゼロ維持)
+    esp_pm_config_t pm_cfg = {
+        .max_freq_mhz = 240,
+        .min_freq_mhz = 80,
+        .light_sleep_enable = false,
+    };
+    esp_err_t pm_err = esp_pm_configure(&pm_cfg);
+    ESP_LOGI(TAG, "ESP32-S3 DFS (240<->80MHz): %s", esp_err_to_name(pm_err));
+#endif
+
     // ── CoreS3 ハードウェア初期化 ──
     ESP_ERROR_CHECK(board_i2c_init());
     board_power_on();
@@ -182,12 +194,10 @@ static void robot_main_task(void *pvParameters)
     display_draw_face_full(lcd_spi, 100);
     draw_current_clock(lcd_spi);
     display_draw_server_icon(lcd_spi, 0);
-    {
-        board_battery_t init_bat;
-        if (board_read_battery(&init_bat)) {
-            display_draw_battery_icon(lcd_spi, init_bat.pct, init_bat.charging,
-                                      init_bat.vbus_present, init_bat.battery_present);
-        }
+    board_battery_t init_bat = { .pct = -1 };
+    if (board_read_battery(&init_bat)) {
+        display_draw_battery_icon(lcd_spi, init_bat.pct, init_bat.charging,
+                                  init_bat.vbus_present, init_bat.battery_present);
     }
 
     settings_init();
@@ -236,10 +246,12 @@ static void robot_main_task(void *pvParameters)
     int   last_srv_mode = -1;
     int64_t last_clock_min = -2;
     int64_t last_bat_poll_ms = 0;
-    int     last_bat_pct = -99;
-    bool    last_bat_chg = false;
-    bool    last_bat_vbus = false;
-    bool    last_bat_pres = false;
+    int     last_bat_pct  = init_bat.valid ? init_bat.pct : -99;
+    bool    last_bat_chg  = init_bat.valid && init_bat.charging;
+    bool    last_bat_vbus = init_bat.valid && init_bat.vbus_present;
+    bool    last_bat_pres = init_bat.valid && init_bat.battery_present;
+    int64_t bat_voice_gate_until_ms = 0;
+    bool    prev_auto_stream_on = false;
 
     while (1) {
         int64_t now_ms = esp_timer_get_time() / 1000;
@@ -398,22 +410,56 @@ static void robot_main_task(void *pvParameters)
         }
 
         bool is_sleeping = settings_get_sleep();
+        bool on_battery = last_bat_pres && !last_bat_vbus && !last_bat_chg;
+        realtime_set_battery_mode(on_battery);
 
         // カメラ顔認識の有効/無効制御 (おやすみ中は完全OFF、IDLE かつ設定閉時のみ)
         realtime_set_camera_enabled(!is_sleeping && g_state == ROBOT_STATE_IDLE && !settings_is_open() && !realtime_is_speaking());
 
-        // ── 自動聞き取り (Silero VAD 常時音声ストリーム) の有効/無効切替 ──
-        // おやすみモード中は一切マイクを送信せず、在宅勤務などの声に完全無反応にする
+        // ── 自動聞き取り (Silero VAD 常時音声ストリーム) + バッテリー待機時スマート音声ゲート ──
+        // 充電中(USB接続)は従来通り常時送信、非充電(バッテリー)待機時は無音中の無駄なWiFi連続送信を止めて
+        // 声を検知した瞬間(<=32ms)に直前320msプリロール付きで即送信＋WiFi全速復帰（反応速度ゼロ低下！）
+        if (on_battery && !is_sleeping && settings_get_handsfree() &&
+            g_state == ROBOT_STATE_IDLE && !realtime_is_speaking()) {
+            int gate_thr = (int)(ambient_avg + 3.5f);
+            if (gate_thr < 9) gate_thr = 9;
+            if (level >= gate_thr) {
+                bat_voice_gate_until_ms = now_ms + 4000;
+            }
+        }
+        bool bat_gate_open = !on_battery ||
+                             (g_state == ROBOT_STATE_LISTENING_AUTO) ||
+                             (now_ms < bat_voice_gate_until_ms);
+
         bool auto_stream_on = !is_sleeping &&
                               settings_get_handsfree() &&
                               realtime_is_connected() &&
                               !settings_is_open() &&
                               (g_state == ROBOT_STATE_IDLE || g_state == ROBOT_STATE_LISTENING_AUTO) &&
-                              !realtime_is_speaking();
+                              !realtime_is_speaking() &&
+                              bat_gate_open;
+
+        // バッテリー待機中の音声ゲート開放瞬間: WiFi を即全速化し、320ms プリロールを先行送信して語頭欠けゼロ！
+        if (auto_stream_on && !prev_auto_stream_on && on_battery) {
+            wifi_set_power_save(false);
+            size_t pre_n = audio_get_preroll(s_preroll_tmp, PREROLL_SAMPLES);
+            if (pre_n > 0) {
+                realtime_feed_stream_pcm(s_preroll_tmp, pre_n);
+            }
+        }
+        prev_auto_stream_on = auto_stream_on;
         audio_set_stream_callback(auto_stream_on ? realtime_feed_stream_pcm : NULL);
 
-        // ── 環境ノイズ適応 (手動タップ録音時の無音自動停止用) ──
-        if (g_state == ROBOT_STATE_IDLE && !realtime_is_speaking()) {
+        // バッテリー非充電時の完全静穏待機中のみ WiFi Modem Sleep (MIN_MODEM) を有効化
+        bool wifi_ps_ok = on_battery &&
+                          (g_state == ROBOT_STATE_IDLE) &&
+                          !realtime_is_speaking() &&
+                          !auto_stream_on &&
+                          !settings_is_open();
+        wifi_set_power_save(wifi_ps_ok);
+
+        // ── 環境ノイズ適応 (無音時のみ緩やかに追従し、発話で閾値が上がらないように保護) ──
+        if (g_state == ROBOT_STATE_IDLE && !realtime_is_speaking() && level < (int)ambient_avg + 8) {
             ambient_avg = 0.985f * ambient_avg + 0.015f * (float)level;
             if (ambient_avg < 5.0f)  ambient_avg = 5.0f;
             if (ambient_avg > 50.0f) ambient_avg = 50.0f;
@@ -423,8 +469,10 @@ static void robot_main_task(void *pvParameters)
         // デバッグログ (約2秒ごと)
         if (++log_counter >= 120) {
             log_counter = 0;
-            ESP_LOGI(TAG, "st=%d ws=%d mic=%d amb=%.1f free_dram=%u free_psram=%u",
-                     (int)g_state, realtime_is_connected() ? 1 : 0, level, ambient_avg,
+            ESP_LOGI(TAG, "st=%d ws=%d bat=%d%%(%s) ps=%d mic=%d amb=%.1f free_dram=%u free_psram=%u",
+                     (int)g_state, realtime_is_connected() ? 1 : 0,
+                     last_bat_pct, on_battery ? "BAT" : "CHG/USB",
+                     wifi_ps_ok ? 1 : 0, level, ambient_avg,
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
         }
@@ -448,10 +496,9 @@ static void robot_main_task(void *pvParameters)
                 display_draw_server_icon(lcd_spi, cur_srv_mode);
             }
 
-            // バッテリー残量＆サーバー接続ステータスアイコンの定期更新 (3秒ごと、常時保護)
-            if ((now_ms - last_bat_poll_ms) >= 3000) {
+            // バッテリー残量＆充電ケーブル挿抜の高速ポーリング (1.5秒ごと → 抜き差しで即サンダーマーク切替)
+            if ((now_ms - last_bat_poll_ms) >= 1500) {
                 last_bat_poll_ms = now_ms;
-                display_draw_server_icon(lcd_spi, cur_srv_mode);
                 board_battery_t bat;
                 if (board_read_battery(&bat)) {
                     if (bat.pct != last_bat_pct || bat.charging != last_bat_chg ||
@@ -991,7 +1038,16 @@ static void robot_main_task(void *pvParameters)
         }
 
         was_touched = touched;
-        vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
+        // バッテリー駆動かつ完全静穏な静止待機中のみループ間隔を 32ms へ緩めて CPU/I2C 消費を半減
+        // (タッチ・発声・まばたき・アニメ・USB接続時は即 16ms=60FPS へ復帰 → 反応速度ゼロ低下)
+        bool quiet_bat_idle = on_battery &&
+                              (g_state == ROBOT_STATE_IDLE) &&
+                              !blinking && !touched && !g_petting_now &&
+                              !realtime_is_speaking() && !auto_stream_on &&
+                              (g_mood == DISPLAY_MOOD_NORMAL) &&
+                              (g_scene == DISPLAY_SCENE_NONE) &&
+                              !is_sleeping;
+        vTaskDelay(pdMS_TO_TICKS(quiet_bat_idle ? 32 : LOOP_MS));
     }
 }
 

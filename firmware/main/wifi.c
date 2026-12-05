@@ -25,6 +25,7 @@ static int s_retry_num = 0;
 
 // ── WiFi 状態管理 ──
 static volatile bool s_wifi_connected = false;
+static volatile bool s_wifi_ps_enabled = false;
 static const char *s_current_ssid = "Offline";
 static char s_ip_str[20] = "";
 static spi_device_handle_t s_lcd_spi = NULL;
@@ -53,10 +54,10 @@ static void event_handler(void* arg, esp_event_base_t event_base,
         s_retry_num = 0;
         s_wifi_connected = true;
 
-        // WiFi 省電力モードを無効化: listen interval=307ms のスリープが HTTP ストリーミングを
-        // 最大 307ms ブロックし、DMA バッファ(64ms)が枯渇して音声が途切れるため
+        // 接続直後は即時応答のため WIFI_PS_NONE (バッテリー待機時は main.c から動的に MIN_MODEM へ切替)
         esp_wifi_set_ps(WIFI_PS_NONE);
-        ESP_LOGI(TAG, "WiFi Power Save disabled (WIFI_PS_NONE)");
+        s_wifi_ps_enabled = false;
+        ESP_LOGI(TAG, "WiFi Power Save initialized (WIFI_PS_NONE)");
 
         if (!esp_sntp_enabled()) {
             ESP_LOGI(TAG, "SNTP を起動して時刻同期を開始します...");
@@ -93,6 +94,17 @@ int wifi_get_rssi(void)
 const char* wifi_get_ip(void)
 {
     return s_wifi_connected ? s_ip_str : "";
+}
+
+void wifi_set_power_save(bool enable)
+{
+    if (!s_wifi_connected) return;
+    if (s_wifi_ps_enabled == enable) return;
+    esp_err_t err = esp_wifi_set_ps(enable ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+    if (err == ESP_OK) {
+        s_wifi_ps_enabled = enable;
+        ESP_LOGI(TAG, "WiFi PS -> %s", enable ? "MIN_MODEM (battery standby)" : "NONE (active)");
+    }
 }
 
 static bool wifi_wait_with_animation(spi_device_handle_t spi, int *anim_step)
