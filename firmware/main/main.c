@@ -150,7 +150,8 @@ static void draw_current_clock(spi_device_handle_t spi)
     bool valid = (now > 1700000000);
     struct tm tm_now;
     localtime_r(&now, &tm_now);
-    display_draw_clock(spi, tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec, valid);
+    display_draw_clock(spi, tm_now.tm_mon + 1, tm_now.tm_mday, tm_now.tm_wday,
+                       tm_now.tm_hour, tm_now.tm_min, valid);
 }
 
 static void robot_main_task(void *pvParameters)

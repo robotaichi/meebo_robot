@@ -64,8 +64,8 @@ void display_draw_string(spi_device_handle_t spi, int x, int y, const char *str,
 // text: 表示するメッセージ。NULL の場合は吹き出し領域をクリアして消去。
 void display_draw_balloon(spi_device_handle_t spi, const char *text);
 
-// ── リアルタイム時刻表示 (画面上部 x=4..87, y=2..20 — 録音赤丸の左・アイコン非干渉) ──
-void display_draw_clock(spi_device_handle_t spi, int hour, int min, int sec, bool valid);
+// ── リアルタイム日時・曜日表示 (画面左上 x=4..87, y=2..32 — 録音赤丸の左・目/アイコン非干渉) ──
+void display_draw_clock(spi_device_handle_t spi, int month, int day, int wday, int hour, int min, bool valid);
 
 // ── タイマー / ストップウォッチ ミニバッジ (画面上部中央 x=114..213, y=2..20) ──
 // mode: 0=非表示クリア, 1=タイマー(シアン), 2=ストップウォッチ(ライム)

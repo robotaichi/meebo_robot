@@ -635,6 +635,18 @@ git checkout <タグ名>
   - v5.0 へ戻す: `git checkout release/v5.0-robust-scheduler-timer-alarm`
   - v4.4.1 へ戻す: `git checkout release/v4.4.1-battery-pct-inside-icon`
 
+### [Release v5.0.1] 2026-12-05 22:57 — 左上に日付＋曜日追加・バッテリー内数字のボールド大型化（%削除）& Cloud Run v5.0 デプロイ修正
+- **Git タグ**: `release/v5.0.1-date-wday-and-bold-battery`
+- **変更ファイル**:
+  - `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/main.c`, `firmware/main/settings.c`:
+    - 画面左上の時計表示を `HH:MM`（1行目）＋ `MM/DD(曜)`（2行目、漢字8×8ビットマップで土=水色・日=薄赤）へ拡張（シーン背景の上でも `y<36` で常時保護合成）
+    - バッテリーアイコン内の `%` 記号を削除し、代わりに太く大きい `6×9px` ボールド数字（例：`100`, `85`）＋充電中サンダーマーク（⚡）で視認性を大幅向上
+  - `cloud_server/Dockerfile`, `cloud_server/scheduler.py`:
+    - Dockerfile に `scheduler.py` を追加し、コンテナ内 SQLite パスを `/tmp/meebo_cloud_scheduler.db` へ統一して Cloud Run 東京へデプロイ完了
+- **ロールバック方法**:
+  - v5.0.1 へ戻す: `git checkout release/v5.0.1-date-wday-and-bold-battery`
+  - v5.0 へ戻す: `git checkout release/v5.0-robust-scheduler-timer-alarm`
+
 
 
 

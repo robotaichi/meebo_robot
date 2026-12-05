@@ -1218,9 +1218,11 @@ static void spi_blit(spi_device_handle_t spi, int x0, int y0, int w, int h, cons
 
 static bool s_clock_inited = false;
 static bool s_clock_valid  = false;
+static int  s_clock_mon    = 1;
+static int  s_clock_day    = 1;
+static int  s_clock_wday   = 0;
 static int  s_clock_h      = 0;
 static int  s_clock_m      = 0;
-static int  s_clock_s      = 0;
 
 static void canvas_draw_ascii_scaled(uint16_t *buf, int cw, int ch,
                                      int x0, int y0, const char *str,
@@ -1244,45 +1246,86 @@ static void canvas_draw_ascii_scaled(uint16_t *buf, int cw, int ch,
     }
 }
 
+static void canvas_draw_wday_kanji8x8(uint16_t *buf, int cw, int ch,
+                                      int x0, int y0, int wday, uint16_t fg_be)
+{
+    // 日(0), 月(1), 火(2), 水(3), 木(4), 金(5), 土(6) のくっきり 8x8 ビットマップ (MSB=左端)
+    static const uint8_t k_wday_bmp[7][8] = {
+        {0x7E, 0x42, 0x42, 0x7E, 0x42, 0x42, 0x7E, 0x00}, // 日
+        {0x3E, 0x22, 0x3E, 0x22, 0x3E, 0x22, 0x42, 0x86}, // 月
+        {0x10, 0x92, 0x54, 0x10, 0x10, 0x28, 0x44, 0x82}, // 火
+        {0x10, 0x12, 0xF4, 0x18, 0x28, 0x44, 0x92, 0x30}, // 水
+        {0x10, 0x10, 0xFE, 0x10, 0x38, 0x54, 0x92, 0x10}, // 木
+        {0x10, 0x28, 0x44, 0xBE, 0x10, 0x7C, 0x54, 0xFE}, // 金
+        {0x10, 0x10, 0x7C, 0x10, 0x10, 0x10, 0xFE, 0x00}, // 土
+    };
+    if (wday < 0 || wday > 6) wday = 0;
+    for (int r = 0; r < 8; r++) {
+        uint8_t row = k_wday_bmp[wday][r];
+        for (int c = 0; c < 8; c++) {
+            if ((row >> (7 - c)) & 1) {
+                canvas_rect(buf, cw, ch, x0 + c, y0 + r, 1, 1, fg_be);
+            }
+        }
+    }
+}
+
 static void overlay_clock_on_canvas(uint16_t *buf, int cw, int ch,
                                     int ox, int oy, bool draw_bg)
 {
     if (!s_clock_inited) return;
     if (draw_bg) {
-        // シーン背景の上でもくっきり読める左詰めスリム角丸ダークバッジ (x=4..87, y=2..20)
-        canvas_rect(buf, cw, ch, 5 - ox, 2 - oy, 82, 19, 0x0000);
-        canvas_rect(buf, cw, ch, 4 - ox, 3 - oy, 84, 17, 0x0000);
+        // シーン背景の上でもくっきり読める左上角丸ダークバッジ (x=4..87, y=2..32)
+        canvas_rect(buf, cw, ch, 5 - ox, 2 - oy, 82, 31, 0x0000);
+        canvas_rect(buf, cw, ch, 4 - ox, 3 - oy, 84, 29, 0x0000);
     }
     if (s_clock_valid) {
         char hm[8];
         snprintf(hm, sizeof(hm), "%02d:%02d", s_clock_h % 24, s_clock_m % 60);
-        // 時:分 のみ左詰めでくっきり scale=2 (16px高、秒非表示で省電力＆すっきり表示)
+        // 1行目: 時:分 (scale=2, 16px高, 左詰め)
         canvas_draw_ascii_scaled(buf, cw, ch, 6 - ox, 3 - oy, hm, 2, to_be565(0xE7FF));
+
+        // 2行目: 月/日(曜) — 例: 12/05(土) (8x8 くっきり表示、土=水色 / 日=薄赤)
+        char md[8];
+        snprintf(md, sizeof(md), "%02d/%02d", s_clock_mon, s_clock_day);
+        uint16_t c_date = to_be565(0xCE7F);
+        uint16_t c_par  = to_be565(0x9CF3);
+        uint16_t c_wday = (s_clock_wday == 6) ? to_be565(0x5DFF)
+                        : (s_clock_wday == 0) ? to_be565(0xFBAE)
+                        : c_date;
+        int dx = 10 - ox;
+        int dy = 22 - oy;
+        canvas_draw_ascii_scaled(buf, cw, ch, dx, dy, md, 1, c_date);           // 40px
+        canvas_draw_ascii_scaled(buf, cw, ch, dx + 41, dy, "(", 1, c_par);      // 8px
+        canvas_draw_wday_kanji8x8(buf, cw, ch, dx + 49, dy, s_clock_wday, c_wday); // 8px
+        canvas_draw_ascii_scaled(buf, cw, ch, dx + 58, dy, ")", 1, c_par);      // 8px
     } else {
         canvas_draw_ascii_scaled(buf, cw, ch, 6 - ox, 3 - oy, "--:--", 2, to_be565(COLOR_GRAY));
+        canvas_draw_ascii_scaled(buf, cw, ch, 14 - ox, 22 - oy, "--/--", 1, to_be565(COLOR_GRAY));
     }
 }
 
 static void display_draw_clock_internal(spi_device_handle_t spi)
 {
     if (!s_clock_inited) return;
-    // 84x19 キャンバス一括転送 (x=4..87, y=2..20 -> 1596px <= 3600px, ちらつき 0%)
-    const int cw = 84, ch = 19;
+    // 84x31 キャンバス一括転送 (x=4..87, y=2..32 -> 2604px <= 3600px, ちらつき 0%)
+    const int cw = 84, ch = 31;
     memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
     overlay_clock_on_canvas(s_think_eye_canvas, cw, ch, 4, 2, false);
     spi_blit(spi, 4, 2, cw, ch, s_think_eye_canvas);
 }
 
-void display_draw_clock(spi_device_handle_t spi, int hour, int min, int sec, bool valid)
+void display_draw_clock(spi_device_handle_t spi, int month, int day, int wday, int hour, int min, bool valid)
 {
-    (void)sec;
-    // 画面左上詰め (x=4..87, y=2..20 — 録音赤丸 x=92..109、おやすみZzz x=148..215、サーバーアイコン x>=222 と完全非干渉!)
+    // 画面左上詰め (x=4..87, y=2..32 — 録音赤丸 x=92..109、左目 y>=56、サーバーアイコン x>=222 と完全非干渉!)
     lcd_lock();
     s_clock_inited = true;
     s_clock_valid  = valid;
+    s_clock_mon    = month;
+    s_clock_day    = day;
+    s_clock_wday   = wday;
     s_clock_h      = hour;
     s_clock_m      = min;
-    s_clock_s      = 0;
     display_draw_clock_internal(spi);
     lcd_unlock();
 }
@@ -1364,28 +1407,28 @@ void display_draw_server_icon(spi_device_handle_t spi, int mode)
     lcd_unlock();
 }
 
-// ── バッテリーアイコン内表示用のくっきり 5x7 ピクセルフォント ('0'-'9', '%', 'U', 'S', 'B') ──
-static const uint8_t *get_bat_glyph5x7(char c, int *out_w)
+// ── バッテリーアイコン内表示用の大きく太い 6x9 ボールド数字フォント ('0'-'9', 'U','S','B' — %なしで見やすく!) ──
+static const uint8_t *get_bat_glyph6x9(char c, int *out_w)
 {
-    static const uint8_t g_0[7] = {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E};
-    static const uint8_t g_1[7] = {0x04, 0x06, 0x04, 0x04, 0x04, 0x04, 0x0E}; // 幅3px寄り
-    static const uint8_t g_2[7] = {0x0E, 0x11, 0x10, 0x0C, 0x02, 0x01, 0x1F};
-    static const uint8_t g_3[7] = {0x0E, 0x11, 0x10, 0x0C, 0x10, 0x11, 0x0E};
-    static const uint8_t g_4[7] = {0x08, 0x0C, 0x0A, 0x09, 0x1F, 0x08, 0x08};
-    static const uint8_t g_5[7] = {0x1F, 0x01, 0x0F, 0x10, 0x10, 0x11, 0x0E};
-    static const uint8_t g_6[7] = {0x0E, 0x01, 0x0F, 0x11, 0x11, 0x11, 0x0E};
-    static const uint8_t g_7[7] = {0x1F, 0x10, 0x08, 0x04, 0x04, 0x04, 0x04};
-    static const uint8_t g_8[7] = {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E};
-    static const uint8_t g_9[7] = {0x0E, 0x11, 0x11, 0x1E, 0x10, 0x08, 0x06};
-    static const uint8_t g_p[7] = {0x13, 0x13, 0x08, 0x04, 0x02, 0x19, 0x19}; // '%'
-    static const uint8_t g_U[7] = {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
-    static const uint8_t g_S[7] = {0x0E, 0x11, 0x01, 0x0E, 0x10, 0x11, 0x0E};
-    static const uint8_t g_B[7] = {0x0F, 0x11, 0x11, 0x0F, 0x11, 0x11, 0x0F};
+    // MSB(bit5)=左端 .. bit0=右端 (6px幅, '1'のみ5px幅)
+    static const uint8_t g_0[9] = {0x1E, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x1E};
+    static const uint8_t g_1[9] = {0x0C, 0x1C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E};
+    static const uint8_t g_2[9] = {0x1E, 0x33, 0x03, 0x06, 0x0C, 0x18, 0x30, 0x33, 0x3F};
+    static const uint8_t g_3[9] = {0x1E, 0x33, 0x03, 0x03, 0x1E, 0x03, 0x03, 0x33, 0x1E};
+    static const uint8_t g_4[9] = {0x06, 0x0E, 0x1E, 0x36, 0x36, 0x3F, 0x06, 0x06, 0x06};
+    static const uint8_t g_5[9] = {0x3F, 0x30, 0x30, 0x3E, 0x03, 0x03, 0x03, 0x33, 0x1E};
+    static const uint8_t g_6[9] = {0x1E, 0x33, 0x30, 0x3E, 0x33, 0x33, 0x33, 0x33, 0x1E};
+    static const uint8_t g_7[9] = {0x3F, 0x33, 0x03, 0x06, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C};
+    static const uint8_t g_8[9] = {0x1E, 0x33, 0x33, 0x33, 0x1E, 0x33, 0x33, 0x33, 0x1E};
+    static const uint8_t g_9[9] = {0x1E, 0x33, 0x33, 0x33, 0x1F, 0x03, 0x03, 0x33, 0x1E};
+    static const uint8_t g_U[9] = {0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x1E};
+    static const uint8_t g_S[9] = {0x1E, 0x33, 0x30, 0x1C, 0x06, 0x03, 0x03, 0x33, 0x1E};
+    static const uint8_t g_B[9] = {0x3E, 0x33, 0x33, 0x33, 0x3E, 0x33, 0x33, 0x33, 0x3E};
 
-    *out_w = 5;
+    *out_w = 6;
     switch (c) {
         case '0': return g_0;
-        case '1': *out_w = 4; return g_1;
+        case '1': *out_w = 5; return g_1;
         case '2': return g_2;
         case '3': return g_3;
         case '4': return g_4;
@@ -1394,7 +1437,6 @@ static const uint8_t *get_bat_glyph5x7(char c, int *out_w)
         case '7': return g_7;
         case '8': return g_8;
         case '9': return g_9;
-        case '%': return g_p;
         case 'U': return g_U;
         case 'S': return g_S;
         case 'B': return g_B;
@@ -1407,7 +1449,7 @@ static int measure_bat_text_w(const char *s)
     int w = 0;
     for (int i = 0; s[i]; i++) {
         int gw = 0;
-        get_bat_glyph5x7(s[i], &gw);
+        get_bat_glyph6x9(s[i], &gw);
         if (i > 0) w += 1;
         w += gw;
     }
@@ -1417,17 +1459,16 @@ static int measure_bat_text_w(const char *s)
 static void draw_bat_text(uint16_t *buf, int cw, int ch, int x0, int y0,
                           const char *s, uint16_t fg_be, uint16_t outline_be)
 {
-    // 1px 黒フチ付きで緑/オレンジ/暗背景の境界上でもクッキリ読めるように描画
+    // 1px 黒フチ付き 6x9 ボールド数字（%記号なしで大きくクッキリ表示！）
     int cx = x0;
     for (int i = 0; s[i]; i++) {
         int gw = 0;
-        const uint8_t *g = get_bat_glyph5x7(s[i], &gw);
+        const uint8_t *g = get_bat_glyph6x9(s[i], &gw);
         if (g) {
-            int col_off = (gw == 4) ? 1 : 0;
-            // アウトライン (上下左右)
-            for (int r = 0; r < 7; r++) {
+            int msb = (gw == 5) ? 4 : 5;
+            for (int r = 0; r < 9; r++) {
                 for (int c = 0; c < gw; c++) {
-                    if ((g[r] >> (c + col_off)) & 1) {
+                    if ((g[r] >> (msb - c)) & 1) {
                         int px = cx + c, py = y0 + r;
                         canvas_rect(buf, cw, ch, px - 1, py, 1, 1, outline_be);
                         canvas_rect(buf, cw, ch, px + 1, py, 1, 1, outline_be);
@@ -1442,12 +1483,12 @@ static void draw_bat_text(uint16_t *buf, int cw, int ch, int x0, int y0,
     cx = x0;
     for (int i = 0; s[i]; i++) {
         int gw = 0;
-        const uint8_t *g = get_bat_glyph5x7(s[i], &gw);
+        const uint8_t *g = get_bat_glyph6x9(s[i], &gw);
         if (g) {
-            int col_off = (gw == 4) ? 1 : 0;
-            for (int r = 0; r < 7; r++) {
+            int msb = (gw == 5) ? 4 : 5;
+            for (int r = 0; r < 9; r++) {
                 for (int c = 0; c < gw; c++) {
-                    if ((g[r] >> (c + col_off)) & 1) {
+                    if ((g[r] >> (msb - c)) & 1) {
                         canvas_rect(buf, cw, ch, cx + c, y0 + r, 1, 1, fg_be);
                     }
                 }
@@ -1529,22 +1570,23 @@ void display_draw_battery_icon(spi_device_handle_t spi, int pct, bool charging, 
         if (fill_w > 0) {
             canvas_rect(s_think_eye_canvas, cw, ch, 3, 5, fill_w, 13, fill_col);
         }
-        snprintf(pct_str, sizeof(pct_str), "%d%%", pct);
+        // % 記号なしで大きく見やすく数字のみ表示 (例: "100", "85")
+        snprintf(pct_str, sizeof(pct_str), "%d", pct);
     } else if (vbus) {
         canvas_rect(s_think_eye_canvas, cw, ch, 3, 5, 32, 13, c_cyan);
         snprintf(pct_str, sizeof(pct_str), "USB");
     }
 
-    // バッテリーアイコン内部 (x=3..34, 幅32) に残量% (+ 充電時は右横に⚡サンダーマーク) を中央配置
+    // バッテリーアイコン内部 (x=3..34, 幅32, y=5..17, 高13) に 6x9 ボールド数字 (+ 充電時は⚡) を中央配置
     int text_w = pct_str[0] ? measure_bat_text_w(pct_str) : 0;
     if (show_bolt) {
         const int bolt_w = 7;
-        int gap = (text_w > 20) ? 1 : 2;
+        int gap = 2;
         int total_w = text_w + (text_w > 0 ? gap : 0) + bolt_w;
         int start_x = 3 + (32 - total_w) / 2;
         if (start_x < 3) start_x = 3;
         if (text_w > 0) {
-            draw_bat_text(s_think_eye_canvas, cw, ch, start_x, 8, pct_str, c_white, c_black);
+            draw_bat_text(s_think_eye_canvas, cw, ch, start_x, 7, pct_str, c_white, c_black);
         }
         int bx = start_x + text_w + (text_w > 0 ? gap : 0);
         // 黒フチ付き黄色サンダーマーク (⚡)
@@ -1555,7 +1597,7 @@ void display_draw_battery_icon(spi_device_handle_t spi, int pct, bool charging, 
         draw_mini_bolt(s_think_eye_canvas, cw, ch, bx, 6, c_yellow);
     } else if (text_w > 0) {
         int start_x = 3 + (32 - text_w) / 2;
-        draw_bat_text(s_think_eye_canvas, cw, ch, start_x, 8, pct_str, c_white, c_black);
+        draw_bat_text(s_think_eye_canvas, cw, ch, start_x, 7, pct_str, c_white, c_black);
     }
 
     spi_blit(spi, 279, 0, cw, ch, s_think_eye_canvas);
@@ -2198,8 +2240,8 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
     #undef SKY_CIRC
     #undef SKY_LINE
 
-    // シーン背景の上でもリアルタイム時計をちらつき 0% で常時保護合成
-    if (strip_y < 22) {
+    // シーン背景の上でもリアルタイム日時・曜日をちらつき 0% で常時保護合成
+    if (strip_y < 36) {
         overlay_clock_on_canvas(s_think_eye_canvas, cw, strip_h, 0, strip_y, true);
     }
 }

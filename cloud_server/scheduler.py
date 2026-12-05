@@ -29,7 +29,7 @@ import numpy as np
 log = logging.getLogger("miibo.scheduler")
 
 JST = ZoneInfo("Asia/Tokyo")
-_DB_PATH = str(Path(__file__).parent / "scheduler.db")
+_DB_PATH = "/tmp/meebo_cloud_scheduler.db"
 
 
 @dataclass

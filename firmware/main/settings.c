@@ -220,7 +220,8 @@ void settings_close(spi_device_handle_t spi)
         time(&now);
         struct tm tm_now;
         localtime_r(&now, &tm_now);
-        display_draw_clock(spi, tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec, now > 1700000000);
+        display_draw_clock(spi, tm_now.tm_mon + 1, tm_now.tm_mday, tm_now.tm_wday,
+                           tm_now.tm_hour, tm_now.tm_min, now > 1700000000);
     }
     display_draw_server_icon(spi, realtime_get_conn_mode());
     display_draw_wifi_icon(spi, wifi_is_connected() ? 2 : 0, 0);

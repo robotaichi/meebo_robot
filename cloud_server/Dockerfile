@@ -32,7 +32,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY security.py games.py app.py ./
+COPY security.py games.py scheduler.py app.py ./
 RUN chown -R meebo:meebo /app ${VOICEVOX_DIR}
 
 USER meebo
