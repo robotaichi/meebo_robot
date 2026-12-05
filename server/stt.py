@@ -7,16 +7,36 @@ import logging
 import numpy as np
 from pathlib import Path
 from faster_whisper import WhisperModel
-from config import ROBOT_NAME, USER_NAME, STT_MODEL
+from config import ROBOT_NAME, USER_NAME, STT_MODEL, STT_COMPUTE_TYPE
 
 log = logging.getLogger("miibo.stt")
 
-# RTX 3060 + CUDA float16: ~100ms / 2秒音声 (インメモリ numpy 入力)
-_model = WhisperModel(STT_MODEL, device="cuda", compute_type="float16")
 
-# Whisper にロボット名・よく使う言葉を事前に覚えさせるプロンプト (ハルシネーションを防ぐため語彙のみ)
+def _load_whisper_model() -> WhisperModel:
+    # RTX 3060 12GB + CUDA int8_float16: medium でも ~1.1GB VRAM / ~180ms で高精度認識 (OOM時は自動フォールバック)
+    candidates = [
+        (STT_MODEL, "cuda", STT_COMPUTE_TYPE),
+        ("small", "cuda", "int8_float16"),
+        ("small", "cpu", "int8"),
+    ]
+    last_err = None
+    for model_name, dev, ctype in candidates:
+        try:
+            m = WhisperModel(model_name, device=dev, compute_type=ctype)
+            log.info(f"Whisper loaded: model={model_name} device={dev} compute_type={ctype}")
+            return m
+        except Exception as e:
+            last_err = e
+            log.warning(f"Whisper load failed ({model_name}/{dev}/{ctype}): {e}")
+    raise RuntimeError(f"Failed to load Whisper model: {last_err}")
+
+
+_model = _load_whisper_model()
+
+# Whisper にロボット名・日常語彙を事前に覚えさせるプロンプト (ハルシネーションを防ぐため語彙のみ)
 _INITIAL_PROMPT = (
     f"{ROBOT_NAME}、{USER_NAME}、口笛、気分、バッテリー、充電、Wi-Fi、天気、気温、"
+    "歯医者、病院、美容院、午前中、午後、買い物、仕事、学校、散歩、"
     "きらきら星、ドレミの歌、かえるのうた、チューリップ、ぞうさん、どんぐりころころ、"
     "SixTONES、Snow Man、YOASOBI、Mrs. GREEN APPLE、米津玄師、Ado、誕生日、クリスマス、七夕、台風、お祝い、おやすみモード"
 )
