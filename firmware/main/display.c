@@ -510,10 +510,11 @@ void display_draw_db_gauge(spi_device_handle_t spi, int level)
 
 void display_draw_rec_indicator(spi_device_handle_t spi, bool recording)
 {
+    // 左詰め時計 (x=4..87) のすぐ右隣 (x=92..109, y=4..21) に配置
     lcd_lock();
-    display_fill_rect_internal(spi, 4, 4, 20, 20, COLOR_BLACK);
+    display_fill_rect_internal(spi, 92, 4, 18, 18, COLOR_BLACK);
     if (recording) {
-        display_fill_circle_internal(spi, 14, 14, 8, 0xF800);  // 赤丸
+        display_fill_circle_internal(spi, 100, 12, 7, 0xF800);  // 赤丸
     }
     lcd_unlock();
 }
@@ -1248,34 +1249,34 @@ static void overlay_clock_on_canvas(uint16_t *buf, int cw, int ch,
 {
     if (!s_clock_inited) return;
     if (draw_bg) {
-        // シーン背景の上でもくっきり読めるスリム角丸ダークバッジ (x=26..109, y=2..20)
-        canvas_rect(buf, cw, ch, 27 - ox, 2 - oy, 82, 19, 0x0000);
-        canvas_rect(buf, cw, ch, 26 - ox, 3 - oy, 84, 17, 0x0000);
+        // シーン背景の上でもくっきり読める左詰めスリム角丸ダークバッジ (x=4..87, y=2..20)
+        canvas_rect(buf, cw, ch, 5 - ox, 2 - oy, 82, 19, 0x0000);
+        canvas_rect(buf, cw, ch, 4 - ox, 3 - oy, 84, 17, 0x0000);
     }
     if (s_clock_valid) {
         char hm[8];
         snprintf(hm, sizeof(hm), "%02d:%02d", s_clock_h % 24, s_clock_m % 60);
-        // 時:分 のみくっきり scale=2 (16px高、秒非表示で省電力＆すっきり表示)
-        canvas_draw_ascii_scaled(buf, cw, ch, 28 - ox, 3 - oy, hm, 2, to_be565(0xE7FF));
+        // 時:分 のみ左詰めでくっきり scale=2 (16px高、秒非表示で省電力＆すっきり表示)
+        canvas_draw_ascii_scaled(buf, cw, ch, 6 - ox, 3 - oy, hm, 2, to_be565(0xE7FF));
     } else {
-        canvas_draw_ascii_scaled(buf, cw, ch, 28 - ox, 3 - oy, "--:--", 2, to_be565(COLOR_GRAY));
+        canvas_draw_ascii_scaled(buf, cw, ch, 6 - ox, 3 - oy, "--:--", 2, to_be565(COLOR_GRAY));
     }
 }
 
 static void display_draw_clock_internal(spi_device_handle_t spi)
 {
     if (!s_clock_inited) return;
-    // 84x19 キャンバス一括転送 (x=26..109, y=2..20 -> 1596px <= 3600px, ちらつき 0%)
+    // 84x19 キャンバス一括転送 (x=4..87, y=2..20 -> 1596px <= 3600px, ちらつき 0%)
     const int cw = 84, ch = 19;
     memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
-    overlay_clock_on_canvas(s_think_eye_canvas, cw, ch, 26, 2, false);
-    spi_blit(spi, 26, 2, cw, ch, s_think_eye_canvas);
+    overlay_clock_on_canvas(s_think_eye_canvas, cw, ch, 4, 2, false);
+    spi_blit(spi, 4, 2, cw, ch, s_think_eye_canvas);
 }
 
 void display_draw_clock(spi_device_handle_t spi, int hour, int min, int sec, bool valid)
 {
     (void)sec;
-    // 画面上部左寄り (x=26..109, y=2..20 — 録音赤丸 x=4..23、おやすみZzz x=148..215、サーバーアイコン x>=222 と完全非干渉!)
+    // 画面左上詰め (x=4..87, y=2..20 — 録音赤丸 x=92..109、おやすみZzz x=148..215、サーバーアイコン x>=222 と完全非干渉!)
     lcd_lock();
     s_clock_inited = true;
     s_clock_valid  = valid;
