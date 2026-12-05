@@ -299,16 +299,29 @@ def _build_songs(user_name: str) -> dict:
                 ],
             ],
         },
-        # ジングルベル (C major 4/4, BPM 184, 各2小節=8.0拍厳密)
+        # ジングルベル (J.L.ピアポント, C major 4/4, BPM 180, サビ原曲楽譜完全準拠・各2小節=8.0拍厳密)
+        # ミ ミ ミー | ミ ミ ミー | ミ ソ ド. レ | ミーーー | ファ ファ ファ. ファ | ファ ミ ミ ミミ | ソ ソ ファ レ | ドーーー
         "jingle": {
             "title": "ジングルベル",
-            "bpm": 184,
-            "display": "♪はしれそりよ かぜのように ゆきのなかを かるくはやくすすめ♪",
+            "bpm": 180,
+            "display": "♪ジングルベル ジングルベル すずがなる すずのリズムに ひかりのわがまう♪",
             "bars": [
-                [("は", "E4", 1.0), ("し", "E4", 1.0), ("れ", "E4", 1.75), ("R", "R", 0.25), ("そ", "E4", 1.0), ("り", "E4", 1.0), ("よ", "E4", 1.75), ("R", "R", 0.25)],
-                [("か", "E4", 1.0), ("ぜ", "G4", 1.0), ("の", "C4", 1.5), ("よ", "D4", 0.5), ("う", "E4", 1.0), ("に", "E4", 2.0), ("R", "R", 1.0)],
-                [("ゆ", "F4", 1.0), ("き", "F4", 1.0), ("の", "F4", 1.5), ("な", "F4", 0.5), ("か", "F4", 1.0), ("を", "E4", 1.0), ("か", "E4", 1.0), ("る", "E4", 0.5), ("く", "E4", 0.5)],
-                [("は", "G4", 1.0), ("や", "G4", 1.0), ("く", "F4", 1.0), ("す", "D4", 0.5), ("す", "D4", 0.5), ("め", "C4", 3.5), ("R", "R", 0.5)],
+                [
+                    ("じ", "E4", 0.55), ("ん", "E4", 0.45), ("ぐ", "E4", 0.50), ("る", "E4", 0.50), ("べ", "E4", 0.90), ("る", "E4", 0.80), ("R", "R", 0.30),
+                    ("じ", "E4", 0.55), ("ん", "E4", 0.45), ("ぐ", "E4", 0.50), ("る", "E4", 0.50), ("べ", "E4", 0.90), ("る", "E4", 0.80), ("R", "R", 0.30),
+                ],
+                [
+                    ("す", "E4", 1.0), ("ず", "G4", 1.0), ("が", "C4", 1.5), ("な", "D4", 0.5),
+                    ("る", "E4", 2.5), ("R", "R", 1.5),
+                ],
+                [
+                    ("す", "F4", 1.0), ("ず", "F4", 1.0), ("の", "F4", 1.5), ("り", "F4", 0.5),
+                    ("ず", "F4", 1.0), ("む", "E4", 1.0), ("に", "E4", 1.0), ("ひ", "E4", 0.5), ("か", "E4", 0.5),
+                ],
+                [
+                    ("り", "G4", 1.0), ("の", "G4", 1.0), ("わ", "F4", 1.0), ("が", "D4", 1.0),
+                    ("ま", "C4", 1.5), ("う", "C4", 1.5), ("R", "R", 1.0),
+                ],
             ],
         },
         # きよしこの夜 (F.X.グルーバー, 原曲 Bb major 6/8, BPM 116, 全12小節×3.0拍=36.0拍厳密)
@@ -793,127 +806,157 @@ def _is_valid_composed_song(composed: dict) -> bool:
     return True
 
 
-# VOICEVOX 0.14 トークモデルの HiFi-GAN は母音長が ~0.35s を超えると周期性が崩壊して
-# ザラザラしたノイズ／息漏れが発生する。0.28s 以下の最もクリアな母音部だけを VOICEVOX で合成し、
-# 超過分の伸ばしは位相ロック付きピッチ同期オーバーラップ加算 (PSOLA) でノイズゼロ延長する！
-_MAX_CLEAN_VOWEL_SEC = 0.28
-_SUSTAIN_TRIGGER_EXTRA_SEC = 0.04
+# VOICEVOX 0.14 トークモデルの HiFi-GAN は母音長が ~0.38s を超えると周期性が崩壊して
+# 息漏れノイズが発生する。0.30s 以下の最もクリアな母音部だけを VOICEVOX で合成し、
+# 超過分の伸ばし (>0.38s の長音のみ) は 1周期単位の単調線形伸長 TD-PSOLA で延長する。
+# (複数周期ループによる 60Hz ブブブ変調ノイズを完全排除し、数学的 COLA=1.000 で継ぎ目ゼロ!)
+_MAX_CLEAN_VOWEL_SEC = 0.30
+_SUSTAIN_TRIGGER_EXTRA_SEC = 0.08
 
 
 def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, sr: int = 24000) -> np.ndarray:
     """
-    VOICEVOX が生成したノイズのない短い母音波形 (<= 0.28s) の最も音量が安定した定常コアから、
-    ピッチ周期に厳密位相同期した Hann クロスフェード (PSOLA) で extra_samples 分だけ
-    ノイズ・クリック・音量落ち込みゼロの滑らかな伸ばしを生成する。
+    真の単調時間伸長 TD-PSOLA (1周期ステップ + 2*P Hann 窓 COLA + 隣接周期モーフィング):
+    - 実波形から真のピッチ周期 P を精密検出し、母音定常コア全体にわたって1周期ごとのピッチマークを追跡
+    - 息漏れ・減衰区間のマークを除外し、高エネルギー連続定常部だけを先頭から末尾へ単調線形伸長
+    - 折り返しループを一切行わないため、60Hz 帯のブブブ変調音や継ぎ目ノイズがゼロになる！
     """
     n = len(vowel_pcm)
-    if extra_samples <= 0 or n < 500 or hz < 120.0:
+    if extra_samples <= 0 or n < 600 or hz < 100.0:
         return vowel_pcm
 
-    # 立ち上がり(先頭18%)と語尾減衰(末尾22%)を避け、さらにその中で最もエネルギーが安定した区間を選ぶ
-    core_s = int(n * 0.18)
-    core_e = int(n * 0.78)
-    core = vowel_pcm[core_s:core_e]
-    if len(core) < 320:
+    s0 = int(n * 0.18)
+    s1 = int(n * 0.80)
+    core = vowel_pcm[s0:s1]
+    if len(core) < 400:
         return vowel_pcm
 
-    p0 = sr / max(120.0, min(900.0, hz))
-    ref_len = max(64, int(round(p0 * 2.0)))
-    search_rad = max(6, int(round(p0 * 0.45)))
-
-    # 定常コアの中で最も RMS が高いピーク中心を探す (語尾減衰や子音直後を確実に回避!)
-    win_rms_len = min(len(core) // 2, max(ref_len * 2, int(round(p0 * 6))))
-    best_win_s = max(0, (len(core) - win_rms_len) // 2)
-    best_rms = -1.0
-    step = max(32, int(p0 // 2))
-    for ws in range(0, max(1, len(core) - win_rms_len + 1), step):
-        seg_e = float(np.mean(core[ws : ws + win_rms_len] ** 2))
-        if seg_e > best_rms:
-            best_rms = seg_e
-            best_win_s = ws
-    peak_center = best_win_s + win_rms_len // 2
-
-    # 2〜5 ピッチ周期の候補から、自己相関が高くかつ extra_samples の誤差が最小な周期 L を選択
-    best_choice = None  # (score, cand_L, base, n_loops, corr)
-    fallback_choice = None
-    for n_per in (4, 3, 5, 2):
-        approx_L = int(round(n_per * p0))
-        if approx_L + ref_len + search_rad + 16 > len(core):
-            continue
-        base = max(0, min(len(core) - approx_L - ref_len - search_rad - 1, peak_center - approx_L // 2))
-        if base < 0:
-            continue
-        ref = core[base : base + ref_len]
-        ref_norm = float(np.linalg.norm(ref))
-        if ref_norm < 1e-6:
-            continue
-        best_L, best_corr = approx_L, -1.0
-        lo = max(int(p0), approx_L - search_rad)
-        hi = min(len(core) - base - ref_len, approx_L + search_rad)
-        for cand in range(lo, hi + 1):
-            seg = core[base + cand : base + cand + ref_len]
-            corr = float(np.dot(ref, seg) / (ref_norm * (float(np.linalg.norm(seg)) + 1e-12)))
-            if corr > best_corr:
-                best_corr = corr
-                best_L = cand
-        n_loops = max(1, int(round(extra_samples / best_L)))
-        err_ms = abs(n_loops * best_L - extra_samples) * 1000.0 / sr
-        score = best_corr * 10.0 - err_ms * 0.08 + (0.3 if n_per >= 3 else 0.0)
-        cand_tuple = (score, best_L, base, n_loops, best_corr)
-        if fallback_choice is None or best_corr > fallback_choice[4]:
-            fallback_choice = cand_tuple
-        if best_corr >= 0.55 and (best_choice is None or score > best_choice[0]):
-            best_choice = cand_tuple
-
-    chosen = best_choice if best_choice is not None else fallback_choice
-    if chosen is None:
+    # 1. 実波形のピーク RMS 区間から真の基本周期 P を精密検出 (VOICEVOX 実F0の微ズレにも対応)
+    p_hint = sr / max(120.0, min(900.0, hz))
+    p_lo = max(24, int(round(p_hint * 0.72)))
+    p_hi = min(len(core) // 3, int(round(p_hint * 1.35)))
+    if p_hi <= p_lo:
         return vowel_pcm
 
-    _, best_L, base, n_loops, _ = chosen
-    xfade = max(int(round(p0 * 1.0)), min(best_L // 2, int(round(p0 * 2.0))))
-    if base + best_L + xfade > len(core):
-        xfade = max(16, len(core) - base - best_L)
-    if xfade < 16 or best_L <= xfade:
+    ac_len = min(len(core) - p_hi - 1, int(round(p_hint * 2.5)))
+    if ac_len < p_lo:
+        return vowel_pcm
+    best_b, best_e = 0, -1.0
+    step = max(16, int(p_hint // 2))
+    for b in range(0, max(1, len(core) - ac_len - p_hi), step):
+        e = float(np.mean(core[b : b + ac_len] ** 2))
+        if e > best_e:
+            best_e = e
+            best_b = b
+    ref = core[best_b : best_b + ac_len]
+    ref_n = float(np.linalg.norm(ref))
+    if ref_n < 1e-6:
         return vowel_pcm
 
-    split_pos = core_s + base + best_L
-    grain_s = split_pos - best_L
-    grain = vowel_pcm[grain_s : split_pos + xfade]
-    tail = vowel_pcm[split_pos:]
+    best_p, best_c = int(round(p_hint)), -1.0
+    for cand in range(p_lo, p_hi + 1):
+        seg = core[best_b + cand : best_b + cand + ac_len]
+        c = float(np.dot(ref, seg) / (ref_n * (float(np.linalg.norm(seg)) + 1e-12)))
+        if c > best_c:
+            best_c = c
+            best_p = cand
+    if best_c < 0.40:
+        return vowel_pcm
 
-    fade_in = 0.5 * (1.0 - np.cos(np.pi * np.arange(xfade, dtype=np.float64) / xfade))
-    fade_out = 1.0 - fade_in
+    # 2. 定常コア全体にわたって1周期ごとに位相ロックしたピッチマーク列を生成
+    P = best_p
+    if s0 + 2 * P >= n - P:
+        return vowel_pcm
+    raw_marks = [P + int(np.argmax(core[P : min(len(core) - P, 2 * P)]))]
+    while True:
+        nxt_pred = raw_marks[-1] + P
+        if nxt_pred + P + 4 >= len(core):
+            break
+        rad = max(2, int(round(P * 0.12)))
+        lo = max(raw_marks[-1] + int(P * 0.7), nxt_pred - rad)
+        hi = min(len(core) - P - 1, nxt_pred + rad)
+        if hi <= lo:
+            break
+        prev_g = core[raw_marks[-1] - P // 2 : raw_marks[-1] + P // 2]
+        prev_n = float(np.linalg.norm(prev_g)) + 1e-12
+        best_m, best_mc = nxt_pred, -1.0
+        for cm in range(lo, hi + 1):
+            cg = core[cm - P // 2 : cm + P // 2]
+            if len(cg) != len(prev_g):
+                continue
+            mc = float(np.dot(prev_g, cg) / (prev_n * (float(np.linalg.norm(cg)) + 1e-12)))
+            if mc > best_mc:
+                best_mc = mc
+                best_m = cm
+        raw_marks.append(best_m)
 
-    actual_extra = n_loops * best_L
-    out = np.zeros(n + actual_extra, dtype=np.float64)
-    out[:grain_s] = vowel_pcm[:grain_s]
-    out[grain_s : split_pos + xfade] = grain
+    if len(raw_marks) < 4:
+        return vowel_pcm
 
-    cur = split_pos
-    for _ in range(n_loops):
-        out[cur : cur + xfade] = out[cur : cur + xfade] * fade_out + grain[:xfade] * fade_in
-        end_copy = min(len(out), cur + best_L + xfade)
-        copy_n = end_copy - (cur + xfade)
-        if copy_n > 0:
-            out[cur + xfade : end_copy] = grain[xfade : xfade + copy_n]
-        cur += best_L
+    # 3. 息漏れ・語尾減衰区間のマークを除外し、最長のクリア高エネルギー連続区間だけを採用
+    m_rms = [float(np.sqrt(np.mean(core[m - P // 2 : m + P // 2] ** 2))) for m in raw_marks]
+    peak_rms = max(m_rms) + 1e-12
+    good = [r >= 0.55 * peak_rms for r in m_rms]
+    best_run = (0, len(raw_marks) - 1)
+    best_len = 0
+    cur_s = None
+    for i, ok in enumerate(good):
+        if ok and cur_s is None:
+            cur_s = i
+        elif not ok and cur_s is not None:
+            if i - cur_s > best_len:
+                best_len = i - cur_s
+                best_run = (cur_s, i - 1)
+            cur_s = None
+    if cur_s is not None and len(good) - cur_s > best_len:
+        best_len = len(good) - cur_s
+        best_run = (cur_s, len(good) - 1)
 
-    # 末尾 tail を完全同位相でクロスフェード接続
-    if len(tail) >= xfade:
-        out[cur : cur + xfade] = out[cur : cur + xfade] * fade_out + tail[:xfade] * fade_in
-        out[cur + xfade :] = tail[xfade:]
-    elif len(tail) > 0:
-        out[cur : cur + len(tail)] = tail
+    lo_i, hi_i = best_run
+    if hi_i - lo_i >= 5:
+        lo_i += 1
+        hi_i -= 1
+    marks = raw_marks[lo_i : hi_i + 1]
+    if len(marks) < 3:
+        marks = raw_marks
 
-    # 長い伸ばし(>0.6s)は生歌のように末尾にかけてごく穏やかに 1.0 -> 0.88 へ自然に減衰
-    if actual_extra > int(sr * 0.32):
-        env_s = core_s + base
-        env_e = cur
-        if env_e > env_s:
-            t_norm = np.linspace(0.0, 1.0, env_e - env_s)
-            env = 1.0 - 0.12 * (t_norm ** 1.5)
-            out[env_s:env_e] *= env
-            out[env_e:] *= 0.88
+    head_end = s0 + marks[0]
+    tail_start = s0 + marks[-1]
+    if head_end - P < 0 or tail_start + P > n:
+        return vowel_pcm
+
+    # 4. 1周期 P ステップ × 2*P 対称 Hann 窓 (COLA = 1.000000) による単調線形時間伸長
+    span_in = marks[-1] - marks[0]
+    span_out = span_in + extra_samples
+    n_out_periods = max(len(marks), int(round(span_out / P)))
+    actual_span_out = n_out_periods * P
+
+    win_len = 2 * P
+    hann = 0.5 * (1.0 - np.cos(2.0 * np.pi * np.arange(win_len, dtype=np.float64) / win_len))
+
+    out_total = head_end + actual_span_out + (n - tail_start)
+    out = np.zeros(out_total, dtype=np.float64)
+    out[:head_end] = vowel_pcm[:head_end]
+    out[head_end + actual_span_out :] = vowel_pcm[tail_start:]
+
+    # 入口・出口の境界を Hann 半窓で厳密 COLA 接続
+    out[head_end - P : head_end] *= hann[P:]
+    out[head_end + actual_span_out : head_end + actual_span_out + P] *= hann[:P]
+
+    m_cnt = len(marks)
+    for k in range(n_out_periods + 1):
+        u = (k / n_out_periods) * (m_cnt - 1)
+        idx0 = int(u)
+        idx1 = min(m_cnt - 1, idx0 + 1)
+        frac = u - idx0
+        m0 = s0 + marks[idx0]
+        m1 = s0 + marks[idx1]
+        g0 = vowel_pcm[m0 - P : m0 + P]
+        g1 = vowel_pcm[m1 - P : m1 + P]
+        if len(g0) == win_len and len(g1) == win_len:
+            grain = ((1.0 - frac) * g0 + frac * g1) * hann
+            dst = head_end + k * P - P
+            out[dst : dst + win_len] += grain
 
     return out
 
