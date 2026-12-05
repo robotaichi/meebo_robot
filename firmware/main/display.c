@@ -1287,6 +1287,36 @@ void display_draw_clock(spi_device_handle_t spi, int hour, int min, int sec, boo
     lcd_unlock();
 }
 
+void display_draw_timer_badge(spi_device_handle_t spi, int mode, const char *text)
+{
+    // 100x19 キャンバス (x=114..213, y=2..20 — 録音赤丸 x=92..109 と サーバーアイコン x>=222 の間の空き領域)
+    const int cw = 100, ch = 19;
+    lcd_lock();
+    memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
+
+    if (mode != 0 && text && text[0]) {
+        uint16_t c_bg = to_be565(mode == 1 ? 0x0192 : 0x0260);
+        uint16_t c_bd = to_be565(mode == 1 ? 0x07FF : 0x07E0);
+        uint16_t c_fg = to_be565(COLOR_WHITE);
+
+        int len = (int)strlen(text);
+        int text_w = len * 8;
+        int pill_w = text_w + 14;
+        if (pill_w > cw - 2) pill_w = cw - 2;
+        int px = (cw - pill_w) / 2;
+
+        canvas_rect(s_think_eye_canvas, cw, ch, px + 1, 2, pill_w - 2, 15, c_bg);
+        canvas_rect(s_think_eye_canvas, cw, ch, px + 1, 1, pill_w - 2, 1, c_bd);
+        canvas_rect(s_think_eye_canvas, cw, ch, px + 1, 17, pill_w - 2, 1, c_bd);
+        canvas_rect(s_think_eye_canvas, cw, ch, px, 2, 1, 15, c_bd);
+        canvas_rect(s_think_eye_canvas, cw, ch, px + pill_w - 1, 2, 1, 15, c_bd);
+        canvas_draw_ascii_scaled(s_think_eye_canvas, cw, ch, px + 7, 6, text, 1, c_fg);
+    }
+
+    spi_blit(spi, 114, 2, cw, ch, s_think_eye_canvas);
+    lcd_unlock();
+}
+
 void display_draw_server_icon(spi_device_handle_t spi, int mode)
 {
     // 24x22 キャンバス (x=222..245, y=0..21 — WiFiアイコンの左隣!)

@@ -7,6 +7,7 @@
 #include "camera.h"
 #include "settings.h"
 #include "wifi.h"
+#include "scheduler_edge.h"
 #include "esp_websocket_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_log.h"
@@ -439,6 +440,18 @@ static void handle_server_json(const char *json_str)
         cJSON *msg = cJSON_GetObjectItem(root, "message");
         const char *ms = (msg && cJSON_IsString(msg)) ? msg->valuestring : "サーバーエラー";
         push_event(RT_EVENT_ERROR, ms, false);
+    } else if (strcmp(t, "schedule_sync") == 0) {
+        cJSON *uts = cJSON_GetObjectItem(root, "unix_ts");
+        if (uts && cJSON_IsNumber(uts) && uts->valuedouble > 1700000000.0) {
+            struct timeval tv = { .tv_sec = (time_t)uts->valuedouble, .tv_usec = 0 };
+            settimeofday(&tv, NULL);
+        }
+        scheduler_edge_apply_sync(root);
+    } else if (strcmp(t, "schedule_ack") == 0) {
+        cJSON *jid = cJSON_GetObjectItem(root, "id");
+        if (jid && cJSON_IsNumber(jid)) {
+            scheduler_edge_ack(jid->valueint);
+        }
     }
 
     cJSON_Delete(root);
@@ -657,6 +670,13 @@ static void realtime_conn_task(void *pv)
         int64_t now_ms = esp_timer_get_time() / 1000;
         if (s_ws_connected) {
             disconnected_since_ms = 0;
+            // オフライン中に CoreS3 単体発火したジョブがあればサーバーへ報告 (二重発火防止)
+            int32_t off_id = 0;
+            while (scheduler_edge_pop_offline_fired(&off_id)) {
+                char ack_msg[64];
+                snprintf(ack_msg, sizeof(ack_msg), "{\"type\":\"schedule_offline_fired\",\"id\":%d}", (int)off_id);
+                ws_send_text_safe(ack_msg);
+            }
             int64_t tel_interval_ms = s_on_battery ? 30000 : 10000;
             if (!was_ws_connected || (now_ms - last_telemetry_ms) >= tel_interval_ms) {
                 send_device_telemetry();
@@ -1175,4 +1195,69 @@ void realtime_play_adpcm(const uint8_t *adpcm_data, size_t num_samples, int samp
     s_stream_eos = true;
     s_stream_active = true;
     ESP_LOGI(TAG, "Playing embedded ADPCM voice (%u samples @ %dHz)", (unsigned)num_samples, s_stream_sample_rate);
+}
+
+void realtime_play_chime(bool gentle)
+{
+    if (!s_started) return;
+    if (s_stream_active || g_speaking) {
+        s_stream_abort = true;
+        for (int w = 0; w < 12 && (s_stream_abort || s_stream_active); w++) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
+
+    s_stream_abort = false;
+    s_stream_eos = false;
+    s_rx_has_odd = false;
+    s_played_audio_ms = 0;
+    s_stream_sample_rate = 24000;
+    ring_clear(&s_spk_ring);
+
+    const int sr = 24000;
+    const float freqs[4] = {
+        gentle ? 440.0f : 880.0f,
+        gentle ? 440.0f : 880.0f,
+        gentle ? 440.0f : 880.0f,
+        gentle ? 880.0f : 1760.0f
+    };
+    const int durs_ms[4] = { 80, 80, 80, 380 };
+    const int gaps_ms[4] = { 65, 65, 65, 100 };
+    const float amp = gentle ? 9500.0f : 11500.0f;
+
+    int16_t chunk[256];
+    for (int n = 0; n < 4; n++) {
+        int total_s = (sr * durs_ms[n]) / 1000;
+        float w1 = 2.0f * (float)M_PI * freqs[n] / (float)sr;
+        float w2 = 2.0f * w1;
+        float decay = (n == 3) ? 5.5f : 8.5f;
+        int idx = 0;
+        while (idx < total_s) {
+            int cnt = total_s - idx;
+            if (cnt > 256) cnt = 256;
+            for (int k = 0; k < cnt; k++) {
+                int s = idx + k;
+                float t = (float)s / (float)sr;
+                float env = expf(-t * decay);
+                if (s < 120) env *= (float)s / 120.0f;
+                float v = (0.80f * sinf(w1 * (float)s) + 0.20f * sinf(w2 * (float)s)) * env * amp;
+                if (v > 32767.0f) v = 32767.0f;
+                if (v < -32768.0f) v = -32768.0f;
+                chunk[k] = (int16_t)v;
+            }
+            ring_write(&s_spk_ring, (const uint8_t *)chunk, (size_t)cnt * sizeof(int16_t));
+            idx += cnt;
+        }
+        int gap_s = (sr * gaps_ms[n]) / 1000;
+        memset(chunk, 0, sizeof(chunk));
+        while (gap_s > 0) {
+            int cnt = gap_s > 256 ? 256 : gap_s;
+            ring_write(&s_spk_ring, (const uint8_t *)chunk, (size_t)cnt * sizeof(int16_t));
+            gap_s -= cnt;
+        }
+    }
+
+    s_stream_eos = true;
+    s_stream_active = true;
+    ESP_LOGI(TAG, "Playing embedded offline chime (gentle=%d)", gentle ? 1 : 0);
 }

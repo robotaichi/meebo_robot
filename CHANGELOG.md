@@ -614,6 +614,27 @@ git checkout <タグ名>
   - v4.4.1 へ戻す: `git checkout release/v4.4.1-battery-pct-inside-icon`
   - v4.4 へ戻す: `git checkout release/v4.4-battery-icon-and-standby-power`
 
+### [Release v5.0] 2026-12-05 22:53 — 高堅牢タイマー・ストップウォッチ・時報・アラーム・ボイスリマインダー (WAL永続化＋CoreS3 NVSフェイルセーフ)
+- **Git タグ**: `release/v5.0-robust-scheduler-timer-alarm`
+- **変更ファイル**:
+  - `server/scheduler.py`, `cloud_server/scheduler.py`, `.gitignore`:
+    - SQLite WAL (`PRAGMA journal_mode=WAL; synchronous=FULL`, `server/scheduler.db`) で全タイマー・アラーム・リマインダー・ストップウォッチ・時報設定を即時永続化（再起動・クラッシュ・切断・ファーム書き換えでも消失しない）
+    - 日本語自然発話パーサー（漢数字・全角・半・午前/午後/朝/夜・明日/明後日・毎日・相対時間・ボイスメモ的内容抽出）と 24kHz チャイム音合成（ピ・ピ・ピ・ポーン！）を実装
+    - 配信完了（WebSocket 送信成功）まで `pending` を維持し、話中待機・切断後リトライ＆再接続時キャッチアップ配信・毎日アラーム自動ロールオーバーを保証
+  - `server/main.py`, `cloud_server/app.py`:
+    - 0.5秒周期の例外隔離バックグラウンドスケジューラループを追加し、チャイム音＋ずんだもん音声で確実に通知＆ `schedule_ack` を送信
+    - 接続・再接続・変更時に `schedule_sync` を CoreS3 NVS へ即時同期、オフライン発火済みジョブの `schedule_offline_fired` 重複防止ハンドシェイク、および `/api/schedules` REST API を追加
+  - `firmware/main/scheduler_edge.h`, `firmware/main/scheduler_edge.c`, `firmware/main/CMakeLists.txt`, `firmware/main/realtime.h`, `firmware/main/realtime.c`, `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/main.c`:
+    - CoreS3 本体 NVS (`meebo_sched`) に最大 16 件の予定・時報・ストップウォッチをミラー永続化（再起動・電源断・通常 `idf.py flash` でも保持）
+    - オフライン時（即時）およびサーバー接続中で6秒以上未配信時の障害フェイルセーフとして、CoreS3 単体で内蔵デジタルチャイム (`realtime_play_chime`) ＋お祝いアニメ＋吹き出し通知を確実実行（おやすみ中のアラーム/タイマーは自動起床、時報は静かにスキップ）
+    - 画面上部中央（`x=114..213, y=2..20`）に稼働中タイマー（`T02:45` シアン）／ストップウォッチ（`S00:12` ライム）のライブミニバッジを追加
+- **検証結果**:
+  - パーサー・誤検出防止・SQLite WAL 再オープン永続性・切断後キャッチアップ・毎日ロールオーバー・チャイム合成の全 10 項目テストパス
+  - CoreS3 v5.0 ビルド・フラッシュ・LAN 接続確認、ローカルサーバー起動、Cloud Run 東京自動デプロイ完了
+- **ロールバック方法**:
+  - v5.0 へ戻す: `git checkout release/v5.0-robust-scheduler-timer-alarm`
+  - v4.4.1 へ戻す: `git checkout release/v4.4.1-battery-pct-inside-icon`
+
 
 
 

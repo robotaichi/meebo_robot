@@ -7,6 +7,7 @@
 #include "settings.h"
 #include "camera.h"
 #include "realtime.h"
+#include "scheduler_edge.h"
 #include "meebo_config.h"
 #include "error_voice_adpcm.h"
 #include "nvs_flash.h"
@@ -166,6 +167,7 @@ static void robot_main_task(void *pvParameters)
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+    scheduler_edge_init();
 
 #if CONFIG_PM_ENABLE
     // CPU 動的周波数スケーリング (240MHz <-> 80MHz, light_sleep=false で I2S/SPI/WiFi 遅延ゼロ維持)
@@ -252,6 +254,10 @@ static void robot_main_task(void *pvParameters)
     bool    last_bat_pres = init_bat.valid && init_bat.battery_present;
     int64_t bat_voice_gate_until_ms = 0;
     bool    prev_auto_stream_on = false;
+    int64_t last_sched_poll_ms = 0;
+    int64_t last_badge_sec = -1;
+    int     last_badge_mode = 0;
+    char    last_badge_text[16] = "";
 
     while (1) {
         int64_t now_ms = esp_timer_get_time() / 1000;
@@ -487,6 +493,53 @@ static void robot_main_task(void *pvParameters)
             if (cur_min != last_clock_min) {
                 last_clock_min = cur_min;
                 draw_current_clock(lcd_spi);
+            }
+
+            // エッジ・フェイルセーフ スケジューラ監視 (500msごと: オフラインやサーバー障害時も確実に発火!)
+            if ((now_ms - last_sched_poll_ms) >= 500 && cur_ts > 1700000000 && !realtime_is_speaking()) {
+                last_sched_poll_ms = now_ms;
+                sched_edge_due_t due;
+                if (scheduler_edge_poll_due((int64_t)cur_ts, realtime_is_connected(), is_sleeping, &due)) {
+                    if (!due.is_hourly && is_sleeping) {
+                        settings_set_sleep(false);
+                        display_clear_sleeping(lcd_spi);
+                        is_sleeping = false;
+                    }
+                    display_draw_rec_indicator(lcd_spi, false);
+                    display_clear_thinking(lcd_spi);
+                    display_clear_listening(lcd_spi);
+                    strncpy(g_response_text, due.message, sizeof(g_response_text) - 1);
+                    g_response_text[sizeof(g_response_text) - 1] = '\0';
+                    g_speech_duration_ms = 2400;
+                    g_happy_emotion = true;
+                    g_mood = DISPLAY_MOOD_HAPPY;
+                    g_mood_until_ms = now_ms + 8000;
+                    g_scene = due.is_hourly ? DISPLAY_SCENE_NONE : DISPLAY_SCENE_CELEBRATE;
+                    g_scene_until_ms = 0;
+                    balloon_cleared = false;
+                    speech_scroll_pos = 0.0f;
+                    last_speech_scroll_px = -1;
+                    g_speaking_start_ms = now_ms;
+                    g_state = ROBOT_STATE_THINKING_VOICEVOX;
+                    realtime_play_chime(due.is_hourly);
+                }
+            }
+
+            // 稼働中タイマー / ストップウォッチのミニバッジ更新 (1秒ごと・シーン/おやすみ非干渉)
+            if ((int64_t)cur_ts != last_badge_sec) {
+                last_badge_sec = (int64_t)cur_ts;
+                char btxt[16] = "";
+                int bmode = (!is_sleeping && g_scene == DISPLAY_SCENE_NONE)
+                    ? scheduler_edge_get_badge((int64_t)cur_ts, btxt, sizeof(btxt))
+                    : 0;
+                if (bmode != last_badge_mode || strcmp(btxt, last_badge_text) != 0) {
+                    last_badge_mode = bmode;
+                    strncpy(last_badge_text, btxt, sizeof(last_badge_text) - 1);
+                    last_badge_text[sizeof(last_badge_text) - 1] = '\0';
+                    if (!is_sleeping && g_scene == DISPLAY_SCENE_NONE) {
+                        display_draw_timer_badge(lcd_spi, bmode, btxt);
+                    }
+                }
             }
 
             // サーバー接続ステータスアイコン更新 (Wi-Fi左: 灰×=未接続, 緑=自宅LAN, シアン=クラウド/WSS, 赤!=エラー)

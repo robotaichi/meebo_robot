@@ -73,5 +73,8 @@ void realtime_send_janken_choice(const char *hand);
 // 本体内蔵の IMA-ADPCM 音声 (サーバーエラー時の定型音声等) をオフライン再生
 void realtime_play_adpcm(const uint8_t *adpcm_data, size_t num_samples, int sample_rate);
 
+// 本体内蔵のデジタルチャイム音 (ピ・ピ・ピ・ポーン！) をオフライン再生 (タイマー/アラーム/時報フェイルセーフ用)
+void realtime_play_chime(bool gentle);
+
 // バッテリー駆動中 (非充電時) の待機省電力モード通知 (反応速度を落とさずカメラ・テレメトリ周期を最適化)
 void realtime_set_battery_mode(bool on_battery);

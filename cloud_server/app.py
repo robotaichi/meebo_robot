@@ -39,6 +39,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
 from games import GameManager
+from scheduler import MeeboScheduler, synthesize_chime_pcm16
 from security import (
     SecurityGuard,
     WsFrameLimiter,
@@ -915,6 +916,7 @@ async def push_sheets_turn(client: httpx.AsyncClient, user_text: str, reply_text
 # ── FastAPI アプリ & セキュリティミドルウェア ──
 app = FastAPI(title="Meebo 24/7 Cloud Server", docs_url=None, redoc_url=None, openapi_url=None)
 sec_guard = SecurityGuard()
+cloud_scheduler = MeeboScheduler(db_path="/tmp/meebo_cloud_scheduler.db")
 http_client = httpx.AsyncClient(timeout=15.0)
 active_ws_lock = asyncio.Lock()
 active_ws: Optional[WebSocket] = None
@@ -1079,6 +1081,75 @@ async def ws_meebo_cloud(websocket: WebSocket):
             last_speak_end_ts = time.time()
             vad.reset()
 
+    async def deliver_cloud_announcement(text: str, chime_kind: str = "alarm", job_id: Optional[int] = None) -> bool:
+        nonlocal is_busy, last_speak_end_ts
+        waited = 0.0
+        while is_busy and waited < 10.0:
+            await asyncio.sleep(0.25)
+            waited += 0.25
+        is_busy = True
+        try:
+            chime_pcm = await asyncio.to_thread(synthesize_chime_pcm16, chime_kind, TTS_SAMPLE_RATE)
+            voice_pcm = b""
+            try:
+                voice_pcm = await synthesize_cloud_pcm24k(text)
+            except Exception as e:
+                log.warning("Cloud scheduler TTS fallback to chime-only: %s", e)
+            full_pcm = chime_pcm + (voice_pcm or b"")
+            if not full_pcm:
+                return False
+            dur_ms = int(len(full_pcm) / (TTS_SAMPLE_RATE * 2) * 1000)
+            payload = {
+                "type": "speech_start",
+                "text": text,
+                "emotion": "happy",
+                "mood": "happy",
+                "sample_rate": TTS_SAMPLE_RATE,
+                "duration_ms": dur_ms,
+            }
+            if chime_kind != "hourly":
+                payload["scene"] = "celebrate"
+            await send_json(payload)
+            await send_pcm_stream(full_pcm)
+            await send_json({"type": "speech_end"})
+            if job_id is not None:
+                await send_json({"type": "schedule_ack", "id": int(job_id)})
+            return True
+        except Exception as e:
+            log.warning("Cloud deliver_cloud_announcement failed: %s", e)
+            return False
+        finally:
+            is_busy = False
+            last_speak_end_ts = time.time()
+            vad.reset()
+
+    async def _cloud_sched_loop():
+        while True:
+            try:
+                await asyncio.sleep(0.5)
+                now_ts = int(time.time())
+                due_jobs = await asyncio.to_thread(cloud_scheduler.get_due_jobs, now_ts)
+                for job in due_jobs:
+                    msg = cloud_scheduler.build_announcement_text(job, user_name=USER_NAME)
+                    ok = await deliver_cloud_announcement(
+                        msg, chime_kind=job.get("kind", "alarm"), job_id=int(job["id"])
+                    )
+                    if ok:
+                        await asyncio.to_thread(cloud_scheduler.mark_job_delivered, int(job["id"]), int(time.time()))
+                        await send_json(cloud_scheduler.get_sync_payload())
+                    else:
+                        break
+                hourly = await asyncio.to_thread(cloud_scheduler.check_hourly_chime, now_ts, sleeping)
+                if hourly:
+                    ckey, cmsg = hourly
+                    if await deliver_cloud_announcement(cmsg, chime_kind="hourly"):
+                        await asyncio.to_thread(cloud_scheduler.mark_hourly_chime_delivered, ckey)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("Cloud scheduler loop error (isolated): %s", e)
+                await asyncio.sleep(1.0)
+
     async def handle_audio(pcm: bytes):
         nonlocal sleeping, is_busy
         is_busy = True
@@ -1125,6 +1196,15 @@ async def ws_meebo_cloud(websocket: WebSocket):
                 asyncio.create_task(push_sheets_turn(http_client, transcript, gres.reply))
                 return
 
+            # 高堅牢タイマー・ストップウォッチ・時報・アラーム・ボイスリマインダー (CoreS3 NVS へ即時同期)
+            sres = await asyncio.to_thread(cloud_scheduler.handle_voice_command, transcript, USER_NAME)
+            if sres.handled:
+                if sres.sync_needed:
+                    await send_json(cloud_scheduler.get_sync_payload())
+                await speak(sres.reply, emotion=sres.mood, mood=sres.mood, scene=sres.scene)
+                asyncio.create_task(push_sheets_turn(http_client, transcript, sres.reply))
+                return
+
             await send_json({"type": "status", "state": "thinking", "text": "考え中..."})
             now_jst = datetime.datetime.now(JST)
             ctx_lines = [
@@ -1169,6 +1249,7 @@ async def ws_meebo_cloud(websocket: WebSocket):
         finally:
             is_busy = False
 
+    sched_task = asyncio.create_task(_cloud_sched_loop())
     try:
         await send_json({
             "type": "welcome",
@@ -1178,6 +1259,8 @@ async def ws_meebo_cloud(websocket: WebSocket):
             "unix_ts": int(time.time()),
             "registered_faces": 0,
         })
+        if cloud_scheduler.list_pending() or cloud_scheduler.is_hourly_chime_enabled() or cloud_scheduler.get_stopwatch()["running"]:
+            await send_json(cloud_scheduler.get_sync_payload())
         while True:
             msg = await websocket.receive()
             if msg["type"] == "websocket.disconnect":
@@ -1234,6 +1317,11 @@ async def ws_meebo_cloud(websocket: WebSocket):
                         asyncio.create_task(push_sheets_turn(http_client, f"じゃんけん({hand})", gres.reply))
                 elif mtype == "ping":
                     await send_json({"type": "pong"})
+                elif mtype == "schedule_offline_fired":
+                    jid = data.get("id")
+                    if isinstance(jid, int) and jid > 0:
+                        await asyncio.to_thread(cloud_scheduler.mark_job_delivered, jid, int(time.time()))
+                        await send_json(cloud_scheduler.get_sync_payload())
 
             elif "bytes" in msg and msg["bytes"] is not None:
                 raw = msg["bytes"]
@@ -1263,6 +1351,7 @@ async def ws_meebo_cloud(websocket: WebSocket):
     except Exception as e:
         log.warning("Cloud WS error: %s", e)
     finally:
+        sched_task.cancel()
         async with active_ws_lock:
             if active_ws is websocket:
                 active_ws = None

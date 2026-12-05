@@ -31,6 +31,7 @@ from voice_id import voice_id, extract_voice_register_name
 import voice_memo
 from mood_scene import mood_scene, is_sleep_command
 from games import GameManager
+from scheduler import scheduler, synthesize_chime_pcm16
 from security import SecurityGuard, WsFrameLimiter, apply_security_headers, get_client_ip
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
@@ -155,6 +156,75 @@ class MeeboHub:
 
         self.speaking_task = asyncio.create_task(_run())
         return True
+
+    async def push_schedule_sync(self):
+        """現在の予定・ストップウォッチ・時報設定を CoreS3 の内蔵 NVS へ即時同期する。"""
+        if not self.ws:
+            return
+        try:
+            await self.send_json(scheduler.get_sync_payload())
+        except Exception as e:
+            log.warning(f"push_schedule_sync failed: {e}")
+
+    async def deliver_scheduled_announcement(
+        self, text: str, chime_kind: str = "alarm", job_id: Optional[int] = None
+    ) -> bool:
+        """
+        タイマー・アラーム・リマインダー・時報をチャイム音＋ずんだもん音声で確実に配信する。
+        - 発話中なら最大 10 秒待ってから再生（割り込み衝突や欠落を防止）
+        - WebSocket 送信が最後まで成功した場合のみ True を返す（未配信のまま消えるのを完全防止）
+        """
+        if not self.ws:
+            return False
+        waited = 0.0
+        while self.is_busy and waited < 10.0:
+            if not self.ws:
+                return False
+            await asyncio.sleep(0.25)
+            waited += 0.25
+        if not self.ws:
+            return False
+
+        self.is_busy = True
+        delivered = False
+        try:
+            chime_pcm = await asyncio.to_thread(synthesize_chime_pcm16, chime_kind, config.TTS_SAMPLE_RATE)
+            voice_pcm = b""
+            try:
+                voice_pcm = await asyncio.to_thread(tts.synthesize_pcm16, text, False)
+            except Exception as e:
+                log.warning(f"Scheduler TTS fallback to chime-only: {e}")
+            full_pcm = chime_pcm + (voice_pcm or b"")
+            if not full_pcm or not self.ws:
+                return False
+            dur_ms = int(len(full_pcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
+            payload = {
+                "type": "speech_start",
+                "text": text,
+                "emotion": "happy",
+                "mood": "happy",
+                "sample_rate": config.TTS_SAMPLE_RATE,
+                "duration_ms": dur_ms,
+            }
+            if chime_kind != "hourly":
+                payload["scene"] = "celebrate"
+            await self.send_json(payload)
+            await self.send_pcm_stream(full_pcm)
+            if not self.ws:
+                return False
+            await self.send_json({"type": "speech_end"})
+            if job_id is not None:
+                await self.send_json({"type": "schedule_ack", "id": int(job_id)})
+            self.add_log("system", f"⏰ {text}", {"scheduler": chime_kind, "job_id": job_id})
+            delivered = True
+        except Exception as e:
+            log.warning(f"deliver_scheduled_announcement failed: {e}")
+            delivered = False
+        finally:
+            self.is_busy = False
+            self.last_speak_end_ts = time.time()
+            self.vad.reset()
+        return delivered
 
     async def play_whistle(self, reason: str = "whistle"):
         """ごきげん口笛メロディを CoreS3 で再生し、口笛アニメーションを表示する。"""
@@ -431,6 +501,34 @@ class MeeboHub:
                         asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
                         asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", game_res.reply))
                         asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, game_res.reply, active_user))
+                        return
+
+                # 高堅牢タイマー・ストップウォッチ・時報・アラーム・ボイスリマインダー (0ms確定実行＋SQLite WAL＋CoreS3 NVS同期)
+                sched_res = await asyncio.to_thread(
+                    scheduler.handle_voice_command, transcript, active_user
+                )
+                if sched_res.handled:
+                    if sched_res.sync_needed:
+                        await self.push_schedule_sync()
+                    spcm = await asyncio.to_thread(tts.synthesize_pcm16, sched_res.reply, False)
+                    if spcm:
+                        sdur_ms = int(len(spcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
+                        await self.send_json({
+                            "type": "speech_start",
+                            "text": sched_res.reply,
+                            "emotion": sched_res.mood,
+                            "mood": sched_res.mood,
+                            "scene": sched_res.scene if sched_res.scene != "none" else cur_scene,
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": sdur_ms,
+                        })
+                        await self.send_pcm_stream(spcm)
+                        await self.send_json({"type": "speech_end"})
+                        total_ms = int((time.perf_counter() - t_start) * 1000)
+                        self.add_log("assistant", sched_res.reply, {"stt_ms": stt_ms, "total_ms": total_ms, "scheduler": sched_res.action})
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", sched_res.reply))
+                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, sched_res.reply, active_user))
                         return
 
                 # 音声指示による「覚えておくべき記憶（スプレッドシート 記憶メモ）」の追加・修正・削除
@@ -827,12 +925,50 @@ async def lifespan(app):
             await asyncio.sleep(900)
             await asyncio.to_thread(context_info.refresh_weather, True)
 
+    async def _scheduler_loop():
+        """0.5秒周期の独立スケジューラ監視ループ（例外隔離・未配信リトライ・時報対応）。"""
+        while True:
+            try:
+                await asyncio.sleep(0.5)
+                if not hub.ws:
+                    continue
+                now_ts = int(time.time())
+                due_jobs = await asyncio.to_thread(scheduler.get_due_jobs, now_ts)
+                for job in due_jobs:
+                    if not hub.ws:
+                        break
+                    who = (voice_id.last_result or {}).get("speaker") or config.USER_NAME
+                    msg = scheduler.build_announcement_text(job, user_name=who)
+                    ok = await hub.deliver_scheduled_announcement(
+                        msg, chime_kind=job.get("kind", "alarm"), job_id=int(job["id"])
+                    )
+                    if ok:
+                        await asyncio.to_thread(scheduler.mark_job_delivered, int(job["id"]), int(time.time()))
+                        await hub.push_schedule_sync()
+                    else:
+                        # 送信失敗・切断時は pending のまま残して再接続時に確実にキャッチアップ
+                        break
+
+                hourly = await asyncio.to_thread(scheduler.check_hourly_chime, now_ts, hub.sleeping)
+                if hourly and hub.ws:
+                    chime_key, chime_msg = hourly
+                    ok = await hub.deliver_scheduled_announcement(chime_msg, chime_kind="hourly")
+                    if ok:
+                        await asyncio.to_thread(scheduler.mark_hourly_chime_delivered, chime_key)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.exception(f"Scheduler loop error (isolated & continuing): {e}")
+                await asyncio.sleep(1.0)
+
     sync_task = asyncio.create_task(_periodic_sheets_sync())
     weather_task = asyncio.create_task(_periodic_weather_sync())
+    sched_task = asyncio.create_task(_scheduler_loop())
     log.info("Warmup complete — Meebo Realtime Server Ready!")
     yield
     sync_task.cancel()
     weather_task.cancel()
+    sched_task.cancel()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -949,6 +1085,8 @@ async def ws_meebo(websocket: WebSocket):
         if cloud_ws:
             welcome_msg["cloud_ws_url"] = cloud_ws
         await hub.send_json(welcome_msg)
+        # 接続・再接続時に最新のタイマー/アラーム/リマインダー/時報を CoreS3 NVS へ即時同期
+        await hub.push_schedule_sync()
 
         while True:
             msg = await websocket.receive()
@@ -1001,6 +1139,14 @@ async def ws_meebo(websocket: WebSocket):
                     context_info.update_telemetry(data)
                     if "sleeping" in data:
                         hub.sleeping = bool(data.get("sleeping"))
+
+                elif mtype == "schedule_offline_fired":
+                    # CoreS3 がオフライン中にフェイルセーフ発火済みのジョブを重複発火しないよう確定
+                    jid = data.get("id")
+                    if isinstance(jid, int) and jid > 0:
+                        await asyncio.to_thread(scheduler.mark_job_delivered, jid, int(time.time()))
+                        log.info(f"Marked job #{jid} delivered (fired offline by CoreS3 edge failsafe)")
+                        await hub.push_schedule_sync()
 
                 elif mtype == "sleep":
                     was_sleeping = hub.sleeping
@@ -1302,6 +1448,35 @@ async def api_sleep(req: SleepReq):
         if not req.sleeping:
             await hub.speak_text("ふぁ〜、よく寝たよ！おはよう！", emotion="happy", mood="happy", role="system")
     return {"ok": True, "sleeping": hub.sleeping}
+
+
+@app.get("/api/schedules")
+def api_get_schedules():
+    return {
+        "ok": True,
+        "hourly_chime": scheduler.is_hourly_chime_enabled(),
+        "stopwatch": scheduler.get_stopwatch(),
+        "jobs": scheduler.list_pending(),
+    }
+
+
+@app.delete("/api/schedules/{job_id}")
+async def api_delete_schedule(job_id: int):
+    ok = scheduler.cancel_job(job_id)
+    if ok:
+        await hub.push_schedule_sync()
+    return {"ok": ok, "jobs": scheduler.list_pending()}
+
+
+class HourlyChimeReq(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/schedules/hourly")
+async def api_set_hourly(req: HourlyChimeReq):
+    scheduler.set_hourly_chime(req.enabled)
+    await hub.push_schedule_sync()
+    return {"ok": True, "hourly_chime": scheduler.is_hourly_chime_enabled()}
 
 
 class ExpressionReq(BaseModel):
