@@ -505,6 +505,17 @@ git checkout <タグ名>
   - v3.8.1 へ戻す: `git checkout release/v3.8.1-cloud-vad-speed-fix`
   - v3.8 へ戻す: `git checkout release/v3.8-cloud-zundamon`
 
+### [Release v3.9] 2026-12-05 17:53 — 24時間クラウドサーバーを Google Cloud Run (東京 `asia-northeast1`, 2 vCPU / 2GB) へ移行・ずんだもん＋Gemini 3.5 Flash 本番稼働完了
+- **Git タグ**: `release/v3.9-cloud-run-tokyo-zundamon`
+- **変更内容**:
+  - Render EU リージョン起因の Gemini API 地域ブロック (`FAILED_PRECONDITION: User location is not supported`) および 0.1 vCPU での VOICEVOX 30〜90秒遅延を、**Google Cloud Run 東京リージョン (`asia-northeast1`, 2 vCPU / 2GiB)** へ移行して完全解決
+  - `cloud_server/app.py`, `cloud_server/Dockerfile`, `cloud_server/requirements.txt`: ルートヘルスチェック (`/` & `/healthz`), 2スレッド VOICEVOX Core 0.17.1 ずんだもん, Gemini モデルフォールバック・エラー診断を統合
+  - 本番実音声 E2E 検証済み：`tts_engine: "voicevox_zundamon"` (`speaker_id=3`, 1文字ベンチ `0.65秒`), CoreS3 小声 (`RMS=0.006`) → `Gemini 3.5 Flash` 日本語文字起こし 1.2秒 → ずんだもん 24kHz 音声応答 (`8.10秒`)、Google スプレッドシート連携有効
+  - CoreS3 本体 NVS へ新しい Cloud Run WSS URL を自動同期済み
+- **ロールバック方法**:
+  - v3.9 へ戻す: `git checkout release/v3.9-cloud-run-tokyo-zundamon`
+  - v3.8.1 へ戻す: `git checkout release/v3.8.1-cloud-vad-speed-fix`
+
 
 
 
