@@ -435,25 +435,119 @@ class SheetsMemory:
             log.warning(f"Sheets delete_memo failed: {e}")
             return {"ok": True, "sheet_synced": False}
 
-    def build_context(self, query: str, max_recent: int = 8, max_related: int = 4) -> tuple[list[str], list[dict]]:
+    @staticmethod
+    def _extract_memo_subject_value(content: str) -> tuple[str, str]:
+        """記憶メモ文字列（例: '彼女の名前はななえ'）を (主題, 値) に分解する。"""
+        c = (content or "").strip()
+        for sep in ("は", "：", ":"):
+            idx = c.find(sep)
+            if 1 <= idx < len(c) - 1:
+                subj = c[:idx].strip()
+                val = c[idx + 1 :].strip().rstrip("。！!だよです")
+                if subj and val:
+                    return subj, val
+        return "", ""
+
+    @classmethod
+    def _memo_topic_tokens(cls, subj: str) -> list[str]:
+        """主題から照合用トークンを抽出（例: 'たいちと彼女の付き合い記念日' -> ['彼女','付き合い','記念日']）。"""
+        s = re.sub(r"^(僕の|私の|俺の|たいちの|たいちと)", "", subj).strip()
+        toks = [t for t in re.findall(r"[一-龯ァ-ヾA-Za-z0-9]{2,}|[ぁ-ん]{3,}", s) if len(t) >= 2]
+        if not toks and len(s) >= 2:
+            toks = [s]
+        return toks
+
+    @classmethod
+    def _is_stale_against_memos(cls, text: str, memos: list[dict]) -> bool:
         """
-        スプレッドシートキャッシュから LLM 用の (長期記憶・メモリスト, 直近会話メッセージ列) を構築する。
-        発話者欄の「meebo / assistant / ミーボ」を assistant、その他を user として透過的に読み込む。
+        過去の会話1行が、最新の「記憶メモ」と矛盾・古い記憶/聞き間違いを含んでいるか判定する。
+        - 記憶登録時の過去発話（「覚えておいて」「しっかり覚えたよ」等）で、現在のメモ値と一致しないもの
+        - 記憶メモの主題（例: '彼女' + '名前'）に触れているのに、最新のメモ値（例: 'ななえ'）を含まないもの
         """
+        t = (text or "").strip()
+        if not t or not memos:
+            return False
+
+        # 記憶登録・更新・削除の過去ログは、最新メモそのものが別枠で入るので常に古い誤認識ノイズになりやすい
+        is_memo_meta = any(k in t for k in ("しっかり覚えたよ", "書き換えたよ", "忘れたよ", "覚えておいて", "記憶して"))
+        active_contents = [m.get("content", "").strip() for m in memos if m.get("content", "").strip()]
+
+        if is_memo_meta:
+            # 現在の有効メモ文字列を完全一致で含まない登録ログは除外（例: 「彼女の名前はナナ」をしっかり覚えたよ！）
+            if not any(c in t for c in active_contents):
+                return True
+
+        for m in memos:
+            c = m.get("content", "").strip()
+            if not c or "ここにミーボに覚えておいてほしいこと" in c:
+                continue
+            subj, val = cls._extract_memo_subject_value(c)
+            if not subj or not val:
+                continue
+            toks = cls._memo_topic_tokens(subj)
+            if not toks:
+                continue
+            # 主題の主要トークンがすべて含まれる（または2語以上一致）のに、最新値が含まれない過去発話は古い記憶として除外！
+            hit_cnt = sum(1 for tok in toks if tok in t)
+            subj_matched = (hit_cnt == len(toks)) or (len(toks) >= 2 and hit_cnt >= 2)
+            if subj_matched and (val not in t):
+                return True
+        return False
+
+    def get_memo_lines(self) -> list[str]:
+        """最新の有効な記憶メモ一覧をプロンプト用文字列リストで返す（最大30件）。"""
         with self._lock:
-            history = list(self._history)
-            memos = list(self._memos)
-
-        memory_lines: list[str] = []
-
-        # 1. 記憶メモシートの内容を最優先で文脈に含める
-        for m in memos[-12:]:
+            memos = self._apply_local_memo_filters_locked(self._memos)
+        lines: list[str] = []
+        for m in memos[-30:]:
             c = m.get("content", "").strip()
             if c and "ここにミーボに覚えておいてほしいこと" not in c:
                 cat = m.get("category", "メモ")
-                memory_lines.append(f"[{cat}] {c}")
+                lines.append(f"[{cat}] {c}")
+        return lines
 
-        # 2. 過去の会話履歴からクエリと関連する発話をキーワード検索
+    def filter_stale_texts(self, texts: list[str]) -> list[str]:
+        """ChromaDB 等の過去テキスト一覧から、最新の記憶メモと矛盾する古い発話を除外する。"""
+        with self._lock:
+            memos = self._apply_local_memo_filters_locked(self._memos)
+        if not memos:
+            return list(texts)
+        return [t for t in texts if not self._is_stale_against_memos(t, memos)]
+
+    def filter_stale_messages(self, msgs: list[dict]) -> list[dict]:
+        """直近会話履歴 (role/content dict) から、最新の記憶メモと矛盾する古いやり取りを除外する。"""
+        with self._lock:
+            memos = self._apply_local_memo_filters_locked(self._memos)
+        if not memos:
+            return list(msgs)
+        out: list[dict] = []
+        for msg in msgs:
+            content = str(msg.get("content", ""))
+            if self._is_stale_against_memos(content, memos):
+                continue
+            out.append(msg)
+        return out
+
+    def build_split_context(self, query: str, max_recent: int = 8, max_related: int = 4) -> tuple[list[str], list[str], list[dict]]:
+        """
+        スプレッドシートキャッシュから LLM 用に明確に分離した3系統を返す:
+        1. pinned_memos : 【最優先・最新の確定記憶】記憶メモシートの全有効行
+        2. past_related : 過去会話からの関連発話（最新記憶メモと矛盾する古い発話は除外済み）
+        3. recent_msgs  : 直近会話履歴（最新記憶メモと矛盾する古い発話は除外済み）
+        """
+        with self._lock:
+            history = list(self._history)
+            memos = self._apply_local_memo_filters_locked(self._memos)
+
+        pinned_memos: list[str] = []
+        for m in memos[-30:]:
+            c = m.get("content", "").strip()
+            if c and "ここにミーボに覚えておいてほしいこと" not in c:
+                cat = m.get("category", "メモ")
+                pinned_memos.append(f"[{cat}] {c}")
+
+        # 2. 過去の会話履歴からクエリと関連する発話をキーワード検索（最新メモと矛盾する古い行は完全除外）
+        past_related: list[str] = []
         if query and len(history) > max_recent:
             older = history[:-max_recent]
             tokens = [t for t in re.findall(r"[一-龯ァ-ヾA-Za-z0-9]{2,}|[ぁ-ん]{3,}", query) if len(t) >= 2]
@@ -461,6 +555,8 @@ class SheetsMemory:
                 scored: list[tuple[int, dict]] = []
                 for row in older:
                     txt = row.get("content", "")
+                    if self._is_stale_against_memos(txt, memos):
+                        continue
                     hits = sum(1 for tok in tokens if tok in txt)
                     if hits > 0:
                         scored.append((hits, row))
@@ -469,18 +565,27 @@ class SheetsMemory:
                     raw_role = str(row.get("role", ""))
                     who = "ミーボ" if _is_meebo_role(raw_role) else (raw_role or "ユーザー")
                     ts = str(row.get("timestamp", ""))[:16]
-                    memory_lines.append(f"({ts}) {who}: {row.get('content', '')}")
+                    past_related.append(f"({ts}) {who}: {row.get('content', '')}")
 
-        # 3. 直近の会話履歴をチャットメッセージ形式に変換
+        # 3. 直近の会話履歴をチャットメッセージ形式に変換（最新メモと矛盾する古い回答は除外）
         recent_msgs: list[dict] = []
         for row in history[-max_recent:]:
             raw_role = str(row.get("role", ""))
             content = row.get("content", "").strip()
             if raw_role and content:
+                if self._is_stale_against_memos(content, memos):
+                    continue
                 llm_role = "assistant" if _is_meebo_role(raw_role) else "user"
                 recent_msgs.append({"role": llm_role, "content": content})
 
-        return memory_lines, recent_msgs
+        return pinned_memos, past_related, recent_msgs
+
+    def build_context(self, query: str, max_recent: int = 8, max_related: int = 4) -> tuple[list[str], list[dict]]:
+        """後方互換ラッパー: (pinned_memos + past_related, recent_msgs) を返す。"""
+        pinned_memos, past_related, recent_msgs = self.build_split_context(
+            query, max_recent=max_recent, max_related=max_related
+        )
+        return pinned_memos + past_related, recent_msgs
 
 
 sheets_memory = SheetsMemory()

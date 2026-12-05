@@ -827,13 +827,84 @@ async def fetch_tokyo_weather(client: httpx.AsyncClient) -> tuple[str, dict]:
         return "", {}
 
 
+_sheets_memos_cache: list[dict] = []
+_sheets_memos_ts: float = 0.0
+
+
+async def fetch_sheets_memos(client: httpx.AsyncClient, force: bool = False) -> list[dict]:
+    """スプレッドシートの最新の「記憶メモ」一覧を取得 (30秒キャッシュ、記憶質問時は即時更新)。"""
+    global _sheets_memos_cache, _sheets_memos_ts
+    if not SHEETS_WEBAPP_URL:
+        return []
+    now = time.time()
+    if not force and _sheets_memos_cache and (now - _sheets_memos_ts) < 30.0:
+        return list(_sheets_memos_cache)
+    try:
+        r = await client.get(
+            SHEETS_WEBAPP_URL,
+            params={"action": "context", "limit": 20},
+            timeout=6.0,
+            follow_redirects=True,
+        )
+        data = r.json()
+        if data.get("ok"):
+            memos = [
+                m for m in (data.get("memos") or [])
+                if isinstance(m, dict)
+                and str(m.get("content", "")).strip()
+                and "ここにミーボに覚えておいてほしいこと" not in str(m.get("content", ""))
+            ]
+            _sheets_memos_cache = memos
+            _sheets_memos_ts = now
+    except Exception as e:
+        log.debug("Sheets cloud memos fetch skipped: %s", e)
+    return list(_sheets_memos_cache)
+
+
+def _filter_cloud_stale_history(history: list[dict], memos: list[dict]) -> list[dict]:
+    """クラウド会話履歴から、最新のスプレッドシート記憶メモと矛盾する古い発話を除外する。"""
+    if not memos:
+        return list(history)
+    pairs: list[tuple[list[str], str]] = []
+    for m in memos:
+        c = str(m.get("content", "")).strip()
+        for sep in ("は", "：", ":"):
+            idx = c.find(sep)
+            if 1 <= idx < len(c) - 1:
+                subj = re.sub(r"^(僕の|私の|俺の|たいちの|たいちと)", "", c[:idx].strip()).strip()
+                val = c[idx + 1 :].strip().rstrip("。！!だよです")
+                toks = [t for t in re.findall(r"[一-龯ァ-ヾA-Za-z0-9]{2,}|[ぁ-ん]{3,}", subj) if len(t) >= 2]
+                if toks and val:
+                    pairs.append((toks, val))
+                break
+    if not pairs:
+        return list(history)
+    out = []
+    for h in history:
+        txt = str(h.get("text", ""))
+        stale = False
+        for toks, val in pairs:
+            hits = sum(1 for tok in toks if tok in txt)
+            if ((hits == len(toks)) or (len(toks) >= 2 and hits >= 2)) and (val not in txt):
+                stale = True
+                break
+        if not stale:
+            out.append(h)
+    return out
+
+
 async def push_sheets_turn(client: httpx.AsyncClient, user_text: str, reply_text: str) -> None:
     if not SHEETS_WEBAPP_URL:
         return
     try:
+        now_str = datetime.datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
+        rows = [
+            {"timestamp": now_str, "session_id": "cloud", "role": USER_NAME, "content": user_text},
+            {"timestamp": now_str, "session_id": "cloud", "role": "meebo", "content": reply_text},
+        ]
         await client.post(
             SHEETS_WEBAPP_URL,
-            json={"action": "append_turn", "session_id": 0, "user": user_text, "assistant": reply_text, "speaker": USER_NAME},
+            json={"action": "append_chat", "rows": rows},
             timeout=6.0,
             follow_redirects=True,
         )
@@ -1071,7 +1142,18 @@ async def ws_meebo_cloud(websocket: WebSocket):
                 if w:
                     ctx_lines.append(w)
 
-            reply = await gemini_chat(http_client, transcript, history, "\n".join(ctx_lines))
+            is_memo_q = any(k in transcript for k in ("名前", "なまえ", "誕生日", "記念日", "弟", "彼女", "彼氏", "家族", "覚えて", "誰", "いつ"))
+            memos = await fetch_sheets_memos(http_client, force=is_memo_q)
+            if memos:
+                ctx_lines.append(
+                    "# 【最優先・最新の確定記憶（スプレッドシート記憶メモ）】\n"
+                    "※過去の会話と矛盾する場合は必ずこちらを正とし、名前や日付は省略せず正確にそのまま答えること！"
+                )
+                for m in memos[-30:]:
+                    ctx_lines.append(f"- [{m.get('category', 'メモ')}] {m.get('content', '')}")
+
+            clean_history = _filter_cloud_stale_history(history, memos)
+            reply = await gemini_chat(http_client, transcript, clean_history, "\n".join(ctx_lines))
             history.append({"role": "user", "text": transcript})
             history.append({"role": "assistant", "text": reply})
             if len(history) > 20:

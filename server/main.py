@@ -486,12 +486,19 @@ class MeeboHub:
 
                 await self.send_json({"type": "status", "state": "thinking", "text": "考え中..."})
 
-                # 短期記憶 + スプレッドシート蓄積記憶・メモを統合 (0msキャッシュ)
-                recent = memory.get_recent(db, session_id, n=6)
-                past = []
-                sheet_mem, sheet_recent = sheets_memory.build_context(transcript, max_recent=8, max_related=4)
-                if sheet_mem:
-                    past.extend(sheet_mem)
+                # 記憶・名前・誕生日・記念日の質問時はスプレッドシート最新編集を即時反映 (3秒以上経過時のみ同期)
+                if sheets_memory.webapp_url and any(
+                    k in transcript for k in ("名前", "なまえ", "誕生日", "記念日", "弟", "彼女", "彼氏", "家族", "覚えて", "誰", "いつ")
+                ):
+                    if (time.time() - sheets_memory.last_sync_ts) >= 3.0:
+                        await asyncio.to_thread(sheets_memory.sync_from_sheet)
+
+                # 短期記憶 + スプレッドシート確定記憶メモを明確分離 (最新記憶メモと矛盾する古い履歴は自動除外)
+                recent = sheets_memory.filter_stale_messages(memory.get_recent(db, session_id, n=6))
+                pinned_memos, sheet_past, sheet_recent = sheets_memory.build_split_context(
+                    transcript, max_recent=8, max_related=4
+                )
+                past = list(sheet_past)
                 if sheet_recent and len(recent) < 4:
                     # セッション起動直後でもスプレッドシートの直近会話を文脈として引き継ぐ
                     recent = sheet_recent[-6:] + recent
@@ -501,7 +508,7 @@ class MeeboHub:
                             asyncio.to_thread(memory.search_memory, transcript, 3),
                             timeout=0.35,
                         )
-                        for p in chroma_past:
+                        for p in sheets_memory.filter_stale_texts(chroma_past):
                             if p not in past:
                                 past.append(p)
                     except asyncio.TimeoutError:
@@ -522,7 +529,12 @@ class MeeboHub:
                 def _llm_producer():
                     try:
                         for sent in llm.generate_stream(
-                            transcript, past, recent, live_context=live_ctx, user_name=active_user
+                            transcript,
+                            past,
+                            recent,
+                            live_context=live_ctx,
+                            user_name=active_user,
+                            pinned_memos=pinned_memos,
                         ):
                             loop.call_soon_threadsafe(sentence_q.put_nowait, sent)
                     except Exception as e:

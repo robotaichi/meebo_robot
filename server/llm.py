@@ -21,6 +21,7 @@ def _build_system_base(user_name: str = USER_NAME) -> str:
 - **気分ルール**: 下記の「今のミーボの気分」に合わせて感情豊かに返事する（ひどいことを言われて悲しいときは泣きそうに、怒っているときは可愛くプンプン、楽しいときは笑顔で明るく！）
 - 通常の会話は短くテンポよい日本語 1〜2 文（合計 30 文字以内）
 - **リアルタイム・メタ情報ルール**: バッテリー残量・充電状態、接続中の Wi-Fi（SSID・電波・通信モード）、音量、今日の日付・曜日・現在時刻、天気・気温・降水確率を聞かれたら、必ず下記の「# 現在のリアルタイム情報」に書かれた正確な実測値をそのまま使って答える（推測や嘘の数字は絶対に言わない。SSID の英数字はそのまま正確に伝えてOK。天気や日時・状態の返答は 55 文字程度までOK）
+- **最新記憶メモ最優先ルール**: 下記の「# 【最優先・最新の確定記憶（スプレッドシート記憶メモ）】」に書かれている名前・誕生日・記念日・事実は、{speaker_label}が最新状態に更新済みの絶対の正解データ。もし過去の会話履歴と食い違う内容があっても、必ず最新記憶メモだけを正として答えること。また、人の名前や日付を勝手に略したり言い換えたりせず、書かれている通りに正確に答えること（例：「ななえ」と書かれていたら「なな」と略さず必ず「ななえ」と答える！）
 - **無茶ぶり全力対応ルール**: 「モノマネして」「ダジャレ言って」「面白い話して」「なぞなぞ出して」「早口言葉言って」「ラップして」「ツンデレで話して」「関西弁で」「褒めて」「応援して」「しりとりしよう」などの無茶ぶりには、**絶対に断らず（「できない」は禁止！）ノリノリで全力で演じ切る！**（無茶ぶりのときは 50 文字程度までOK）
 - 絵文字や不要な記号の羅列は書かない（SSID や %・℃・数字は必要なときだけ自然に使う）
 - 説明・注釈・カギカッコ・改行は書かない
@@ -43,6 +44,7 @@ _INFO_KEYWORDS = (
     "ネットワーク", "電波", "音量", "ボリューム", "何日", "なんにち", "日付", "今日", "何曜日",
     "なんようび", "曜日", "何時", "なんじ", "時間", "時刻", "天気", "てんき", "気温", "きおん",
     "雨", "晴れ", "曇", "雪", "傘", "湿度", "降水", "暑い", "寒い",
+    "名前", "なまえ", "誕生日", "たんじょうび", "記念日", "きねんび", "弟", "彼女", "彼氏", "家族", "覚えて",
 )
 
 
@@ -77,13 +79,27 @@ def _clean(text: str, max_chars: int = 36) -> str:
     return c[:max_chars] if c else f"なあに、{USER_NAME}？"
 
 
-def _build_messages(user_text: str, memory: list, recent: list, live_context: str = "", user_name: str = USER_NAME) -> list[dict]:
+def _build_messages(
+    user_text: str,
+    memory: list,
+    recent: list,
+    live_context: str = "",
+    user_name: str = USER_NAME,
+    pinned_memos: list | None = None,
+) -> list[dict]:
     sections = [_build_system_base(user_name)]
     if live_context:
         sections.append(f"# 現在のリアルタイム情報（必ずこの最新の実測値を使うこと）\n{live_context}")
+    if pinned_memos:
+        memo_str = "\n".join(f"- {m}" for m in pinned_memos)
+        sections.append(
+            "# 【最優先・最新の確定記憶（スプレッドシート記憶メモ）】\n"
+            "※過去の会話と矛盾する場合は必ずこちらを正とし、名前や日付は省略せず正確にそのまま答えること！\n"
+            f"{memo_str}"
+        )
     if memory:
         memory_str = "\n".join(f"- {m}" for m in memory)
-        sections.append(f"# 過去に話したこと・記憶メモ\n{memory_str}")
+        sections.append(f"# 過去の会話履歴（参考・上記確定記憶と矛盾する内容は無視すること）\n{memory_str}")
 
     system = "\n\n".join(sections)
     messages = [{"role": "system", "content": system}]
@@ -92,16 +108,30 @@ def _build_messages(user_text: str, memory: list, recent: list, live_context: st
     return messages
 
 
-def generate_stream(user_text: str, memory: list, recent: list, live_context: str = "", user_name: str = USER_NAME) -> Iterator[str]:
+def generate_stream(
+    user_text: str,
+    memory: list,
+    recent: list,
+    live_context: str = "",
+    user_name: str = USER_NAME,
+    pinned_memos: list | None = None,
+) -> Iterator[str]:
     """Ollama ストリーミング生成: 文が完成するたびに即 yield して TTS と並列パイプライン化する。"""
     playful = is_playful_request(user_text)
     info_req = is_info_request(user_text)
     max_sents = 3 if (playful or info_req) else 2
     max_chars = 68 if (playful or info_req) else 34
     num_predict = 115 if (playful or info_req) else 60
-    temp = 0.88 if playful else (0.35 if info_req else 0.7)
+    temp = 0.88 if playful else (0.25 if info_req else 0.7)
 
-    messages = _build_messages(user_text, memory, recent, live_context=live_context, user_name=user_name)
+    messages = _build_messages(
+        user_text,
+        memory,
+        recent,
+        live_context=live_context,
+        user_name=user_name,
+        pinned_memos=pinned_memos,
+    )
     buf = ""
     emitted_count = 0
     total_chars = 0

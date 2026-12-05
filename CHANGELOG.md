@@ -564,6 +564,22 @@ git checkout <タグ名>
   - v4.2 へ戻す: `git checkout release/v4.2-error-voice-and-oom-fix`
   - v4.1 へ戻す: `git checkout release/v4.1-weather-scenes-balloon-sync`
 
+### [Release v4.3] 2026-12-05 22:30 — スプレッドシート記憶メモ最優先化・旧記憶の自動除外 & クラウド記憶メモ同期
+- **Git タグ**: `release/v4.3-authoritative-sheets-memory`
+- **変更ファイル**:
+  - `server/sheets_memory.py`:
+    - 記憶メモ（`pinned_memos`）と過去会話履歴（`past_related` / `recent_msgs`）を完全分離する `build_split_context()` を追加
+    - 記憶メモの主題・値（例: `彼女の名前はななえ`）と矛盾する古い会話ログ・以前の誤認識回答・旧記憶登録ログ（例: `ナナちゃん`）を過去会話・直近履歴・ChromaDB から自動除外する `_is_stale_against_memos()` / `filter_stale_messages()` / `filter_stale_texts()` を実装
+  - `server/llm.py`, `server/main.py`:
+    - システムプロンプトに「【最優先・最新の確定記憶（スプレッドシート記憶メモ）】」専用セクションと省略・言い換え禁止ルールを追加し、記憶系質問時は `temperature=0.25` ＋ 3秒以上経過していれば即座に最新シート同期を実行
+  - `cloud_server/app.py`:
+    - 24時間クラウドサーバー側にもスプレッドシート「記憶メモ」同期（`fetch_sheets_memos`）と旧履歴矛盾フィルタ、および正しい `append_chat` 履歴追記を実装
+- **動作確認結果**:
+  - 履歴に古い「ナナちゃん」が残った実スプレッドシートに対し、ローカル Ollama (`gemma3:12b`) で「僕の彼女の名前は？」→「たいちの彼女はななえだよ！」、「僕の弟の名前は？」→「しゅんた」、「彼女の誕生日は？」→「7月6日」、「付き合い記念日は？」→「12月14日」の全件一致を確認
+- **ロールバック方法**:
+  - v4.3 へ戻す: `git checkout release/v4.3-authoritative-sheets-memory`
+  - v4.2 へ戻す: `git checkout release/v4.2-error-voice-and-oom-fix`
+
 
 
 
