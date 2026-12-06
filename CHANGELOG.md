@@ -1035,6 +1035,34 @@ git checkout <タグ名>
   - v5.11 へ戻す: `git checkout release/v5.11-smooth-blue-scroll-and-jingle-fix`
   - v5.10 へ戻す: `git checkout release/v5.10-offline-voices-wakeup-shutdown-and-server-status`
 
+### [Release v5.12] 2026-12-06 16:59 — 音声認識の高速化＆即時青字表示・クリスマス＆いきものがかり7曲追加・ジングルベル発音/リズム修正・自動ネット検索対応
+- **Git タグ**: `release/v5.12-instant-stt-7songs-websearch-jingle-fix`
+- **変更ファイル**:
+  - `server/stt.py`, `server/main.py`, `firmware/main/main.c`:
+    - **Google STT の Keep-Alive 接続化 (`httpx.Client`) & 無音パディング短縮 (120ms→60ms)** により、1回あたり約 400〜600ms 高速化（部分認識 ~630ms / 本認識 ~770〜860ms）
+    - 部分認識ループの初期待機 (0.45s) を撤廃し、`repair_transcript()` による画面の事後書き換え送信を停止（LLM 内部補正のみ継続）
+    - CoreS3 の青字表示から無理やり感のあるバックスペース消去・1文字タイプライタ遅延を廃止し、認識が届いた瞬間に **0ms 遅延で即時全文表示**＋12文字以上の長文のみ 115px/s でなめらかにスクロール表示するよう刷新
+    - 新規追加7曲の曲名・アーティスト名を Google STT N-best 語彙ブーストへ登録
+  - `server/singer.py`:
+    - **クリスマス/冬＆いきものがかり 7曲を追加・強化**:
+      - 「ラスト・クリスマス」（Wham!）、「粉雪」（レミオロメン）、「ハピネス」（AI / コカ・コーラCM）、「すてきなホリデイ」（竹内まりや / KFC CM）、「赤鼻のトナカイ（真っ赤なお鼻のトナカイ）」（発音・リズム調整＆表記ゆれ対応）、「ありがとう」（いきものがかり / 通常お礼と誤発火しないガード付き）、「気まぐれロマンティック」（いきものがかり）
+      - 「いきものがかり歌って」での自動選曲および「クリスマスソング歌って」ランダム枠の拡充に対応
+    - **「ジングルベル」の発音・リズム完全修正（BPM 152 / 全128.0拍）**:
+      - 「ひかりのわがまう」の「う」直前にあった極小休符 `R:0.05` を除去し、「すずのリズムに ひかりのわがまう」を途切れのない1連続フレーズ（16拍）に統合して、`う` の末尾音量を無音 (`RMS 0.001`) → 鮮明発音 (`RMS 0.043`) へ改善
+      - Aメロ・サビの単語途中分割休符を全撤廃し、「すずのリズムに」「もりにはやしに」の付点崩れを原曲通りの軽快なリズムへ修正
+  - `server/web_search.py`, `server/llm.py`, `server/main.py`:
+    - **自動オンデマンド・ネット検索（完全無料・APIキー不要）** を新規実装：
+      - 映画の公開情報・最新ニュース・知らない用語や人物などを `web_search.should_search()` で自動判定し（通常の雑談・天気・本体ステータスは遅延ゼロでスキップ）、検索中は CoreS3 に「しらべてるよ...」を表示
+      - Bing Web RSS・Google News JP RSS・Yahoo!ニュース JP RSS・Wikipedia JP API を Keep-Alive 並列フェッチ＋5分キャッシュで高速取得し、LLM が検索結果の最新事実を優先して自然な日本語で回答
+- **検証結果**:
+  - Google STT Keep-Alive 計測（部分認識 629〜653ms / 本認識 771〜861ms、精度 100%、Whisper 未ロード確認）
+  - CoreS3 ファームウェア クリーンビルド（空き 42.4KB）・`/dev/ttyACM0` フラッシュ・サーバー再起動・`core_s3_connected: true` 確認
+  - 全7曲の選曲・非誤発火ガード・全小節拍数・VOICEVOX実合成テスト、ジングルベル全15区間 RMS/128.0拍検証、実ネット検索＋LLM応答テストすべて通過
+- **ロールバック方法**:
+  - v5.12 へ戻す: `git checkout release/v5.12-instant-stt-7songs-websearch-jingle-fix`
+  - v5.11 へ戻す: `git checkout release/v5.11-smooth-blue-scroll-and-jingle-fix`
+
+
 
 
 

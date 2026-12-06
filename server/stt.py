@@ -9,8 +9,12 @@ import time
 import wave
 from pathlib import Path
 
+import httpx
 import numpy as np
 import speech_recognition as sr
+from speech_recognition.recognizers.google import ENDPOINT as _GOOGLE_ENDPOINT
+from speech_recognition.recognizers.google import OutputParser as _GoogleOutputParser
+from speech_recognition.recognizers.google import create_request_builder as _create_google_rb
 
 from config import (
     ROBOT_NAME,
@@ -25,8 +29,28 @@ from config import (
 
 log = logging.getLogger("miibo.stt")
 
-# ── Google Speech Recognition (無料 Google Web Speech API) ──
-_recognizer_local = threading.local()
+# ── Google Speech Recognition (無料 Google Web Speech API / Keep-Alive 高速接続) ──
+_google_client_lock = threading.Lock()
+_google_client: httpx.Client | None = None
+_google_rb = _create_google_rb(
+    endpoint=_GOOGLE_ENDPOINT,
+    key=None,
+    language=STT_LANGUAGE,
+    filter_level=0,
+)
+_google_url = _google_rb.build_url()
+_google_parser = _GoogleOutputParser(show_all=True, with_confidence=False)
+
+
+def _get_google_client() -> httpx.Client:
+    global _google_client
+    with _google_client_lock:
+        if _google_client is None or _google_client.is_closed:
+            _google_client = httpx.Client(
+                timeout=STT_GOOGLE_TIMEOUT,
+                limits=httpx.Limits(max_keepalive_connections=4, max_connections=8, keepalive_expiry=60.0),
+            )
+        return _google_client
 
 # ── オフライン緊急フォールバック用 Whisper (起動時はロードせず VRAM 0MB) ──
 _whisper_lock = threading.Lock()
@@ -69,6 +93,14 @@ _DOMAIN_BOOST_WORDS = tuple(
         "むすんでひらいて",
         "ちょうちょう",
         "たなばたさま",
+        "ラストクリスマス",
+        "粉雪",
+        "ハピネス",
+        "すてきなホリデイ",
+        "赤鼻のトナカイ",
+        "真っ赤なお鼻のトナカイ",
+        "いきものがかり",
+        "気まぐれロマンティック",
         "ハッピーバースデー",
         "ジングルベル",
         "きよしこの夜",
@@ -120,15 +152,6 @@ _HALLUCINATION_EXACT = {
 # 日本語文字同士・数字と日本語の間の不要な半角スペースのみ除去（英語固有名詞のスペースは保持）
 _RE_JA_SPACE_1 = re.compile(r"(?<=[ぁ-んァ-ヶ一-龥ー々、。！？])\s+(?=[ぁ-んァ-ヶ一-龥ー々0-9０-９])")
 _RE_JA_SPACE_2 = re.compile(r"(?<=[0-9０-９])\s+(?=[ぁ-んァ-ヶ一-龥ー々])")
-
-
-def _get_recognizer() -> sr.Recognizer:
-    rec = getattr(_recognizer_local, "rec", None)
-    if rec is None:
-        rec = sr.Recognizer()
-        rec.operation_timeout = STT_GOOGLE_TIMEOUT
-        _recognizer_local.rec = rec
-    return rec
 
 
 def _load_corrections():
@@ -222,55 +245,55 @@ def _select_best_alternative(alternatives: list[dict]) -> str:
 
 def _run_google(pcm_bytes: bytes, sample_rate: int, *, timeout: float | None = None, retries: int = 2) -> tuple[str, bool]:
     """
-    Google 無料音声認識 (Google Web Speech API / ja-JP) で認識する。
+    Google 無料音声認識 (Google Web Speech API / ja-JP) を Keep-Alive 接続で高速認識する。
     戻り値: (認識テキスト, 成功フラグ)
       - 発話が聞き取れなかった場合 (UnknownValueError) は ("", True) を返す（正常処理・ハルシネーションなし）。
-      - 通信エラー・タイムアウト (RequestError 等) の場合のみ ("", False) を返しフォールバック対象にする。
+      - 通信エラー・タイムアウト等の場合のみ ("", False) を返しフォールバック対象にする。
     """
-    # 前後に 120ms のクリーンな無音パディングを付加して語頭・語尾の子音欠けを防ぐ
-    pad_bytes = b"\x00\x00" * int(sample_rate * 0.12)
+    # 前後に 60ms のクリーンな無音パディングを付加して語頭・語尾の子音欠けを防ぎつつ送信サイズを最小化
+    pad_bytes = b"\x00\x00" * int(sample_rate * 0.06)
     audio_data = sr.AudioData(pad_bytes + pcm_bytes + pad_bytes, sample_rate, 2)
-    rec = _get_recognizer()
-    old_timeout = rec.operation_timeout
-    if timeout is not None:
-        rec.operation_timeout = timeout
+    flac_data = _google_rb.build_data(audio_data)
+    headers = _google_rb.build_headers(audio_data)
+    req_timeout = timeout if timeout is not None else STT_GOOGLE_TIMEOUT
 
     last_err = None
-    try:
-        for attempt in range(max(1, retries)):
-            try:
-                raw = rec.recognize_google(audio_data, language=STT_LANGUAGE, show_all=True)
-                if not raw or not isinstance(raw, dict):
-                    with _stats_lock:
-                        _stats["google_empty"] += 1
-                    return "", True
-
-                alts = raw.get("alternative")
-                if not alts and isinstance(raw.get("result"), list) and raw["result"]:
-                    alts = raw["result"][0].get("alternative")
-                if not alts:
-                    with _stats_lock:
-                        _stats["google_empty"] += 1
-                    return "", True
-
-                chosen = _select_best_alternative(alts)
-                with _stats_lock:
-                    _stats["google_ok"] += 1
-                return chosen, True
-            except sr.UnknownValueError:
+    for attempt in range(max(1, retries)):
+        try:
+            client = _get_google_client()
+            resp = client.post(_google_url, content=flac_data, headers=headers, timeout=req_timeout)
+            if resp.status_code != 200:
+                raise sr.RequestError(f"HTTP {resp.status_code}")
+            raw = _google_parser.parse(resp.text)
+            if not raw or not isinstance(raw, dict):
                 with _stats_lock:
                     _stats["google_empty"] += 1
                 return "", True
-            except (sr.RequestError, TimeoutError, OSError) as e:
-                last_err = e
-                if attempt + 1 < retries:
-                    time.sleep(0.15)
-                    continue
-            except Exception as e:
-                last_err = e
-                break
-    finally:
-        rec.operation_timeout = old_timeout
+
+            alts = raw.get("alternative")
+            if not alts and isinstance(raw.get("result"), list) and raw["result"]:
+                alts = raw["result"][0].get("alternative")
+            if not alts:
+                with _stats_lock:
+                    _stats["google_empty"] += 1
+                return "", True
+
+            chosen = _select_best_alternative(alts)
+            with _stats_lock:
+                _stats["google_ok"] += 1
+            return chosen, True
+        except sr.UnknownValueError:
+            with _stats_lock:
+                _stats["google_empty"] += 1
+            return "", True
+        except (httpx.HTTPError, sr.RequestError, TimeoutError, OSError) as e:
+            last_err = e
+            if attempt + 1 < retries:
+                time.sleep(0.10)
+                continue
+        except Exception as e:
+            last_err = e
+            break
 
     with _stats_lock:
         _stats["google_err"] += 1

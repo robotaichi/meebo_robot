@@ -1,0 +1,407 @@
+"""
+web_search.py — ミーボの自動オンデマンド・ネット検索モジュール（完全無料・APIキー不要）
+
+映画の公開情報・最新ニュース・知らない用語や人物・最新のイベント情報など、
+ローカルLLMが知らない/古い情報になりやすい質問を自動判定し、
+- Bing Web RSS (日本語一般ウェブ検索 + スニペット)
+- Google News JP RSS (最新ニュース・トピック検索)
+- Yahoo!ニュース JP RSS (国内トップニュース)
+- Wikipedia JP API (人物・作品・用語の正確な概要)
+を Keep-Alive + 並列フェッチで高速取得して LLM のコンテキストへ注入する。
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+import re
+import threading
+import time
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+import httpx
+
+log = logging.getLogger("miibo.web_search")
+
+JST = ZoneInfo("Asia/Tokyo")
+CACHE_TTL_SEC = 300.0
+HTTP_TIMEOUT_SEC = 2.8
+
+_client_lock = threading.Lock()
+_http_client: Optional[httpx.Client] = None
+_cache_lock = threading.Lock()
+_cache: dict[tuple[str, str], tuple[float, str]] = {}
+
+_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "ja,en-US;q=0.8,en;q=0.5",
+}
+
+
+def _get_client() -> httpx.Client:
+    global _http_client
+    with _client_lock:
+        if _http_client is None or _http_client.is_closed:
+            _http_client = httpx.Client(
+                timeout=HTTP_TIMEOUT_SEC,
+                follow_redirects=True,
+                headers=_HEADERS,
+                limits=httpx.Limits(max_keepalive_connections=6, max_connections=10),
+            )
+        return _http_client
+
+
+# ── 自動検索トリガー判定 ──
+
+_SKIP_LOCAL_KEYWORDS = (
+    "バッテリー", "充電", "電池残量", "wi-fi", "wifi", "ワイファイ", "ssid",
+    "音量", "ボリューム", "タイマー", "アラーム", "リマインダ", "リマインド",
+    "モノマネ", "ものまね", "ダジャレ", "だじゃれ", "しりとり", "なぞなぞ",
+    "じゃんけん", "ジャンケン", "早口言葉", "ツンデレ", "関西弁", "褒めて", "ほめて",
+    "おやすみ", "おきて", "起きて", "おはよう", "こんにちは", "こんばんは", "ただいま",
+    "覚えて", "おぼえて", "忘れて", "わすれて", "私の名前", "僕の名前", "俺の名前",
+)
+
+_EXPLICIT_SEARCH_KEYWORDS = (
+    "調べて", "しらべて", "検索", "けんさく", "ググって", "ぐぐって",
+    "ネットで", "ウェブで", "webで", "調べてみて", "しらべてみて",
+)
+
+_NEWS_KEYWORDS = (
+    "ニュース", "にゅーす", "最新ニュース", "今日のニュース", "時事", "速報",
+    "トレンド", "話題の出来事", "最近あった", "世の中", "何が起きて",
+)
+
+_LATEST_INFO_KEYWORDS = (
+    "映画", "公開日", "公開中", "公開予定", "上映", "ロードショー", "劇場版",
+    "新作", "最新作", "最新情報", "最新", "発売", "発売日", "新曲", "新アルバム",
+    "ドラマ", "アニメ", "ゲーム", "漫画", "マンガ", "小説", "ライブ", "コンサート",
+    "イベント", "チケット", "展示", "フェス", "オープン", "開店", "閉店",
+    "試合", "試合結果", "勝った", "負けた", "優勝", "順位", "ランキング", "興行収入",
+    "株価", "為替", "ドル円", "円相場", "日経平均", "ビットコイン", "物価",
+    "値段", "価格", "いくら", "営業時間", "アクセス", "最寄り",
+    "監督", "主演", "出演", "キャスト", "声優", "主題歌", "あらすじ", "作者",
+    "2025", "2026", "2027", "今年公開", "来年公開", "今月公開", "今話題", "いま流行",
+)
+
+_KNOWLEDGE_PATTERNS = (
+    re.compile(r"(.{2,})って(?:何|なに|なん|誰|だれ|どんな|どういう|いつ|どこ)"),
+    re.compile(r"(.{2,})とは(?:何|なに|なん|どんな|？|\?|$)"),
+    re.compile(r"(?:いつ|何年|何月|何日)(?:公開|発売|放送|開催|オープン|始まった|生まれた|できた)"),
+    re.compile(r"(?:誰が|だれが|どこで|どこにある|なんで|どうして|なぜ).{2,}"),
+    re.compile(r"(.{2,})(?:の意味|の由来|のあらすじ|の正体|について教えて|を知ってる|知ってる？|しってる？)"),
+)
+
+
+def should_search(user_text: str) -> Optional[str]:
+    """
+    発話がネット検索を必要とするか判定する。
+    戻り値:
+      - "news": 最新ニュース検索
+      - "web":  最新情報・映画公開・発売・一般Web検索
+      - "wiki": 人物・用語・作品などの知識検索 (+ Bing Web 併用)
+      - None:   通常の雑談・ローカル情報（検索不要）
+    """
+    raw = (user_text or "").strip()
+    if not raw:
+        return None
+    compact = re.sub(r"[\s　]+", "", raw)
+    low = compact.lower()
+
+    explicit = any(k in low for k in _EXPLICIT_SEARCH_KEYWORDS)
+
+    # ニュース系は最優先
+    if any(k in low for k in _NEWS_KEYWORDS):
+        return "news"
+
+    if not explicit:
+        # 短すぎる相槌・挨拶・ローカル本体操作は検索しない
+        if len(compact) <= 5:
+            return None
+        if any(k in low for k in _SKIP_LOCAL_KEYWORDS):
+            return None
+        # ローカル天気・日時・単純カウントダウンは context_info が即答するため除外
+        if any(k in compact for k in ("天気", "気温", "降水", "今何時", "何曜日", "今日何日", "明日何日")):
+            return None
+        # 個人的な記憶（家族・誕生日・記念日）はスプレッドシート記憶メモ優先
+        if any(k in compact for k in ("誕生日", "記念日", "たいち", "ななえ", "ミーボ", "みーぼ")) and not any(
+            k in compact for k in ("映画", "公開", "発売", "最新", "優勝", "試合", "ランキング")
+        ):
+            return None
+
+    if explicit:
+        return "web"
+
+    if any(k in low for k in _LATEST_INFO_KEYWORDS):
+        return "web"
+
+    for pat in _KNOWLEDGE_PATTERNS:
+        if pat.search(compact):
+            return "wiki"
+
+    return None
+
+
+def _clean_html(text: str) -> str:
+    if not text:
+        return ""
+    s = html.unescape(text)
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = re.sub(r"https?://\S+", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _format_pubdate_ja(pub_str: Optional[str]) -> str:
+    if not pub_str:
+        return ""
+    try:
+        dt = parsedate_to_datetime(pub_str)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(JST)
+        return f"{dt.month}/{dt.day}"
+    except Exception:
+        return ""
+
+
+def _build_search_query(user_text: str, mode: str) -> str:
+    """話し言葉のフィラーを取り除いて検索エンジンに最適な日本語クエリへ整形する。"""
+    q = (user_text or "").strip()
+    # 先頭の呼びかけ除去
+    q = re.sub(r"^(?:ねえ|なあ|ちょっと|あの|えっと|ミーボ|みーぼ)[、,\s　]*", "", q)
+    # 末尾の依頼・疑問フレーズ除去
+    q = re.sub(
+        r"(?:を)?(?:ネットで|ウェブで|webで|ちょっと)?(?:調べてみて|調べて|しらべてみて|しらべて|検索して|ググって|教えて(?:ください|くれ|ね|よ)?|知ってる|しってる|かな|ですか|でしょうか|なの|ってなに|って何|ってだれ|って誰|とは)[？?！!。]*$",
+        "",
+        q,
+        flags=re.IGNORECASE,
+    )
+    q = re.sub(r"(?:ネットで|ウェブで|webで)", " ", q, flags=re.IGNORECASE)
+    q = re.sub(r"[？?！!。、,「」『』]", " ", q)
+    q = re.sub(r"\s+", " ", q).strip()
+
+    if mode == "news":
+        # 汎用「今日の最新ニュース教えて」等なら空文字扱いにして Yahoo! + Google トップニュース取得
+        core = re.sub(
+            r"(?:(?:今日|きょう|最新|いま|今|最近|話題|トップ|国内|日本)(?:の)?)*(?:ニュース|にゅーす|速報|トレンド|出来事)",
+            "",
+            q,
+        ).strip()
+        core = re.sub(r"^(?:の|について)+|(?:の|について)+$", "", core).strip()
+        return core
+
+    # 先頭の「今話題の」「最近人気の」などの曖昧修飾語を整理して検索精度アップ
+    q = re.sub(r"^(?:いま|今|最近|現在)(?:の|話題の|人気の)?\s*", "", q).strip()
+    # 映画・公開・新作などで年指定がなければ現在年を補って鮮度を上げる
+    now_year = datetime.now(JST).year
+    if any(k in q for k in ("公開中", "公開予定", "最新作", "新作", "ランキング", "映画")) and not re.search(r"20\d{2}", q):
+        q = f"{q} {now_year}"
+    return q or (user_text or "").strip()
+
+
+# ── 各ソースフェッチャー ──
+
+def _fetch_yahoo_news_top(limit: int = 5) -> list[dict]:
+    items = []
+    try:
+        r = _get_client().get("https://news.yahoo.co.jp/rss/topics/top-picks.xml")
+        if r.status_code != 200 or "<item>" not in r.text:
+            return []
+        root = ET.fromstring(r.text)
+        for it in root.findall(".//item")[:limit]:
+            title = _clean_html(it.findtext("title") or "")
+            date_s = _format_pubdate_ja(it.findtext("pubDate"))
+            if title:
+                items.append({"source": "Yahoo!ニュース", "date": date_s, "title": title, "snippet": ""})
+    except Exception as e:
+        log.debug(f"Yahoo News RSS failed: {e}")
+    return items
+
+
+def _fetch_google_news(query: str = "", limit: int = 5) -> list[dict]:
+    items = []
+    try:
+        if query:
+            url = "https://news.google.com/rss/search"
+            params = {"q": query, "hl": "ja", "gl": "JP", "ceid": "JP:ja"}
+        else:
+            url = "https://news.google.com/rss"
+            params = {"hl": "ja", "gl": "JP", "ceid": "JP:ja"}
+        r = _get_client().get(url, params=params)
+        if r.status_code != 200 or "<item>" not in r.text:
+            return []
+        root = ET.fromstring(r.text)
+        for it in root.findall(".//item")[:limit]:
+            title = _clean_html(it.findtext("title") or "")
+            date_s = _format_pubdate_ja(it.findtext("pubDate"))
+            if title:
+                items.append({"source": "Googleニュース", "date": date_s, "title": title, "snippet": ""})
+    except Exception as e:
+        log.debug(f"Google News RSS failed ({query!r}): {e}")
+    return items
+
+
+def _fetch_bing_web(query: str, limit: int = 4) -> list[dict]:
+    if not query:
+        return []
+    items = []
+    try:
+        r = _get_client().get(
+            "https://www.bing.com/search",
+            params={"q": query, "format": "rss", "setlang": "ja", "cc": "JP"},
+        )
+        if r.status_code != 200 or "<item>" not in r.text:
+            return []
+        root = ET.fromstring(r.text)
+        for it in root.findall(".//item")[:limit]:
+            title = _clean_html(it.findtext("title") or "")
+            desc = _clean_html(it.findtext("description") or "")
+            if title or desc:
+                items.append({"source": "Web", "date": "", "title": title, "snippet": desc[:130]})
+    except Exception as e:
+        log.debug(f"Bing Web RSS failed ({query!r}): {e}")
+    return items
+
+
+def _fetch_wikipedia_ja(query: str) -> list[dict]:
+    if not query:
+        return []
+    # 「○○って何」等のノイズを落とした短い見出しで検索
+    clean_q = re.sub(r"\s*20\d{2}$", "", query).strip()
+    if not clean_q:
+        return []
+    items = []
+    try:
+        r = _get_client().get(
+            "https://ja.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": clean_q,
+                "gsrlimit": 2,
+                "prop": "extracts",
+                "exintro": 1,
+                "explaintext": 1,
+                "exsentences": 2,
+                "format": "json",
+            },
+        )
+        if r.status_code != 200:
+            return []
+        pages = (r.json().get("query") or {}).get("pages") or {}
+        for p in sorted(pages.values(), key=lambda x: x.get("index", 99)):
+            title = str(p.get("title") or "").strip()
+            extract = _clean_html(str(p.get("extract") or ""))
+            if title and extract:
+                items.append({"source": "Wikipedia", "date": "", "title": title, "snippet": extract[:150]})
+    except Exception as e:
+        log.debug(f"Wikipedia JP API failed ({query!r}): {e}")
+    return items
+
+
+def _format_results(query: str, mode: str, items: list[dict], max_items: int = 5) -> str:
+    if not items:
+        return ""
+    seen: set[str] = set()
+    lines: list[str] = []
+    total_chars = 0
+    for it in items:
+        title = (it.get("title") or "").strip()
+        snippet = (it.get("snippet") or "").strip()
+        key = re.sub(r"[\s・\-|｜/]+", "", title[:18]).lower()
+        if not title or key in seen:
+            continue
+        seen.add(key)
+        date_tag = f"[{it['date']}] " if it.get("date") else ""
+        if snippet:
+            line = f"- {date_tag}{title}: {snippet}"
+        else:
+            line = f"- {date_tag}{title}"
+        if len(line) > 155:
+            line = line[:154] + "…"
+        lines.append(line)
+        total_chars += len(line)
+        if len(lines) >= max_items or total_chars >= 640:
+            break
+
+    if not lines:
+        return ""
+    label = f"検索キーワード「{query}」" if query else "今日の国内最新ニュース"
+    return (
+        f"# 最新のネット検索結果（{label}・必ずこの検索結果の事実を優先して答えること）\n"
+        + "\n".join(lines)
+    )
+
+
+def search_for_context(user_text: str) -> str:
+    """
+    発話に応じて必要なネット検索を並列実行し、LLM プロンプト注入用の文字列を返す。
+    検索不要または結果なしの場合は空文字列を返す。
+    """
+    mode = should_search(user_text)
+    if not mode:
+        return ""
+
+    query = _build_search_query(user_text, mode)
+    cache_key = (mode, query)
+    now = time.time()
+    with _cache_lock:
+        hit = _cache.get(cache_key)
+        if hit and (now - hit[0]) < CACHE_TTL_SEC:
+            log.info(f"Web search cache hit ({mode}: {query!r})")
+            return hit[1]
+
+    t0 = time.perf_counter()
+    tasks = []
+    if mode == "news":
+        if not query:
+            tasks = [(_fetch_yahoo_news_top, (4,)), (_fetch_google_news, ("", 4))]
+        else:
+            tasks = [(_fetch_google_news, (query, 4)), (_fetch_bing_web, (f"{query} ニュース", 3))]
+    elif mode == "wiki":
+        tasks = [(_fetch_wikipedia_ja, (query,)), (_fetch_bing_web, (query, 3))]
+    else:
+        # 映画公開・最新情報・一般検索: Bing Web + Google News を並列で取り鮮度と網羅性を両立
+        tasks = [(_fetch_bing_web, (query, 4)), (_fetch_google_news, (query, 4))]
+
+    merged: list[dict] = []
+    results_by_idx: dict[int, list[dict]] = {}
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futs = {pool.submit(fn, *args): idx for idx, (fn, args) in enumerate(tasks)}
+        for fut in as_completed(futs, timeout=HTTP_TIMEOUT_SEC + 0.5):
+            idx = futs[fut]
+            try:
+                results_by_idx[idx] = fut.result() or []
+            except Exception as e:
+                log.debug(f"Web search worker {idx} error: {e}")
+                results_by_idx[idx] = []
+
+    # ソースを交互に混ぜて偏りを防ぐ
+    lists = [results_by_idx.get(i, []) for i in range(len(tasks))]
+    max_len = max((len(lst) for lst in lists), default=0)
+    for k in range(max_len):
+        for lst in lists:
+            if k < len(lst):
+                merged.append(lst[k])
+
+    formatted = _format_results(query, mode, merged, max_items=5)
+    ms = int((time.perf_counter() - t0) * 1000)
+    log.info(f"Web search ({mode}: {query!r}) -> {len(merged)} raw items in {ms}ms")
+
+    if formatted:
+        with _cache_lock:
+            _cache[cache_key] = (now, formatted)
+            # キャッシュ肥大防止
+            if len(_cache) > 80:
+                oldest = min(_cache.items(), key=lambda kv: kv[1][0])[0]
+                _cache.pop(oldest, None)
+
+    return formatted

@@ -21,6 +21,7 @@ def _build_system_base(user_name: str = USER_NAME) -> str:
 - **気分ルール**: 下記の「今のミーボの気分」に合わせて感情豊かに返事する（ひどいことを言われて悲しいときは泣きそうに、怒っているときは可愛くプンプン、楽しいときは笑顔で明るく！）
 - 通常の会話は短くテンポよい日本語 1〜2 文（合計 30 文字以内）
 - **リアルタイム・メタ情報ルール**: バッテリー残量・充電状態、接続中の Wi-Fi（SSID・電波・通信モード）、音量、今日の日付・曜日・現在時刻、天気・気温・降水確率を聞かれたら、必ず下記の「# 現在のリアルタイム情報」に書かれた正確な実測値をそのまま使って答える（推測や嘘の数字は絶対に言わない。SSID の英数字はそのまま正確に伝えてOK。天気や日時・状態の返答は 55 文字程度までOK）
+- **最新ネット検索ルール**: 下記の「# 最新のネット検索結果」が含まれている場合は、自分の古い知識で推測せず、必ず検索結果に書かれた最新の事実（映画のタイトル・公開時期、ニュースの見出し、人物や用語の説明など）を使って分かりやすく答えること。検索結果に明確な答えが見つからない場合だけ、でっち上げず正直に「はっきり見つからなかったよ」と答えること（ネット検索の返答は 75 文字程度までOK）
 - **最新記憶メモ最優先ルール**: 下記の「# 【最優先・最新の確定記憶（スプレッドシート記憶メモ）】」に書かれている名前・誕生日・記念日・事実は、{speaker_label}が最新状態に更新済みの絶対の正解データ。もし過去の会話履歴と食い違う内容があっても、必ず最新記憶メモだけを正として答えること。また、人の名前や日付を勝手に略したり言い換えたりせず、書かれている通りに正確に答えること（例：「ななえ」と書かれていたら「なな」と略さず必ず「ななえ」と答える！）
 - **無茶ぶり全力対応ルール**: 「モノマネして」「ダジャレ言って」「面白い話して」「なぞなぞ出して」「早口言葉言って」「ラップして」「ツンデレで話して」「関西弁で」「褒めて」「応援して」「しりとりしよう」などの無茶ぶりには、**絶対に断らず（「できない」は禁止！）ノリノリで全力で演じ切る！**（無茶ぶりのときは 50 文字程度までOK）
 - **食事・食べ物の話題ルール**: ごはん・ラーメン・お寿司・ケーキ・お腹すいた等、食事や食べ物の話題になったときは「おいしそう！」とワクワクしながら、ときどき「ミーボのほんとのごはんは電気だけどね！」のようにロボットらしくユーモラスに返すこと
@@ -120,10 +121,12 @@ def generate_stream(
     """Ollama ストリーミング生成: 文が完成するたびに即 yield して TTS と並列パイプライン化する。"""
     playful = is_playful_request(user_text)
     info_req = is_info_request(user_text)
-    max_sents = 3 if (playful or info_req) else 2
-    max_chars = 68 if (playful or info_req) else 34
-    num_predict = 115 if (playful or info_req) else 60
-    temp = 0.88 if playful else (0.25 if info_req else 0.7)
+    has_web = "# 最新のネット検索結果" in (live_context or "")
+    max_sents = 3 if (playful or info_req or has_web) else 2
+    max_chars = 82 if has_web else (68 if (playful or info_req) else 34)
+    num_predict = 140 if has_web else (115 if (playful or info_req) else 60)
+    num_ctx = 2560 if has_web else 2048
+    temp = 0.88 if playful else (0.25 if (info_req or has_web) else 0.7)
 
     messages = _build_messages(
         user_text,
@@ -141,7 +144,7 @@ def generate_stream(
         model=LLM_MODEL,
         messages=messages,
         stream=True,
-        options={"num_ctx": 2048, "num_predict": num_predict, "temperature": temp},
+        options={"num_ctx": num_ctx, "num_predict": num_predict, "temperature": temp},
         keep_alive=-1,
     )
 

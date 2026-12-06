@@ -33,6 +33,7 @@ from mood_scene import mood_scene, is_sleep_command
 from games import GameManager
 from scheduler import scheduler, synthesize_chime_pcm16
 from security import SecurityGuard, WsFrameLimiter, apply_security_headers, get_client_ip
+import web_search
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("miibo.server")
@@ -283,7 +284,7 @@ class MeeboHub:
                     await self.send_json({"type": "status", "state": "idle", "text": ""})
                     return
 
-                # 認識できた内容を即座に青字で吹き出しへ表示（短い発話でも聞き取り結果が見える！）
+                # 認識できた内容を即座に青字で吹き出しへ表示（短い発話でも遅延ゼロで表示！）
                 await self.send_json({
                     "type": "status",
                     "state": "thinking",
@@ -291,7 +292,7 @@ class MeeboHub:
                     "is_transcript": True,
                 })
 
-                # 聞き間違い・言い間違い・言いよどみの自動補完＆修正 (ON時)
+                # 聞き間違い・言い間違い・言いよどみの自動補完＆修正 (内部処理のみ・画面の無理やりな再書き換えはしない)
                 if self.auto_repair_stt:
                     recent_hint = memory.get_recent(db, session_id, n=4)
                     repaired = await asyncio.to_thread(
@@ -300,12 +301,6 @@ class MeeboHub:
                     if repaired and repaired != transcript:
                         log.info(f"Transcript repaired: {transcript!r} -> {repaired!r}")
                         transcript = repaired
-                        await self.send_json({
-                            "type": "status",
-                            "state": "thinking",
-                            "text": transcript,
-                            "is_transcript": True,
-                        })
 
                 self.add_log("user", transcript, {"stt_ms": stt_ms, "speaker": active_user})
 
@@ -662,6 +657,21 @@ class MeeboHub:
                     + "\n"
                     + mood_scene.build_mood_prompt()
                 )
+
+                # 知らない情報・映画公開情報・最新ニュースなどは自動でネット検索してコンテキストに注入
+                if web_search.should_search(transcript):
+                    await self.send_json({"type": "status", "state": "thinking", "text": "しらべてるよ..."})
+                    try:
+                        web_ctx = await asyncio.wait_for(
+                            asyncio.to_thread(web_search.search_for_context, transcript),
+                            timeout=3.8,
+                        )
+                        if web_ctx:
+                            live_ctx = live_ctx + "\n\n" + web_ctx
+                    except asyncio.TimeoutError:
+                        log.warning("Web search timed out (>3.8s), proceeding with local context")
+                    except Exception as e:
+                        log.warning(f"Web search failed: {e}")
 
                 # LLM ストリーミング + 文ごとの即 TTS 合成パイプライン
                 t_llm = time.perf_counter()
@@ -1129,19 +1139,19 @@ async def ws_meebo(websocket: WebSocket):
             last_len = 0
             last_sent = ""
             try:
-                await asyncio.sleep(0.45)
+                # プリロール0.51秒分が既にあるため無駄な初期待機はせず即監視開始
                 while True:
                     pcm_snap = get_pcm_fn()
                     if not pcm_snap:
                         break
-                    # 0.60秒以上話され、前回から0.35秒以上の新規音声が増えたときのみ部分認識を実行
-                    if len(pcm_snap) >= 19200 and (len(pcm_snap) - last_len) >= 11200:
+                    # 0.75秒以上の音声が溜まり、前回から0.35秒以上の新規音声が増えたら即部分認識
+                    if len(pcm_snap) >= 24000 and (len(pcm_snap) - last_len) >= 11200:
                         last_len = len(pcm_snap)
                         partial = await asyncio.to_thread(stt.transcribe_pcm16_partial, pcm_snap, 16000)
-                        # 非同期完了時点で既にキャンセル・発話終了していれば送信しない
                         if not get_pcm_fn():
                             break
-                        if partial and partial != last_sent:
+                        # 語が伸びていく自然な更新のみ送信（ノイズで短く後退するちらつきを防止）
+                        if partial and partial != last_sent and len(partial) >= len(last_sent):
                             last_sent = partial
                             log.info(f"WS STT partial: {partial!r}")
                             await hub.send_json({
@@ -1150,7 +1160,7 @@ async def ws_meebo(websocket: WebSocket):
                                 "text": partial,
                                 "partial": True,
                             })
-                    await asyncio.sleep(0.30)
+                    await asyncio.sleep(0.15)
             except asyncio.CancelledError:
                 pass
             except Exception as e:
