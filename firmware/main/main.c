@@ -945,9 +945,35 @@ static void robot_main_task(void *pvParameters)
 
         } // end !settings_is_open()
 
-        // ── タッチ処理 ──
-        int tx, ty;
-        bool touched = board_touch_read(&tx, &ty);
+        // ── タッチ処理 (2フレーム連続デバウンスで単発EMI/静電スパイクを完全除去) ──
+        int raw_tx = 0, raw_ty = 0;
+        bool raw_touched = board_touch_read(&raw_tx, &raw_ty);
+        static int  s_touch_hit_cnt = 0;
+        static int  s_touch_miss_cnt = 0;
+        static int  s_filt_tx = 0, s_filt_ty = 0;
+        static bool s_filt_touched = false;
+
+        if (raw_touched) {
+            s_touch_miss_cnt = 0;
+            if (s_touch_hit_cnt < 10) s_touch_hit_cnt++;
+            if (s_touch_hit_cnt >= 2) {
+                s_filt_tx = raw_tx;
+                s_filt_ty = raw_ty;
+                s_filt_touched = true;
+            }
+        } else {
+            s_touch_hit_cnt = 0;
+            if (s_filt_touched) {
+                s_touch_miss_cnt++;
+                // 実指操作時の1フレーム欠落のみ吸収、2フレーム非接触で確実にリリース判定
+                if (s_touch_miss_cnt >= 2) {
+                    s_filt_touched = false;
+                }
+            }
+        }
+        int tx = s_filt_tx;
+        int ty = s_filt_ty;
+        bool touched = s_filt_touched;
 
         if (settings_is_open()) {
             settings_handle_touch(lcd_spi, tx, ty, touched, was_touched);
@@ -956,8 +982,11 @@ static void robot_main_task(void *pvParameters)
             continue;
         }
 
-        // タッチ処理: 上端スワイプダウン=設定 / 右上アイコン=サーバー&Wi-Fi&電池 / じゃんけんボタン / 顔タッチ=なでなで
+        // タッチ処理: 上端スワイプダウン=設定 / 右上アイコン=サーバー&Wi-Fi&電池 / じゃんけんボタン / 顔なでなで
         static int     s_tap_sx = 0, s_tap_sy = 0;
+        static int     s_pet_prev_x = 0, s_pet_prev_y = 0;
+        static int     s_pet_travel_px = 0;
+        static int     s_pet_frames = 0;
         static int64_t s_touch_start_ms = 0;
         static bool    s_tap_moved = false;
         static bool    s_tap_settings_fired = false;
@@ -967,6 +996,10 @@ static void robot_main_task(void *pvParameters)
         if (touched && !was_touched) {
             s_tap_sx = tx;
             s_tap_sy = ty;
+            s_pet_prev_x = tx;
+            s_pet_prev_y = ty;
+            s_pet_travel_px = 0;
+            s_pet_frames = 1;
             s_touch_start_ms = now_ms;
             s_tap_moved = false;
             s_tap_settings_fired = false;
@@ -986,6 +1019,17 @@ static void robot_main_task(void *pvParameters)
             int dy = ty - s_tap_sy;
             if (!s_tap_moved && (dx * dx + dy * dy) > 25 * 25)
                 s_tap_moved = true;
+
+            // 滑らかな指移動量のみを累積 (1フレームで 80px 超の異常ジャンプはEMIノイズとして無視)
+            int sdx = tx - s_pet_prev_x;
+            int sdy = ty - s_pet_prev_y;
+            int step_px = (int)sqrtf((float)(sdx * sdx + sdy * sdy));
+            if (step_px >= 2 && step_px <= 80) {
+                s_pet_travel_px += step_px;
+            }
+            s_pet_prev_x = tx;
+            s_pet_prev_y = ty;
+            s_pet_frames++;
 
             // スワイプダウン: 上端(y<=30)から下方向 55px 以上で設定パネルを開く (おやすみ中でも開閉可能)
             if (!s_tap_settings_fired && s_tap_sy <= 30 && dy >= 55 &&
@@ -1015,18 +1059,23 @@ static void robot_main_task(void *pvParameters)
                     ESP_LOGI(TAG, "Woke up from sleep by long press!");
                 }
             }
-            // 通常時: 顔エリアへのタッチ＆なでなで → タッチ位置に手のアイコン＋照れ笑顔＆ハート ♥
-            // (じゃんけんボタン押下中はなでなで発動しない)
-            else if (s_janken_pressed < 0 && !(s_tap_sx >= 220 && s_tap_sy <= 30) && s_tap_sy > 30 &&
+            // 通常時: 顔エリアへの意図的な「なでなで」のみ発動 (起動直後4秒・単発誤タッチ完全除外!)
+            // 140ms以上の継続タッチ、または 80ms以上かつ18px以上のなで操作で手アイコン＆ハート表示
+            else if (now_ms > 4000 && s_janken_pressed < 0 &&
+                     !(s_tap_sx >= 220 && s_tap_sy <= 30) && s_tap_sy > 30 &&
                      !(g_janken_ui_visible && s_tap_sy >= 170) &&
                      (g_state == ROBOT_STATE_IDLE || g_state == ROBOT_STATE_THINKING_VOICEVOX)) {
-                g_petting_now = true;
-                display_draw_petting(lcd_spi, tx, ty, now_ms);
+                int64_t hold_ms = now_ms - s_touch_start_ms;
+                if (g_petting_now || hold_ms >= 140 || (hold_ms >= 80 && s_pet_travel_px >= 18)) {
+                    g_petting_now = true;
+                    display_draw_petting(lcd_spi, tx, ty, now_ms);
+                }
             }
         }
 
         // 指を離した瞬間
         if (!touched && was_touched) {
+            int64_t hold_ms = now_ms - s_touch_start_ms;
             if (s_janken_pressed >= 0) {
                 static const char *const k_janken_hands[4] = { "rock", "scissors", "paper", "quit" };
                 int chosen = s_janken_pressed;
@@ -1045,13 +1094,23 @@ static void robot_main_task(void *pvParameters)
             } else if (g_petting_now) {
                 g_petting_now = false;
                 display_clear_petting(lcd_spi);
-                g_mood = DISPLAY_MOOD_HAPPY;
-                g_mood_until_ms = now_ms + 3200;
-                // サーバーへ「なでなでされたよ！」を通知（4.5秒クールダウン）
-                if (realtime_is_connected() && (now_ms - g_last_pet_notify_ms) >= 4500 &&
-                    g_state == ROBOT_STATE_IDLE) {
-                    g_last_pet_notify_ms = now_ms;
-                    realtime_send_petted();
+                // 実際に「なでなで」(32px以上のストローク＆240ms以上) または しっかり長押し(650ms以上)
+                // したときだけ「くすぐったいよ〜」等の音声反応を発火！(誤反応・勝手な発話を完全防止)
+                bool genuine_pet = ((s_pet_travel_px >= 32 && hold_ms >= 240) ||
+                                    (hold_ms >= 650 && s_pet_frames >= 20));
+                if (genuine_pet) {
+                    g_mood = DISPLAY_MOOD_HAPPY;
+                    g_mood_until_ms = now_ms + 3200;
+                    if (realtime_is_connected() && (now_ms - g_last_pet_notify_ms) >= 6000 &&
+                        g_state == ROBOT_STATE_IDLE) {
+                        g_last_pet_notify_ms = now_ms;
+                        ESP_LOGI(TAG, "Genuine pet confirmed (travel=%dpx, hold=%lldms, frames=%d)",
+                                 s_pet_travel_px, (long long)hold_ms, s_pet_frames);
+                        realtime_send_petted();
+                    }
+                } else {
+                    ESP_LOGD(TAG, "Ignored brief/phantom touch (travel=%dpx, hold=%lldms, frames=%d)",
+                             s_pet_travel_px, (long long)hold_ms, s_pet_frames);
                 }
             } else if (!s_tap_moved && !s_tap_settings_fired && !s_sleep_wake_fired) {
                 int sx = s_tap_sx;

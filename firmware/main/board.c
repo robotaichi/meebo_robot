@@ -269,23 +269,43 @@ void board_set_brightness(int pct)
     }
 }
 
-// ── FT6336 タッチ読み取り (board.rs touch_point() と同一) ──
+// ── FT6336 タッチ読み取り (I2Cノイズ・誤検知・Event Flag 厳格フィルタ付き) ──
 
 bool board_touch_read(int *x, int *y)
 {
     uint8_t buf[5];
     uint8_t reg = 0x02;  // REG_TD_STATUS
-    if (i2c_master_write_to_device(I2C_PORT, FT6336_ADDR, &reg, 1, pdMS_TO_TICKS(100)) != ESP_OK)
+    if (i2c_master_write_to_device(I2C_PORT, FT6336_ADDR, &reg, 1, pdMS_TO_TICKS(50)) != ESP_OK)
         return false;
-    if (i2c_master_read_from_device(I2C_PORT, FT6336_ADDR, buf, 5, pdMS_TO_TICKS(100)) != ESP_OK)
+    if (i2c_master_read_from_device(I2C_PORT, FT6336_ADDR, buf, 5, pdMS_TO_TICKS(50)) != ESP_OK)
         return false;
 
+    // FT6336U は最大 2 点マルチタッチ。0 や 3..15 (0xFF ノイズ含む) は無効として破棄
     uint8_t touches = buf[0] & 0x0F;
-    if (touches == 0)
+    if (touches == 0 || touches > 2)
         return false;
 
-    *x = (((buf[1] & 0x0F) << 8) | buf[2]);
-    *y = (((buf[3] & 0x0F) << 8) | buf[4]);
+    // Event Flag (P1_XH bit[7:6]): 0=Press Down, 2=Contact のみ有効 (1=Lift Up, 3=No Event は除外)
+    uint8_t ev = (buf[1] >> 6) & 0x03;
+    if (ev != 0 && ev != 2)
+        return false;
+
+    // Touch ID (P1_YH bit[7:4]): 0x0F は未検出・バス浮き異常値のため除外
+    uint8_t tid = (buf[3] >> 4) & 0x0F;
+    if (tid == 0x0F)
+        return false;
+
+    int rx = (((buf[1] & 0x0F) << 8) | buf[2]);
+    int ry = (((buf[3] & 0x0F) << 8) | buf[4]);
+
+    // 画面範囲外 (0..319, 0..239) や (0,0) スパイクを完全除外
+    if (rx < 0 || rx >= LCD_WIDTH || ry < 0 || ry >= LCD_HEIGHT)
+        return false;
+    if (rx == 0 && ry == 0)
+        return false;
+
+    *x = rx;
+    *y = ry;
     return true;
 }
 

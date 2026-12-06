@@ -891,6 +891,24 @@ git checkout <タグ名>
   - v5.6 へ戻す: `git checkout release/v5.6-smooth-30fps-and-oneshot-cracker`
   - v5.5.2 へ戻す: `git checkout release/v5.5.2-janken-right-margin-fix`
 
+### [Release v5.6.1] 2026-12-06 12:38 — 勝手な「くすぐったいよ〜」誤反応（ゴーストタッチ／単発ノイズ）を完全防止
+- **Git タグ**: `release/v5.6.1-phantom-touch-guard`
+- **原因**:
+  1. **FT6336U タッチドライバ (`board_touch_read`) のバリデーション不足**: I2C ノイズやバス浮き（`0xFF` 等）で `touches = 15`・`event = No Event (3)`・座標 `(4095, 4095)` が返っても有効タッチと誤認していた。
+  2. **なでなで判定のデバウンス・動作検証なし**: 単発 1 フレーム（16ms）の静電・電源ノイズでも即座に `g_petting_now = true` となり、次フレームで `realtime_send_petted()`（「くすぐったいよ〜、えへへ！」等）が発火していた。
+- **変更ファイル**:
+  - `firmware/main/board.c`:
+    - `board_touch_read()` で `touches ∈ [1, 2]`、Event Flag `0 (Press Down) / 2 (Contact)` のみ許可、Touch ID `0x0F` 除外、画面座標範囲 `(0..319, 0..239)` および `(0,0)` スパイク除外を厳格適用
+  - `firmware/main/main.c`:
+    - 2 フレーム連続接触デバウンスを導入し、単発 EMI/静電スパイクを完全遮断（実タッチ操作・じゃんけんボタン・設定パネルは従来どおり軽快に応答）
+    - 起動直後 4 秒間の自己キャリブレーション猶予を追加
+    - 「なでなで」アニメーションは 140ms 以上継続タッチ（または 80ms 以上＆18px 以上スライド）で開始、「くすぐったいよ〜」等の音声発火は **32px 以上×240ms 以上の実際のなで操作**、または **650ms 以上×20 フレーム以上のしっかり長押し** のみに厳格化（1 フレーム 80px 超の異常ジャンプも累積除外、通知クールダウン 6 秒）
+- **検証結果**:
+  - ESP-IDF v5.2.3 クリーンビルド・CoreS3 (`/dev/ttyACM0`) フラッシュ・LAN 再接続 (`core_s3_connected: true`) 確認完了
+- **ロールバック方法**:
+  - v5.6.1 へ戻す: `git checkout release/v5.6.1-phantom-touch-guard`
+  - v5.6 へ戻す: `git checkout release/v5.6-smooth-30fps-and-oneshot-cracker`
+
 
 
 
