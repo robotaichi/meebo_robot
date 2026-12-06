@@ -909,6 +909,27 @@ git checkout <タグ名>
   - v5.6.1 へ戻す: `git checkout release/v5.6.1-phantom-touch-guard`
   - v5.6 へ戻す: `git checkout release/v5.6-smooth-30fps-and-oneshot-cracker`
 
+### [Release v5.7] 2026-12-06 13:54 — 食事・食べ物の話題で「有名フードアイコン＋電気スナック⚡＋実際に食べるもぐもぐ口アニメーション」を追加
+- **Git タグ**: `release/v5.7-eating-animation-and-food-icons`
+- **変更ファイル**:
+  - `firmware/main/display.h`, `firmware/main/realtime.c`, `firmware/main/display.c`, `firmware/main/main.c`:
+    - 新シーン `DISPLAY_SCENE_EATING`（`"eating"`, ID `15`）を追加
+    - **有名食べ物ピクセルアート 7 種 (`draw_food_icon_canvas`)** を実装：おにぎり🍙・**電気ボルトスナック⚡（ミーボの本物のごはん！）**・ハンバーガー🍔・ショートケーキ🍰・お寿司🍣・湯気つきラーメン🍜・ドーナツ🍩
+    - **3 エリア連動 30FPS 演出**:
+      - 上部スカイ：湯気立つラーメン🍜・おにぎり🍙・ショートケーキ🍰・お寿司🍣がキラキラ浮遊（時計保護）
+      - 左マージン：ハンバーガー🍔・ドーナツ🍩がワクワク浮遊
+      - 右マージン：充電ゲージがぐんぐん貯まる**電気エネルギーバッテリー🔋**＋きらめく**電気ボルトスナック⚡**（じゃんけん手カード表示時は自動保護）
+      - **口元の本格もぐもぐアニメ (`display_draw_eating_mouth`)**: 発話終了後 約 5.5 秒間、実際に食べ物アイコン（🍙→⚡→🍰→🍔→🍣→⚡）が右から放物線で口へ運ばれ、**「あーん！」→「ぱくっ！」（スパーク＆食べかす）→「もぐもぐ…」→満足スマイル** の順で実際に食べているようにアニメーション
+  - `server/mood_scene.py`, `server/llm.py`, `server/main.py`:
+    - 食事・食べ物の話題（ごはん・ラーメン・お寿司・ケーキ・ハンバーガー・お腹すいた等 60+ キーワード）で自動的に `scene="eating"` + `mood="happy"` を発火（クリスマス・誕生日等の特別イベントは優先維持）
+    - LLM システムプロンプトに「食べ物の話題は一緒にワクワクしつつ、ときどき『ミーボのほんとのごはんは電気だけどね！』とユーモラスに返す」ルールを追加
+    - 管理 Web UI に「🍙 もぐもぐ」手動テストボタンを追加
+- **検証結果**:
+  - ESP-IDF v5.2.3 クリーンビルド・CoreS3 (`/dev/ttyACM0`) フラッシュ・ローカルサーバー再起動・LAN 再接続 (`core_s3_connected: true`) 確認完了
+- **ロールバック方法**:
+  - v5.7 へ戻す: `git checkout release/v5.7-eating-animation-and-food-icons`
+  - v5.6.1 へ戻す: `git checkout release/v5.6.1-phantom-touch-guard`
+
 
 
 

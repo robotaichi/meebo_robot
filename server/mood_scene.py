@@ -76,6 +76,17 @@ _SCENE_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("sunny", ("快晴", "かいせい", "いい天気", "晴天", "青空", "あおぞら", "晴れ", "はれ", "ぽかぽか", "ピクニック", "鳥が飛")),
     ("cloudy", ("くもり", "曇り", "どんより")),
     ("night", ("夜空", "よぞら", "星空", "ほしぞら", "三日月", "満月", "お月様", "こんばんは", "夜だね", "ねむい", "眠い", "星がきれい")),
+    ("eating", (
+        "ごはん", "ご飯", "食事", "食べる", "食べた", "食べて", "食べよう", "食べたい", "たべたい", "たべる", "たべた",
+        "お腹すいた", "おなかすいた", "腹減った", "腹へった", "はらへった", "お腹ぺこ", "おなかぺこ",
+        "おいしい", "美味しい", "うまい", "美味い", "もぐもぐ", "いただきま", "ごちそうさま",
+        "ランチ", "ディナー", "朝ごはん", "昼ごはん", "夜ごはん", "晩ごはん", "夕飯", "おやつ", "スイーツ", "デザート",
+        "ラーメン", "らーめん", "おにぎり", "おむすび", "寿司", "すし", "お寿司", "カレー", "ハンバーガー", "バーガー",
+        "ピザ", "ケーキ", "ショートケーキ", "ドーナツ", "アイス", "アイスクリーム", "りんご", "いちご",
+        "オムライス", "パスタ", "スパゲッティ", "うどん", "そば", "焼肉", "やきにく", "唐揚げ", "からあげ",
+        "餃子", "ぎょうざ", "たこ焼き", "パン", "チョコ", "クッキー", "プリン", "パフェ",
+        "ステーキ", "ハンバーグ", "とんかつ", "天ぷら", "弁当", "お弁当", "味噌汁", "鍋", "おでん", "食べ物",
+    )),
 ]
 
 _WEATHER_TALK_WORDS = ("天気", "てんき", "気温", "外", "空", "そら")
@@ -195,7 +206,7 @@ class MoodSceneManager:
         # 普通の会話のときは通常顔 (normal) に戻す（悲しい・怒りはそのまま表情に出す）
         if cur_mood in ("sad", "angry"):
             display_mood = cur_mood
-        elif has_happy or scene in ("celebrate", "birthday", "christmas"):
+        elif has_happy or scene in ("celebrate", "birthday", "christmas", "eating"):
             display_mood = "happy"
         else:
             display_mood = "normal"
@@ -304,7 +315,7 @@ class MoodSceneManager:
                 self.score = {"happy": 75, "normal": 15, "sad": -50, "angry": -55}[mood]
                 self.reason = f"手動テスト ({mood})"
                 self.last_update_ts = now
-            if scene in ("none", "birthday", "christmas", "tanabata", "night", "sunny", "rain", "typhoon", "celebrate", "snow", "thunder"):
+            if scene in ("none", "birthday", "christmas", "tanabata", "night", "sunny", "rain", "typhoon", "celebrate", "snow", "thunder", "eating"):
                 self.active_scene = scene
                 self.scene_until_ts = now + (12.0 if scene != "none" else 0.0)
 

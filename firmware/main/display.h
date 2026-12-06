@@ -109,7 +109,8 @@ typedef enum {
     DISPLAY_SCENE_HEAVY_RAIN,   // 強い雨・激しい雨: 暗い雨雲＋傘＋ザーザー豪雨
     DISPLAY_SCENE_SUNNY_CLOUDY, // 晴れ時々くもり・晴れのちくもり: 太陽＋ふわふわ漂う雲
     DISPLAY_SCENE_CLOUDY,       // くもり・霧: ふわふわ重なる雲
-    DISPLAY_SCENE_MAX = DISPLAY_SCENE_CLOUDY,
+    DISPLAY_SCENE_EATING,       // 食事・もぐもぐ: 有名な食べ物アイコン＋電気スナック⚡＋実際に食べる口アニメ!
+    DISPLAY_SCENE_MAX = DISPLAY_SCENE_EATING,
 } display_scene_t;
 
 // 気分アニメーション描画（IDLE/発話時の目・口・涙・💢を描画、mouth_busy=true時は口パクを優先）
@@ -119,6 +120,8 @@ void display_clear_mood(spi_device_handle_t spi);
 // 特別イベント・天気・時間帯シーンの背景＆演出アニメーション描画
 void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t now_ms);
 void display_clear_scene(spi_device_handle_t spi);
+// 食事シーン専用: 口元に食べ物が飛んでくる「あーん→ぱくっ→もぐもぐ」口アニメーション
+void display_draw_eating_mouth(spi_device_handle_t spi, int64_t now_ms);
 
 // おやすみモードアニメーション (すやすや閉じた目 + ゆったり呼吸口 + 浮かぶ Zzz)
 void display_draw_sleeping(spi_device_handle_t spi, int64_t now_ms);

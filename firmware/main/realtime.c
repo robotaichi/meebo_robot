@@ -259,6 +259,7 @@ static int parse_scene_str(const char *s)
     if (strcmp(s, "heavy_rain") == 0)   return 12;
     if (strcmp(s, "sunny_cloudy") == 0) return 13;
     if (strcmp(s, "cloudy") == 0)       return 14;
+    if (strcmp(s, "eating") == 0)       return 15;
     return 0;
 }
 

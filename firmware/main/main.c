@@ -323,8 +323,13 @@ static void robot_main_task(void *pvParameters)
                 }
                 if (ev.scene > DISPLAY_SCENE_NONE && ev.scene <= DISPLAY_SCENE_MAX) {
                     g_scene = (display_scene_t)ev.scene;
-                    // 発話連動シーン: しゃべり終わって吹き出しが消えるまで維持 (g_scene_until_ms = 0)
-                    g_scene_until_ms = 0;
+                    if (g_scene == DISPLAY_SCENE_EATING) {
+                        // 食事シーン: 話し終わったあとも約5.5秒間「あーん→ぱくっ→もぐもぐ」演出をたっぷり見せる!
+                        g_scene_until_ms = now_ms + (ev.duration_ms > 0 ? (ev.duration_ms + 5500) : 8500);
+                    } else {
+                        // 発話連動シーン: しゃべり終わって吹き出しが消えるまで維持 (g_scene_until_ms = 0)
+                        g_scene_until_ms = 0;
+                    }
                 } else if (ev.scene == DISPLAY_SCENE_NONE && g_scene != DISPLAY_SCENE_NONE) {
                     g_scene = DISPLAY_SCENE_NONE;
                     g_scene_until_ms = 0;
@@ -780,11 +785,18 @@ static void robot_main_task(void *pvParameters)
                     if (g_scene == DISPLAY_SCENE_TYPHOON) {
                         // 台風シーンは渦巻き目を維持
                     } else if (g_mood != DISPLAY_MOOD_NORMAL) {
-                        // 口笛中は通常の口パクを無効化し、すぼめた口笛の口を常時アニメーション描画！
-                        bool mouth_busy = (g_mood == DISPLAY_MOOD_WHISTLE) ? false : g_lip_sync_active;
+                        // 口笛中はすぼめ口優先、食事シーンの非発話時はもぐもぐ口優先！
+                        bool eat_mouth = (g_scene == DISPLAY_SCENE_EATING && !g_lip_sync_active);
+                        bool mouth_busy = (g_mood == DISPLAY_MOOD_WHISTLE) ? false : (g_lip_sync_active || eat_mouth);
                         display_draw_mood(lcd_spi, g_mood, now_ms, mouth_busy);
+                        if (eat_mouth) {
+                            display_draw_eating_mouth(lcd_spi, now_ms);
+                        }
                     } else {
                         robot_update_eyes(lcd_spi, 100);
+                        if (g_scene == DISPLAY_SCENE_EATING && !g_lip_sync_active) {
+                            display_draw_eating_mouth(lcd_spi, now_ms);
+                        }
                     }
                 }
             }
@@ -874,6 +886,10 @@ static void robot_main_task(void *pvParameters)
                     // おやすみ中・なでなで中はそれぞれの専用描画を維持
                 } else if (g_scene == DISPLAY_SCENE_TYPHOON) {
                     // 台風シーン中はぐるぐる目を維持
+                } else if (g_scene == DISPLAY_SCENE_EATING) {
+                    // 食事シーン中: ニコニコ笑顔目＋「あーん→ぱくっ→もぐもぐ」食べる口アニメーション!
+                    display_draw_mood(lcd_spi, (g_mood != DISPLAY_MOOD_NORMAL) ? g_mood : DISPLAY_MOOD_HAPPY, now_ms, true);
+                    display_draw_eating_mouth(lcd_spi, now_ms);
                 } else if (g_mood != DISPLAY_MOOD_NORMAL) {
                     // 気分に応じた表情アニメーション (可愛い笑顔 / 涙 / 怒り💢 / 口笛♪)
                     display_draw_mood(lcd_spi, g_mood, now_ms, false);
