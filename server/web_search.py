@@ -100,6 +100,16 @@ _LATEST_INFO_KEYWORDS = (
     "2025", "2026", "2027", "今年公開", "来年公開", "今月公開", "今話題", "いま流行",
 )
 
+_RECOMMEND_KEYWORDS = (
+    "おすすめ", "オススメ", "お薦め", "お奨め", "人気", "話題", "流行", "ランキング",
+    "名作", "名曲", "ヒット", "定番", "神曲", "神アニメ", "面白い", "おもしろい", "泣ける", "感動する",
+)
+
+_MEDIA_KEYWORDS = (
+    "映画", "劇場版", "曲", "歌", "音楽", "ソング", "ドラマ", "アニメ",
+    "漫画", "マンガ", "本", "小説", "ゲーム", "アーティスト", "バンド",
+)
+
 _KNOWLEDGE_PATTERNS = (
     re.compile(r"(.{2,})って(?:何|なに|なん|誰|だれ|どんな|どういう|いつ|どこ)"),
     re.compile(r"(.{2,})とは(?:何|なに|なん|どんな|？|\?|$)"),
@@ -163,6 +173,10 @@ def should_search(user_text: str, recent_history: list | None = None) -> Optiona
             k in compact for k in ("映画", "公開", "発売", "最新", "優勝", "試合", "ランキング")
         ):
             return None
+
+    # おすすめの映画・曲・アニメ・ドラマ等は専用「具体名必須」検索モードへ!
+    if any(k in compact for k in _RECOMMEND_KEYWORDS) and any(k in compact for k in _MEDIA_KEYWORDS):
+        return "recommend"
 
     if explicit:
         return "web"
@@ -325,7 +339,7 @@ def _fetch_wikipedia_ja(query: str) -> list[dict]:
                 "prop": "extracts",
                 "exintro": 1,
                 "explaintext": 1,
-                "exsentences": 2,
+                "exsentences": 4,
                 "format": "json",
             },
         )
@@ -336,7 +350,7 @@ def _fetch_wikipedia_ja(query: str) -> list[dict]:
             title = str(p.get("title") or "").strip()
             extract = _clean_html(str(p.get("extract") or ""))
             if title and extract:
-                items.append({"source": "Wikipedia", "date": "", "title": title, "snippet": extract[:150]})
+                items.append({"source": "Wikipedia", "date": "", "title": title, "snippet": extract[:260]})
     except Exception as e:
         log.debug(f"Wikipedia JP API failed ({query!r}): {e}")
     return items
@@ -346,14 +360,18 @@ def _format_results(query: str, mode: str, items: list[dict], max_items: int = 5
     if not items:
         return ""
     is_detail = (mode == "news_detail")
-    max_line_len = 220 if is_detail else 155
-    max_total = 1050 if is_detail else 640
+    is_rec = (mode == "recommend")
+    max_line_len = 220 if (is_detail or is_rec) else 165
+    max_total = 1050 if (is_detail or is_rec) else 680
     seen: set[str] = set()
     lines: list[str] = []
     total_chars = 0
     for it in items:
         title = (it.get("title") or "").strip()
         snippet = (it.get("snippet") or "").strip()
+        # 漢字の意味辞典記事（「お勧め/お薦め の違い」等）を除外
+        if any(bad in title for bad in ("の違い", "漢字別", "意味と違い", "意味や使い方")):
+            continue
         key = re.sub(r"[\s・\-|｜/]+", "", title[:18]).lower()
         if not title or key in seen:
             continue
@@ -376,6 +394,11 @@ def _format_results(query: str, mode: str, items: list[dict], max_items: int = 5
     if is_detail:
         return (
             f"# 最新のネット検索結果【ニュース詳細・キャスター原稿モード】（{label}・以下の正確な事実をニュース番組のアナウンサー原稿のように分かりやすく構成し、ミーボらしく可愛く読み上げること）\n"
+            + "\n".join(lines)
+        )
+    if is_rec:
+        return (
+            f"# 最新のネット検索結果【おすすめ・具体名必須モード】（{label}・以下の最新ランキングや話題作から必ず具体的な作品名・曲名・アーティスト名を2〜3個はっきり挙げて、それぞれの魅力を一言添えて紹介すること！）\n"
             + "\n".join(lines)
         )
     return (
@@ -438,6 +461,26 @@ def search_for_context(user_text: str, recent_history: list | None = None) -> st
             tasks = [(_fetch_yahoo_news_top, (4,)), (_fetch_google_news, ("", 4))]
         else:
             tasks = [(_fetch_google_news, (query, 4)), (_fetch_bing_web_deep, (f"{query} ニュース 詳細", 4))]
+    elif mode == "recommend":
+        # 具体的な作品名・曲名が確実に取れるチャート/ランキング検索を並列実行（「お勧め」の漢字辞典ノイズを回避！）
+        now_y = datetime.now(JST).year
+        clean_topic = re.sub(r"(?:おすすめ|オススメ|お薦め|お奨め)(?:の)?", "", query).strip()
+        if any(k in user_text for k in ("映画", "劇場版")):
+            tasks = [
+                (_fetch_google_news, ("週末 映画動員ランキング 1位", 5)),
+                (_fetch_google_news, (f"{clean_topic or '映画'} ランキング 話題作 {now_y}", 4)),
+            ]
+        elif any(k in user_text for k in ("曲", "歌", "音楽", "ソング", "アーティスト", "バンド")):
+            tasks = [
+                (_fetch_google_news, ("オリコン 週間 ストリーミング ランキング 1位", 4)),
+                (_fetch_google_news, ("オリコン 週間 デジタルシングル ランキング 1位", 4)),
+                (_fetch_google_news, ("Billboard JAPAN Hot 100 1位", 3)),
+            ]
+            if clean_topic and not re.fullmatch(r"(?:曲|歌|音楽|ソング|人気(?:の)?(?:曲|歌))", clean_topic):
+                tasks.append((_fetch_google_news, (f"{clean_topic} 代表曲 人気曲", 3)))
+        else:
+            rec_q = f"{clean_topic or query} 人気 ランキング 1位 {now_y}".strip()
+            tasks = [(_fetch_google_news, (rec_q, 5)), (_fetch_bing_web_deep, (rec_q, 4))]
     elif mode == "wiki":
         tasks = [(_fetch_wikipedia_ja, (query,)), (_fetch_bing_web, (query, 3))]
     else:
@@ -493,11 +536,16 @@ def search_for_context(user_text: str, recent_history: list | None = None) -> st
             # 詳細スニペット付きを先頭寄りに混ぜてキャスター原稿の情報量を大幅アップ
             merged = detail_items[:4] + merged
 
-    formatted = _format_results(query, mode, merged, max_items=6 if mode == "news_detail" else 5)
+    formatted = _format_results(query, mode, merged, max_items=6 if mode in ("news_detail", "recommend") else 5)
     ms = int((time.perf_counter() - t0) * 1000)
     log.info(f"Web search ({mode}: {query!r}) -> {len(merged)} raw items in {ms}ms")
 
     if formatted:
+        try:
+            import tts as _tts
+            _tts.register_readings_from_text(formatted)
+        except Exception:
+            pass
         with _cache_lock:
             _cache[cache_key] = (now, formatted)
             # キャッシュ肥大防止

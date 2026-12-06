@@ -690,7 +690,13 @@ class MeeboHub:
                         self.games.reset()
                         await self.sync_camera_mode()
                         await self.send_json({"type": "janken_ui", "active": False, "ui_mode": "none", "meebo_hand": "", "acchi_role": "", "result": ""})
-                    await self.send_json({"type": "status", "state": "thinking", "text": "カメラで見てるよ..."})
+                    vis_cue_pcm = await asyncio.to_thread(tts.synthesize_pcm16, "カメラで見て考えてるよ！", True)
+                    vis_cue_dur = (len(vis_cue_pcm) / (config.TTS_SAMPLE_RATE * 2)) if vis_cue_pcm else 0.0
+                    await self.send_json({
+                        "type": "status",
+                        "state": "thinking",
+                        "text": "カメラで見てるよ...",
+                    })
                     snap_jpg = await self.request_fresh_camera_jpeg(timeout=0.95)
                     face_sum = self.face_rec.get_visual_face_summary()
                     vis_task = asyncio.create_task(asyncio.to_thread(
@@ -700,6 +706,16 @@ class MeeboHub:
                         active_user,
                         face_sum,
                     ))
+                    vis_cue_t0 = time.perf_counter()
+                    if vis_cue_pcm:
+                        await self.send_json({
+                            "type": "status",
+                            "state": "thinking",
+                            "text": "カメラで見てるよ...",
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                        })
+                        await self.send_pcm_stream(vis_cue_pcm)
+                        await self.send_json({"type": "web_search_audio_end"})
                     try:
                         while not vis_task.done():
                             done, _ = await asyncio.wait({vis_task}, timeout=4.0)
@@ -709,6 +725,9 @@ class MeeboHub:
                     except asyncio.CancelledError:
                         vis_task.cancel()
                         raise
+                    rem_vcue = (vis_cue_dur + 0.10) - (time.perf_counter() - vis_cue_t0)
+                    if rem_vcue > 0.05:
+                        await asyncio.sleep(min(rem_vcue, 1.8))
                     vpcm = await asyncio.to_thread(tts.synthesize_pcm16, vis_reply, False)
                     if vpcm:
                         vdur_ms = int(len(vpcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
@@ -798,6 +817,12 @@ class MeeboHub:
                 game_res = await self.games.handle_turn(transcript, user_name=active_user, reading_fn=_kana_lookup)
                 now_janken_ui = self.games.is_janken_ui_active()
                 now_ui_mode = self.games.get_ui_mode()
+                if now_janken_ui and not was_janken_ui:
+                    # じゃんけん・あっち向いてホイ開始時は姿勢固定を解除しホームポジションへ戻す
+                    self._servo_pose_locked = False
+                    if self._servo_return_task and not self._servo_return_task.done():
+                        self._servo_return_task.cancel()
+                        self._servo_return_task = None
                 await self.sync_camera_mode()
                 if now_janken_ui != was_janken_ui or now_ui_mode != was_ui_mode or game_res.meebo_hand:
                     await self.send_json({
@@ -999,9 +1024,14 @@ class MeeboHub:
                     cue_pcm = await asyncio.to_thread(tts.synthesize_pcm16, cue_text, True)
                     cue_t0 = time.perf_counter()
                     cue_dur_s = (len(cue_pcm) / (config.TTS_SAMPLE_RATE * 2)) if cue_pcm else 0.0
+                    ws_label = (
+                        "ニュース調査中..."
+                        if ws_mode == "news_detail"
+                        else ("おすすめ検索中..." if ws_mode == "recommend" else "ネットで検索中...")
+                    )
                     await self.send_json({
                         "type": "web_search",
-                        "text": "ニュース調査中..." if ws_mode == "news_detail" else "ネットで検索中...",
+                        "text": ws_label,
                         "sample_rate": config.TTS_SAMPLE_RATE,
                     })
                     if cue_pcm:
@@ -1045,6 +1075,26 @@ class MeeboHub:
                         loop.call_soon_threadsafe(sentence_q.put_nowait, None)
 
                 llm_task = asyncio.create_task(asyncio.to_thread(_llm_producer))
+
+                # 聞き終わった後、通常 LLM 思考中に「うーん、ちょっと考えてるよ！」等の短い相槌ボイスを並列再生
+                # (Web検索時は既に「インターネットで調べてみるね！」を再生済みなのでスキップ)
+                think_cue_t0: Optional[float] = None
+                think_cue_dur: float = 0.0
+                if not ws_mode:
+                    tcue_text = random.choice(tts.THINKING_CUES)
+                    tcue_pcm = await asyncio.to_thread(tts.synthesize_pcm16, tcue_text, True)
+                    if tcue_pcm:
+                        think_cue_t0 = time.perf_counter()
+                        think_cue_dur = len(tcue_pcm) / (config.TTS_SAMPLE_RATE * 2)
+                        await self.send_json({
+                            "type": "status",
+                            "state": "thinking",
+                            "text": "考え中...",
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                        })
+                        await self.send_pcm_stream(tcue_pcm)
+                        await self.send_json({"type": "web_search_audio_end"})
+
                 full_reply_parts: list[str] = []
                 first_audio_ms: Optional[int] = None
                 tts_total_ms = 0
@@ -1065,6 +1115,12 @@ class MeeboHub:
                     audio_total_ms += int(len(pcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
 
                     if not started_speech:
+                        # 思考中ボイスが途中でブツ切りにならないよう残り時間だけ待ってから本回答へ移行
+                        if think_cue_t0 is not None:
+                            rem_tcue = (think_cue_dur + 0.12) - (time.perf_counter() - think_cue_t0)
+                            if rem_tcue > 0.05:
+                                await asyncio.sleep(min(rem_tcue, 2.0))
+                            think_cue_t0 = None
                         started_speech = True
                         first_audio_ms = int((time.perf_counter() - t_start) * 1000)
                         if cur_scene == "none":

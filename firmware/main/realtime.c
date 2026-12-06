@@ -410,6 +410,18 @@ static void handle_server_json(const char *json_str)
         if (strcmp(st_s, "listening") == 0) {
             push_event_status(RT_EVENT_LISTENING, tx_s[0] ? tx_s : "きいてるよ...", is_blue);
         } else if (strcmp(st_s, "thinking") == 0) {
+            cJSON *sr = cJSON_GetObjectItem(root, "sample_rate");
+            if (sr && cJSON_IsNumber(sr) && sr->valueint > 0) {
+                // 思考中ボイス（「うーん、ちょっと考えてるよ！」等）をノーマル顔に戻さずそのまま再生!
+                s_stream_sample_rate = sr->valueint;
+                s_played_audio_ms = 0;
+                s_stream_abort = false;
+                s_stream_eos = false;
+                s_rx_has_odd = false;
+                s_rx_audio_bytes = 0;
+                ring_clear(&s_spk_ring);
+                s_stream_active = true;
+            }
             push_event_status(RT_EVENT_THINKING, tx_s, is_blue);
         } else if (strcmp(st_s, "idle") == 0) {
             push_event(RT_EVENT_IDLE, "", false);

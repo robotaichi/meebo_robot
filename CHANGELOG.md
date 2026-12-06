@@ -1390,6 +1390,31 @@ git checkout <タグ名>
   - v6.5.5 へ戻す: `git checkout release/v6.5.5-meebo-perspective-left-right-and-tracking-sign`
   - v6.5.4 へ戻す: `git checkout release/v6.5.4-smooth-continuous-look-around-sweep`
 
+### [Release v6.6] 2026-12-07 01:50 — 思考中ボイス・ネット発音自動学習(VIVANT=ヴィバン等)・具体的おすすめ作品名紹介・あっち向いてホイ毎ラウンドホーム復帰
+- **Git タグ**: `release/v6.6-thinking-cue-web-pronunciation-concrete-recs-and-acchi-home`
+- **変更内容**:
+  - **聞き終わり後の思考中ボイス（ノーマル顔フラッシュなし）**:
+    - `firmware/main/realtime.c`: `status (state == "thinking")` で任意 `sample_rate` を受理し、`ROBOT_STATE_THINKING_GEMINI` の考え中表情のまま音声ストリーム再生できるよう対応。
+    - `server/tts.py`: `THINKING_CUES`（「うーん、ちょっと考えてるよ！」「えーっと、考えてみるね！」「ふむふむ、考えてるよ〜！」）およびカメラ確認キュー「カメラで見て考えてるよ！」を起動時 `warmup()` で事前 PCM キャッシュ。
+    - `server/main.py`: 通常 LLM 応答および視覚質問の並列推論中に事前キャッシュ音声を即再生し、本回答の `speech_start` は思考中ボイス終了を待ってから滑らかに切り替え。
+  - **VIVANT→ヴィバン等の発音補正＆ネット検索からの読み方自動学習**:
+    - `server/tts.py`: 日本語文字に隣接する英字トークンでも確実にヒットするよう `(?<![A-Za-z0-9])...(?![A-Za-z0-9])` 境界で `VIVANT→ヴィバン` や主要アーティスト・作品辞書を整備。さらに `register_readings_from_text()` でネット検索結果／Wikipedia の `英字（カタカナ読み）` を自動学習・重複括弧除去。
+    - `server/web_search.py`: Wikipedia 概要取得を `exsentences=4` (`[:260]`) へ拡張し、検索完了時に自動で `tts.register_readings_from_text()` を実行。
+    - `server/llm.py`: 自然な日本語読み・発音への配慮ルールをシステムプロンプトへ追加。
+  - **おすすめ映画・おすすめ曲で具体的な作品名・曲名を確実に紹介**:
+    - `server/web_search.py`: `mode="recommend"` を新設し、映画は週末動員ランキング、曲はオリコン週間ストリーミング／デジタルシングル＆Billboard JAPAN チャートを並列取得（漢字辞典ノイズを排除）。
+    - `server/llm.py`: `is_recommend_request()` とおすすめ専用文字数・トークン予算 (`max_sents=4, max_chars=195, num_predict=230`)・具体名2〜3個必須ルールを追加。
+  - **あっち向いてホイ毎ラウンドのホームポジション確実復帰**:
+    - `firmware/main/main.c`: `g_acchi_servo_off_home` フェイルセーフ・`g_acchi_look_start_ms`・`g_acchi_recenter_until_ms` を導入し、ゲーム開始時・各ラウンドの顔向き演出終了後（最大2.2秒または発話終了後すぐ）・ゲーム終了／中断時に毎回必ず `servo_center()` でホームポジションへ復帰。さらに復帰動作完了までカメラ判定を一時停止して下向きフレーム誤認識を防止。
+    - `server/main.py`: じゃんけん／あっち向いてホイ開始時に音声姿勢ロック（`_servo_pose_locked`）を自動解除。
+- **検証結果**:
+  - `tts.normalize_for_tts` 単体検証で `映画VIVANTが話題だよ！VIVANT（ヴィヴァン）` → `映画ヴィバンが話題だよ！ヴィバン`、動的学習 `GQuuuuuuX（ジークアクス）` → `ジークアクス` を確認。
+  - 実検索＋LLM 生成検証で「おすすめの映画教えて」→『ゴジラ－0.0』『君の話』『ワンダンス』、「おすすめの曲教えて」→ INI『Present』・BE:FIRST『BE:4U』等の具体的な最新作品名が出力されることを確認。
+  - ESP-IDF v5.2.3 ビルド (`0x1757e0` bytes / `0x1820` bytes free)＆CoreS3 (`/dev/ttyACM0`) フラッシュ、サーバー v6.6 再起動＆`core_s3_connected: true` 確認。
+- **ロールバック方法**:
+  - v6.6 へ戻す: `git checkout release/v6.6-thinking-cue-web-pronunciation-concrete-recs-and-acchi-home`
+  - v6.5.5 へ戻す: `git checkout release/v6.5.5-meebo-perspective-left-right-and-tracking-sign`
+
 
 
 

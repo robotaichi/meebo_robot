@@ -220,6 +220,9 @@ static int             g_acchi_look_dir = 0;      // 0=なし, 1=上, 2=下, 3=�
 static int             g_acchi_look_role = 0;     // 1=顔向き(防御), 2=指差し視線(攻撃)
 static int             g_acchi_look_res = 0;      // 1=ユーザー勝ち, 2=ミーボ勝ち, 3=セーフ
 static int64_t         g_acchi_look_until_ms = 0;
+static int64_t         g_acchi_look_start_ms = 0;
+static int64_t         g_acchi_recenter_until_ms = 0;
+static bool            g_acchi_servo_off_home = false;
 static bool            g_face_reg_ui_active = false;
 static bool            g_face_reg_face_ok = false;
 static char            g_face_reg_hint[96] = "";
@@ -649,16 +652,19 @@ static void robot_main_task(void *pvParameters)
                     }
                 }
             } else if (ev.type == RT_EVENT_JANKEN_UI) {
+                bool prev_janken_active = g_janken_ui_active;
                 g_janken_ui_active = ev.happy;
                 int prev_mode = display_get_game_ui_mode();
                 display_set_game_ui_mode(ev.duration_ms);
                 if (!settings_is_open()) {
                     if (!g_janken_ui_active) {
-                        if (g_acchi_look_dir > 0) {
-                            servo_center(360);
+                        if (g_acchi_look_dir > 0 || g_acchi_servo_off_home) {
+                            servo_center(320);
+                            g_acchi_recenter_until_ms = now_ms + 360;
                         }
                         g_acchi_look_dir = 0;
                         g_acchi_look_until_ms = 0;
+                        g_acchi_servo_off_home = false;
                         display_set_game_ui_mode(0);
                         display_clear_janken_ui(lcd_spi);
                         display_clear_janken_meebo_hand(lcd_spi);
@@ -676,9 +682,16 @@ static void robot_main_task(void *pvParameters)
                             g_acchi_look_dir = ev.mood - 3;
                             g_acchi_look_role = ev.audio_duration_ms;
                             g_acchi_look_res = ev.scene;
-                            g_acchi_look_until_ms = now_ms + 3200;
+                            g_acchi_look_start_ms = now_ms;
+                            g_acchi_look_until_ms = now_ms + 2200;
+                            g_acchi_servo_off_home = true;
                             // サーボモータで実際にその向きへ顔をクイッと向ける!
                             servo_look_dir(g_acchi_look_dir, g_acchi_look_role);
+                        } else if (!prev_janken_active || (ev.mood == 0 && g_acchi_look_dir == 0)) {
+                            // ゲーム開始時・次ラウンド待機時は毎回必ずホームポジションへ戻してカメラに顔と手が映るようにする!
+                            g_acchi_servo_off_home = false;
+                            servo_center(300);
+                            g_acchi_recenter_until_ms = now_ms + 340;
                         }
                         if (g_janken_ui_visible && prev_mode != ev.duration_ms) {
                             display_draw_janken_ui(lcd_spi, -1);
@@ -770,7 +783,10 @@ static void robot_main_task(void *pvParameters)
         servo_tick(now_ms);
 
         // カメラ顔認識の有効/無効制御 (おやすみ中は完全OFF、IDLE または顔登録モードかつ非発話時のみ)
+        // あっち向いてホイの顔向き演出中およびホームポジション復帰動作中はカメラ認識を一時停止し、
+        // 正面に戻り切ってから次ラウンドを認識する!
         bool cam_active_ok = (!is_sleeping && !settings_is_open() && !realtime_is_speaking() &&
+                              !(g_janken_ui_active && (g_acchi_look_dir > 0 || now_ms < g_acchi_recenter_until_ms)) &&
                               (g_state == ROBOT_STATE_IDLE || g_face_reg_ui_active));
         realtime_set_camera_enabled(cam_active_ok);
         bool want_preview = (cam_active_ok &&
@@ -1163,15 +1179,27 @@ static void robot_main_task(void *pvParameters)
                 display_clear_web_search_ex(lcd_spi, restore_normal_face);
                 if (!restore_normal_face) g_last_eye_open = -1;
             }
-            if (g_acchi_look_dir > 0 &&
-                (now_ms >= g_acchi_look_until_ms ||
-                 (g_state != ROBOT_STATE_THINKING_VOICEVOX && g_state != ROBOT_STATE_IDLE))) {
-                g_acchi_look_dir = 0;
-                g_acchi_look_until_ms = 0;
-                display_clear_acchi_look(lcd_spi);
-                display_clear_janken_meebo_hand(lcd_spi);
-                // 次のカメラ対戦に向けてサーボを正面へ滑らかに戻す!
-                servo_center(360);
+            if (g_acchi_look_dir > 0) {
+                int64_t look_elapsed = now_ms - g_acchi_look_start_ms;
+                bool speech_finished_enough = (g_state == ROBOT_STATE_IDLE && !realtime_is_speaking() && look_elapsed >= 1300);
+                bool other_state_interrupt = (g_state != ROBOT_STATE_THINKING_VOICEVOX &&
+                                              g_state != ROBOT_STATE_IDLE &&
+                                              !(g_state == ROBOT_STATE_THINKING_GEMINI && look_elapsed < 900));
+                if (now_ms >= g_acchi_look_until_ms || speech_finished_enough || other_state_interrupt) {
+                    g_acchi_look_dir = 0;
+                    g_acchi_look_until_ms = 0;
+                    g_acchi_servo_off_home = false;
+                    display_clear_acchi_look(lcd_spi);
+                    display_clear_janken_meebo_hand(lcd_spi);
+                    // 次のカメラ対戦で顔・手が確実に映るよう毎回必ずホームポジションへ戻す!
+                    servo_center(320);
+                    g_acchi_recenter_until_ms = now_ms + 360;
+                }
+            } else if (g_acchi_servo_off_home) {
+                // look_dir が別経路でクリアされても絶対にホームポジションへ戻すフェイルセーフ
+                g_acchi_servo_off_home = false;
+                servo_center(320);
+                g_acchi_recenter_until_ms = now_ms + 360;
             }
 
             // ── 状態別アニメーション ──
