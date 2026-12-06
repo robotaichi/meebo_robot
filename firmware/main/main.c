@@ -716,7 +716,19 @@ static void robot_main_task(void *pvParameters)
         realtime_set_battery_mode(on_battery);
 
         // カメラ顔認識の有効/無効制御 (おやすみ中は完全OFF、IDLE かつ設定閉時のみ)
-        realtime_set_camera_enabled(!is_sleeping && g_state == ROBOT_STATE_IDLE && !settings_is_open() && !realtime_is_speaking());
+        bool cam_active_ok = (!is_sleeping && g_state == ROBOT_STATE_IDLE && !settings_is_open() && !realtime_is_speaking());
+        realtime_set_camera_enabled(cam_active_ok);
+        bool want_preview = (cam_active_ok && g_janken_ui_visible && !g_balloon_active && display_get_game_ui_mode() >= 2);
+        camera_set_preview_enabled(want_preview);
+        if (want_preview) {
+            static uint16_t *s_pv_tmp = NULL;
+            if (!s_pv_tmp) {
+                s_pv_tmp = (uint16_t *)heap_caps_malloc(CAM_PREVIEW_W * CAM_PREVIEW_H * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+            }
+            if (s_pv_tmp && camera_take_preview_frame(s_pv_tmp)) {
+                display_draw_camera_preview(lcd_spi, s_pv_tmp);
+            }
+        }
 
         // ── 自動聞き取り (Silero VAD 常時音声ストリーム) + バッテリー待機時スマート音声ゲート ──
         // 充電中(USB接続)は従来通り常時送信、非充電(バッテリー)待機時は無音中の無駄なWiFi連続送信を止めて

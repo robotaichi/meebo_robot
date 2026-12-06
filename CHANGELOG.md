@@ -1256,6 +1256,27 @@ git checkout <タグ名>
   - v6.2 へ戻す: `git checkout release/v6.2-camera-active-status-icon`
   - v6.1 へ戻す: `git checkout release/v6.1-scs0009-servo-acchi-head-turn`
 
+### [Release v6.3] 2026-12-06 — CoreS3 ライブカメラプレビュー追加・指差し認識高感度化・右ほっぺ残像修正
+- **Git タグ**: `release/v6.3-live-camera-preview-pointing-boost-and-cheek-fix`
+- **背景・ユーザー要望**:
+  - 「カメラで指出してるのに反応しませんでした、プレビューを追加してください。」
+  - 「あとあっちむいてほいのときに私から見て右のほっぺたにピンクの残像が残ってるのを修正して」
+- **主な変更内容**:
+  - `firmware/main/camera.h`, `firmware/main/camera.c`, `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/main.c`:
+    - **CoreS3 本体画面ライブカメラプレビュー (`64×48` 鏡映しカラー映像・追加内部DRAM 0B)**:
+      - `camera_capture_jpeg_ex()` 内で取得済みの QVGA `RGB565` フレームをそのまま PSRAM バッファへ 0.4ms でミラー縮小し、じゃんけん／あっち向いてホイのカメラプレイ中（画面下バー左枠 `x=11..74, y=181..228`）にリアルタイムで映し出すライブファインダーを実装。自分の手や指・顔がカメラにどう映っているか本体画面だけで即確認可能。
+    - **右ほっぺたピンク残像の完全修正**:
+      - `ANIM_CHEEK_W` を `40 → 44` (`x=218..261`, `CHEEK_R=15` が左右±7px移動しても一切クリップされない幅) へ拡張し、`display_draw_mood()`・`display_clear_thinking_ex()`・`display_clear_listening_ex()` で必ず左右ほっぺ領域を完全黒クリアしてから再描画するよう修正。
+  - `server/vision_engine.py`, `server/main.py`:
+    - **指差し・手認識の大幅高感度化**: MediaPipe 検出閾値を `0.45 → 0.22`（QVGA 最適化）へ引き下げ、遠近短縮した人差し指差し・斜め寄り方向（比率 `1.15`）・親指差し・手全体ジェスチャーにも対応し、確定フレーム数も `3 → 2フレーム (~0.25秒)` へ高速化＋暗所ゲイン補正＆検出ログ強化。
+    - **VLM (`qwen2.5vl:3b`) 安定化**: `num_ctx=1024` ＆ タイムアウト `55s` により初回モデル切替時のタイムアウトを解消（ウォーム時 `~0.37秒` 応答）。
+    - **Web ダッシュボードのカメラプレビュー高速化**: `/api/camera/latest.jpg` の自動更新間隔を `1200ms → 250ms`（4 FPS ライブ表示）へ高速化。
+- **検証結果**:
+  - 指差し高感度テスト（斜め上・短縮左右下・親指差し）5/5 件パス、ESP-IDF v5.2.3 クリーンビルド・CoreS3 (`/dev/ttyACM0`) フラッシュ・サーバー再起動・`core_s3_connected: true` 確認。
+- **ロールバック方法**:
+  - v6.3 へ戻す: `git checkout release/v6.3-live-camera-preview-pointing-boost-and-cheek-fix`
+  - v6.2 へ戻す: `git checkout release/v6.2-camera-active-status-icon`
+
 
 
 

@@ -156,12 +156,14 @@ void display_draw_petting(spi_device_handle_t spi, int tx, int ty, int64_t now_m
 void display_clear_petting(spi_device_handle_t spi);
 
 // じゃんけん / あっち向いてホイ タッチボタン UI (顔の下 y=176..235)
-// mode: 0=じゃんけん(グー/チョキ/パー/やめる), 1=あっち向いてホイ(↑上/↓下/←左/→右/やめる)
+// mode: 0=じゃんけん, 1=あっち向いてホイボタン, 2/3/4=カメラライブプレビューガイド + やめる
 void display_set_game_ui_mode(int mode);
 int  display_get_game_ui_mode(void);
 void display_draw_janken_ui(spi_device_handle_t spi, int pressed_idx);
 void display_clear_janken_ui(spi_device_handle_t spi);
 int  display_janken_hit_test(int tx, int ty);
+// カメラモード中のライブミニプレビュー (64x48 RGB565) を下部バー左枠 (x=10..73, y=181..228) へ描画
+void display_draw_camera_preview(spi_device_handle_t spi, const uint16_t *rgb565_64x48);
 
 // ミーボが出した手 / あっち向いてホイ方向カード (顔右側 x=262..315, y=72..135)
 // hand: 0=消去, 1=グー, 2=チョキ, 3=パー, 4=上, 5=下, 6=左, 7=右

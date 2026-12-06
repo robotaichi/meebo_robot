@@ -18,5 +18,11 @@ bool camera_module_is_ready(void);
 esp_err_t camera_capture_jpeg(uint8_t **out_buf, size_t *out_len, uint8_t quality);
 esp_err_t camera_capture_jpeg_ex(uint8_t **out_buf, size_t *out_len, uint8_t quality, bool drop_stale);
 
+// ライブカメラプレビュー (64x48 ミラー反転 RGB565・PSRAM確保・追加内部DRAM 0B)
+#define CAM_PREVIEW_W 64
+#define CAM_PREVIEW_H 48
+void camera_set_preview_enabled(bool enabled);
+bool camera_take_preview_frame(uint16_t *dst_buf);
+
 // I2C バススキャン (診断ログ出力)
 void camera_i2c_scan(void);

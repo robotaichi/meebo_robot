@@ -2137,6 +2137,10 @@ async function poll() {
   document.getElementById('cam').src = '/api/camera/latest.jpg?t=' + Date.now();
 }
 setInterval(poll, 1200);
+setInterval(() => {
+  const c = document.getElementById('cam');
+  if (c) c.src = '/api/camera/latest.jpg?t=' + Date.now();
+}, 250);
 poll();
 </script>
 </body>

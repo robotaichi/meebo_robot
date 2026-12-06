@@ -1119,9 +1119,9 @@ static bool    s_thinking_active = false;
 static int64_t s_thinking_last_ms = 0;
 
 // ── 考え中・聞き取り中 連動ほっぺた描画 (ちらつきゼロの一括 SPI 転送) ──
-// 左ほっぺ: x=60..99, 右ほっぺ: x=220..259, y=110..151
-// (目キャンバス y=60..109 / 口キャンバス x=124..195 / じゃんけん手 x>=260 / 吹き出し y>=168 と完全非干渉!)
-#define ANIM_CHEEK_W  40
+// 左ほっぺ: x=58..101, 右ほっぺ: x=218..261, y=110..151
+// (目キャンバス y=60..109 / 口キャンバス x=124..195 / じゃんけん手 x>=262 / 吹き出し y>=168 と完全非干渉!)
+#define ANIM_CHEEK_W  44
 #define ANIM_CHEEK_H  42
 #define ANIM_CHEEK_Y0 110
 
@@ -1298,12 +1298,13 @@ void display_clear_thinking_ex(spi_device_handle_t spi, bool restore_face)
     g_prev_tilt_f_mouth = 0.0f;
     g_prev_eye_h = EYE_H;
     g_tilt_changed = false;
+    // 考え中アニメで左右・上下にズレたほっぺたの残像を必ず完全消去!
+    display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+    display_fill_rect_internal(spi, CHEEK_R_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+    draw_cheeks(spi);
     if (restore_face) {
         display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
-        display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
-        display_fill_rect_internal(spi, CHEEK_R_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
         display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
-        draw_cheeks(spi);
         display_draw_eyes(spi, 100);
         display_draw_mouth(spi, false);
     }
@@ -2410,6 +2411,9 @@ void display_draw_mood(spi_device_handle_t spi, display_mood_t mood, int64_t now
         }
         s_mood_active = true;
         s_mood_last = mood;
+        // 前のアニメーションでズレたほっぺた残像を左右とも完全掃除してから定位置へ描画!
+        display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+        display_fill_rect_internal(spi, CHEEK_R_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
         draw_cheeks(spi);
     }
 
@@ -4024,12 +4028,13 @@ void display_clear_listening_ex(spi_device_handle_t spi, bool restore_face)
     g_prev_tilt_f_mouth = 0.0f;
     g_prev_eye_h = EYE_H;
     g_tilt_changed = false;
+    // 聞き取り中アニメでズレたほっぺた残像を左右とも完全消去!
+    display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+    display_fill_rect_internal(spi, CHEEK_R_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+    draw_cheeks(spi);
     if (restore_face) {
         display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
-        display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
-        display_fill_rect_internal(spi, CHEEK_R_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
         display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
-        draw_cheeks(spi);
         display_draw_eyes(spi, 100);
         display_draw_mouth(spi, false);
     }
@@ -4440,7 +4445,7 @@ void display_draw_janken_ui(spi_device_handle_t spi, int pressed_idx)
     // 下部エリアをクリアしてゲームモード別のUIを描画
     display_fill_rect_internal(spi, 0, 174, LCD_WIDTH, LCD_HEIGHT - 174, COLOR_BLACK);
 
-    // モード 2/3/4: カメラ実認識プレイ用スマートバー (ボタン選択廃止・リアルタイムカメラガイド + [やめる])
+    // モード 2/3/4: カメラ実認識プレイ用スマートバー (ライブ64x48プレビュー + ガイド + [やめる])
     if (s_game_ui_mode >= 2) {
         uint16_t bg_c  = (s_game_ui_mode == 2) ? 0x016B : ((s_game_ui_mode == 3) ? 0x3160 : 0x3082);
         uint16_t bd_c  = (s_game_ui_mode == 2) ? 0x07FF : ((s_game_ui_mode == 3) ? 0xFFE0 : 0xFB56);
@@ -4449,10 +4454,13 @@ void display_draw_janken_ui(spi_device_handle_t spi, int pressed_idx)
 
         // 左側: カメラガイドカード (x=6..237, y=176..233)
         draw_rounded_rect(spi, 6, 176, 232, 58, 12, bg_c, bd_c);
-        draw_cam_badge_icon_in_canvas(bg_c, bd_c);
-        spi_blit(spi, 16, 191, 32, 28, s_think_eye_canvas);
-        display_draw_string_utf8_scaled_internal(spi, 56, 184, "カメラでみてます", 1, bd_c, bg_c);
-        display_draw_string_utf8_scaled_internal(spi, 56, 200, msg, 2, COLOR_WHITE, bg_c);
+        // ライブカメラプレビュー枠 (x=10..75, y=180..229 → 内部 64x48)
+        display_fill_rect_internal(spi, 10, 180, 66, 50, bd_c);
+        display_fill_rect_internal(spi, 11, 181, 64, 48, COLOR_BLACK);
+        draw_cam_badge_icon_in_canvas(COLOR_BLACK, bd_c);
+        spi_blit(spi, 27, 191, 32, 28, s_think_eye_canvas);
+        display_draw_string_utf8_scaled_internal(spi, 82, 184, "カメラプレビュー", 1, bd_c, bg_c);
+        display_draw_string_utf8_scaled_internal(spi, 82, 200, msg, 2, COLOR_WHITE, bg_c);
 
         // 右側: 1タップ「やめる」ボタン (x=244..313, y=176..233)
         bool q_pressed = (pressed_idx == 0);
@@ -4505,6 +4513,15 @@ void display_draw_janken_ui(spi_device_handle_t spi, int pressed_idx)
         int ty = b->y + 38 + (scale == 1 ? 4 : 0);
         display_draw_string_utf8_scaled_internal(spi, tx, ty, b->label, scale, txtc, fill);
     }
+    lcd_unlock();
+}
+
+void display_draw_camera_preview(spi_device_handle_t spi, const uint16_t *rgb565_64x48)
+{
+    if (!g_janken_ui_visible || s_game_ui_mode < 2 || !rgb565_64x48) return;
+    lcd_lock();
+    // 64x48 RGB565 をそのまま高速 SPI 一括転送 (追加内部DRAM 0B!)
+    spi_blit(spi, 11, 181, 64, 48, rgb565_64x48);
     lcd_unlock();
 }
 
@@ -4719,7 +4736,7 @@ void display_draw_acchi_look(spi_device_handle_t spi, int dir, int role, int res
 
     int eye_dx   = (int)roundf(dx_sign * 14.0f * scale * p);
     int eye_dy   = (int)roundf(dy_sign * 8.0f  * scale * p);
-    int cheek_dx = (int)roundf(dx_sign * 10.0f * scale * p);
+    int cheek_dx = (int)roundf(dx_sign * 7.0f  * scale * p); // ANIM_CHEEK_W=44 内に CHEEK_R=15 が完全に収まる範囲 (残像ゼロ!)
     int cheek_dy = (int)roundf(dy_sign * 5.0f  * scale * p);
     int mouth_dx = (int)roundf(dx_sign * 13.0f * scale * p);
     int mouth_dy = (int)roundf(dy_sign * 4.0f  * scale * p);

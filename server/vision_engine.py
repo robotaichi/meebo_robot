@@ -145,28 +145,44 @@ def classify_janken_from_landmarks(lm) -> tuple[Optional[str], float, dict]:
 
 def classify_pointing_from_landmarks(lm, mirror_x: bool = True) -> tuple[Optional[str], float, tuple[float, float]]:
     """
-    21点ランドマークから指差し方向 ("up" | "down" | "left" | "right" | None) を判定する。
+    21点ランドマークから指差し方向 ("up" | "down" | "left" | "right" | None) を高精度・高感度判定する。
+    ・人差し指差し (正面・斜め・遠近短縮にも強い)
+    ・親指差し (人差し指を握って親指で左右上下を指すスタイルにも対応)
+    ・手全体での方向ジェスチャーにも対応
     mirror_x=True: CoreS3 前面カメラ (hmirror=0) で向かい合ったプレイヤー基準の左右に一致させる
-      (プレイヤーが自分の右＝画面右側を指すと画像上では dx < 0 になるため、dx を反転して "right" にする)
     """
     wrist = lm[0]
     palm = _dist2d(wrist, lm[9])
-    if palm < 0.035:
+    if palm < 0.025:
         return None, 0.0, (0.0, 0.0)
 
-    # 人差し指の伸びチェック
     idx_mcp, idx_pip, idx_dip, idx_tip = lm[5], lm[6], lm[7], lm[8]
     idx_len = _dist2d(idx_tip, idx_mcp)
     idx_ang = _angle_deg(idx_mcp, idx_pip, idx_dip)
-    if idx_len < palm * 0.45 or idx_ang < 120.0:
-        # 人差し指が完全に曲がっていたら指差ししていない (グー等)
-        return None, 0.0, (0.0, 0.0)
 
-    # 方向ベクトル: 人差し指の付け根→指先 (重み0.7) + 手首→指先 (重み0.3)
-    vx = 0.7 * (idx_tip.x - idx_mcp.x) + 0.3 * (idx_tip.x - wrist.x)
-    vy = 0.7 * (idx_tip.y - idx_mcp.y) + 0.3 * (idx_tip.y - wrist.y)
+    vx, vy = 0.0, 0.0
+    if idx_len >= palm * 0.25 and idx_ang >= 90.0:
+        # 1. 人差し指差し (付け根→指先 0.72 + 手首→指先 0.28)
+        vx = 0.72 * (idx_tip.x - idx_mcp.x) + 0.28 * (idx_tip.x - wrist.x)
+        vy = 0.72 * (idx_tip.y - idx_mcp.y) + 0.28 * (idx_tip.y - wrist.y)
+    else:
+        # 2. 親指差しフォールバック (親指がはっきり伸びている場合)
+        th_mcp, th_ip, th_tip = lm[2], lm[3], lm[4]
+        th_len = _dist2d(th_tip, th_mcp)
+        if th_len >= palm * 0.38:
+            vx = th_tip.x - th_mcp.x
+            vy = th_tip.y - th_mcp.y
+        else:
+            # 3. 中指・手全体の向きフォールバック
+            mid_tip = lm[12]
+            if _dist2d(mid_tip, wrist) >= palm * 1.25:
+                vx = mid_tip.x - wrist.x
+                vy = mid_tip.y - wrist.y
+            else:
+                return None, 0.0, (0.0, 0.0)
+
     mag = math.hypot(vx, vy)
-    if mag < palm * 0.40:
+    if mag < palm * 0.24:
         return None, 0.0, (0.0, 0.0)
 
     # プレイヤー対面基準へ左右変換
@@ -174,12 +190,11 @@ def classify_pointing_from_landmarks(lm, mirror_x: bool = True) -> tuple[Optiona
     sy = vy  # 下が +y、上が -y
 
     abs_x, abs_y = abs(sx), abs(sy)
-    # 明確に縦か横が優勢な場合のみ確定 (斜め45度付近の曖昧さを排除)
-    if abs_x > abs_y * 1.35:
+    if abs_x >= abs_y * 1.15:
         direction = "right" if sx > 0 else "left"
         conf = min(0.95, abs_x / max(mag, 1e-6))
         return direction, conf, (vx, vy)
-    if abs_y > abs_x * 1.35:
+    if abs_y >= abs_x * 1.15:
         direction = "down" if sy > 0 else "up"
         conf = min(0.95, abs_y / max(mag, 1e-6))
         return direction, conf, (vx, vy)
@@ -252,8 +267,8 @@ class VisionEngine:
         self._neutral_pitch: Optional[float] = None
         self._baseline_samples: list[tuple[float, float]] = []
 
-        # Ollama VLM 用 Keep-Alive HTTP クライアント
-        self._ollama_client = httpx.Client(timeout=28.0)
+        # Ollama VLM 用 Keep-Alive HTTP クライアント (初回モデル切替ロードにも耐える 55秒)
+        self._ollama_client = httpx.Client(timeout=55.0)
 
         # 直近の解析サマリー (Web UI プレビュー & 診断用)
         self.last_hand_label: str = ""
@@ -271,9 +286,10 @@ class VisionEngine:
                 hand_opt = mp_vision.HandLandmarkerOptions(
                     base_options=mp_python.BaseOptions(model_asset_path=str(_HAND_MODEL_PATH)),
                     num_hands=1,
-                    min_hand_detection_confidence=0.45,
-                    min_hand_presence_confidence=0.45,
-                    min_tracking_confidence=0.45,
+                    # QVGA (320x240) 指差し手でも確実に拾える高感度設定
+                    min_hand_detection_confidence=0.22,
+                    min_hand_presence_confidence=0.22,
+                    min_tracking_confidence=0.22,
                 )
                 self._hand_landmarker = mp_vision.HandLandmarker.create_from_options(hand_opt)
                 log.info("MediaPipe HandLandmarker ready (%s)", _HAND_MODEL_PATH.name)
@@ -285,9 +301,9 @@ class VisionEngine:
                     base_options=mp_python.BaseOptions(model_asset_path=str(_FACE_MODEL_PATH)),
                     num_faces=1,
                     output_facial_transformation_matrixes=True,
-                    min_face_detection_confidence=0.45,
-                    min_face_presence_confidence=0.45,
-                    min_tracking_confidence=0.45,
+                    min_face_detection_confidence=0.30,
+                    min_face_presence_confidence=0.30,
+                    min_tracking_confidence=0.30,
                 )
                 self._face_landmarker = mp_vision.FaceLandmarker.create_from_options(face_opt)
                 log.info("MediaPipe FaceLandmarker ready (%s)", _FACE_MODEL_PATH.name)
@@ -318,9 +334,12 @@ class VisionEngine:
             self._baseline_samples.clear()
 
     def _enhance_if_dark(self, rgb: np.ndarray) -> np.ndarray:
-        """暗い室内では輝度・コントラストを軽く持ち上げて手・顔の検出率を上げる。"""
-        if float(rgb.mean()) < 72.0:
-            return cv2.convertScaleAbs(rgb, alpha=1.35, beta=18)
+        """暗い・コントラストが弱い室内映像を軽く補正して手・指の検出率を大幅向上。"""
+        mean_v = float(rgb.mean())
+        if mean_v < 105.0:
+            alpha = 1.40 if mean_v < 72.0 else 1.22
+            beta = 22 if mean_v < 72.0 else 10
+            return cv2.convertScaleAbs(rgb, alpha=alpha, beta=beta)
         return rgb
 
     def _vote_and_confirm(self, label: Optional[str], required: int = 3, window_sec: float = 1.1, cooldown_sec: float = 1.2) -> tuple[Optional[str], int]:
@@ -373,33 +392,37 @@ class VisionEngine:
                         hand, conf, _ = classify_janken_from_landmarks(lm)
                         res.detected = hand
                         res.confidence = conf
-                        confirmed, cnt = self._vote_and_confirm(hand, required=3, window_sec=1.0, cooldown_sec=1.5)
+                        confirmed, cnt = self._vote_and_confirm(hand, required=2, window_sec=1.3, cooldown_sec=1.3)
                         res.confirmed = confirmed
                         if hand:
                             self.last_hand_label = hand
-                            res.hint = f"{hand} ({cnt}/3)"
+                            res.hint = f"{hand} ({cnt}/2)"
+                            log.info("Vision [janken]: detected=%s conf=%.2f (%d/2) confirmed=%s", hand, conf, cnt, confirmed)
                             if annotate_out is not None:
                                 cv2.putText(
-                                    annotate_out, f"HAND: {hand.upper()} {cnt}/3",
+                                    annotate_out, f"HAND: {hand.upper()} {cnt}/2",
                                     (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2, cv2.LINE_AA
                                 )
                     else:
                         direction, conf, vec = classify_pointing_from_landmarks(lm, mirror_x=True)
                         res.detected = direction
                         res.confidence = conf
-                        confirmed, cnt = self._vote_and_confirm(direction, required=3, window_sec=1.0, cooldown_sec=1.5)
+                        confirmed, cnt = self._vote_and_confirm(direction, required=2, window_sec=1.4, cooldown_sec=1.2)
                         res.confirmed = confirmed
                         if direction:
                             self.last_hand_label = f"point:{direction}"
-                            res.hint = f"point:{direction} ({cnt}/3)"
+                            res.hint = f"point:{direction} ({cnt}/2)"
+                            log.info("Vision [acchi_point]: detected=%s conf=%.2f (%d/2) confirmed=%s", direction, conf, cnt, confirmed)
                             if annotate_out is not None:
                                 p0 = (int(lm[5].x * w), int(lm[5].y * h))
                                 p1 = (int(lm[8].x * w), int(lm[8].y * h))
                                 cv2.arrowedLine(annotate_out, p0, p1, (0, 140, 255), 3, tipLength=0.35)
                                 cv2.putText(
-                                    annotate_out, f"POINT: {direction.upper()} {cnt}/3",
+                                    annotate_out, f"POINT: {direction.upper()} {cnt}/2",
                                     (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 180, 255), 2, cv2.LINE_AA
                                 )
+                        else:
+                            log.debug("Vision [acchi_point]: hand seen but ambiguous vec=(%.2f,%.2f)", vec[0], vec[1])
 
             elif mode == "acchi_head" and self._face_landmarker is not None:
                 mp_img = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
@@ -495,7 +518,7 @@ class VisionEngine:
             f"- 絵文字・改行・カギカッコ・Markdown記号は使わず、最後は「！」か「。」で終わる"
         )
 
-        for model_name in (VISION_MODEL, LLM_MODEL):
+        for model_name in (VISION_MODEL,):
             try:
                 t0 = time.perf_counter()
                 resp = self._ollama_client.post(
@@ -505,7 +528,7 @@ class VisionEngine:
                         "stream": False,
                         "keep_alive": "30m",
                         "messages": [{"role": "user", "content": prompt, "images": [b64]}],
-                        "options": {"num_predict": 75, "temperature": 0.25},
+                        "options": {"num_ctx": 1024, "num_predict": 70, "temperature": 0.25},
                     },
                 )
                 if resp.status_code != 200:

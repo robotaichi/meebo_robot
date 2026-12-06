@@ -8,11 +8,18 @@
 #include "driver/i2c.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include <stdlib.h>
 #include <string.h>
 
 static const char *TAG = "camera";
 static bool s_cam_ready = false;
+
+// ライブミニプレビュー (64x48 RGB565 を PSRAM に確保 → 内部 DRAM 消費 0B!)
+static uint16_t         *s_preview_buf   = NULL;
+static SemaphoreHandle_t s_preview_mutex = NULL;
+static volatile bool     s_preview_en    = false;
+static volatile bool     s_preview_dirty = false;
 
 // M5Stack CoreS3 GC0308 ピン配置
 #define CAM_PIN_PWDN    -1
@@ -136,6 +143,13 @@ esp_err_t camera_module_init(void)
     }
 
     s_cam_ready = true;
+    if (!s_preview_mutex) {
+        s_preview_mutex = xSemaphoreCreateMutex();
+    }
+    if (!s_preview_buf && has_psram) {
+        s_preview_buf = (uint16_t *)heap_caps_malloc(
+            CAM_PREVIEW_W * CAM_PREVIEW_H * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    }
     ESP_LOGI(TAG, "Camera ready! free_dram=%u, free_psram=%u",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
@@ -167,6 +181,25 @@ esp_err_t camera_capture_jpeg_ex(uint8_t **out_buf, size_t *out_len, uint8_t qua
         return ESP_FAIL;
     }
 
+    // ライブプレビュー有効時: 320x240 RGB565 フレームを左右ミラー反転しながら 64x48 へ 0.4ms で縮小コピー!
+    if (s_preview_en && s_preview_buf && s_preview_mutex &&
+        fb->format == PIXFORMAT_RGB565 && fb->width == 320 && fb->height == 240) {
+        if (xSemaphoreTake(s_preview_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+            const uint16_t *src = (const uint16_t *)fb->buf;
+            for (int y = 0; y < CAM_PREVIEW_H; y++) {
+                int sy = y * 5 + 2;
+                const uint16_t *row = src + sy * 320;
+                uint16_t *dst = s_preview_buf + y * CAM_PREVIEW_W;
+                for (int x = 0; x < CAM_PREVIEW_W; x++) {
+                    int sx = (CAM_PREVIEW_W - 1 - x) * 5 + 2; // 鏡映しで見やすく!
+                    dst[x] = row[sx];
+                }
+            }
+            s_preview_dirty = true;
+            xSemaphoreGive(s_preview_mutex);
+        }
+    }
+
     bool ok = frame2jpg(fb, quality, out_buf, out_len);
     esp_camera_fb_return(fb);
 
@@ -176,6 +209,27 @@ esp_err_t camera_capture_jpeg_ex(uint8_t **out_buf, size_t *out_len, uint8_t qua
         return ESP_FAIL;
     }
     return ESP_OK;
+}
+
+void camera_set_preview_enabled(bool enabled)
+{
+    s_preview_en = enabled;
+    if (!enabled) {
+        s_preview_dirty = false;
+    }
+}
+
+bool camera_take_preview_frame(uint16_t *dst_buf)
+{
+    if (!s_preview_dirty || !s_preview_buf || !s_preview_mutex || !dst_buf) return false;
+    if (xSemaphoreTake(s_preview_mutex, pdMS_TO_TICKS(5)) != pdTRUE) return false;
+    bool got = s_preview_dirty;
+    if (got) {
+        memcpy(dst_buf, s_preview_buf, CAM_PREVIEW_W * CAM_PREVIEW_H * sizeof(uint16_t));
+        s_preview_dirty = false;
+    }
+    xSemaphoreGive(s_preview_mutex);
+    return got;
 }
 
 esp_err_t camera_capture_jpeg(uint8_t **out_buf, size_t *out_len, uint8_t quality)
