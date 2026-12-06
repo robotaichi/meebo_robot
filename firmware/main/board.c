@@ -3,6 +3,7 @@
 #include "board.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <string.h>
@@ -56,8 +57,18 @@ void board_power_on(void)
     i2c_write_reg(AXP2101_ADDR, 0x93, 0x1C);  // ALDO2 = 3.3V (for ES7210 mic)
     i2c_write_reg(AXP2101_ADDR, 0x94, 0x1C);  // ALDO3 = 3.3V
     i2c_write_reg(AXP2101_ADDR, 0x95, 0x1C);  // ALDO4 = 3.3V (TF/LCD)
-    i2c_write_reg(AXP2101_ADDR, 0x27, 0x00);  // PWRON 設定
+    // PWRON 設定: ONLEVEL=128ms(00), OFFLEVEL=8s(10), IRQLEVEL=1.5s(01)
+    // → 電源ボタン約1.5秒長押しで PKEY_LONG_IRQ を検知し、強制断(8秒)前に「おやすみ〜」演出を実行できる!
+    i2c_write_reg(AXP2101_ADDR, 0x27, 0x18);
     i2c_write_reg(AXP2101_ADDR, 0x69, 0x11);  // CHG LED off
+    // AXP2101 INTEN1 (0x41): PKEY_SHORT_IRQ (bit3) + PKEY_LONG_IRQ (bit2) 有効化 & 起動時フラグクリア
+    uint8_t irq_en1 = 0;
+    if (i2c_read_reg(AXP2101_ADDR, 0x41, &irq_en1)) {
+        i2c_write_reg(AXP2101_ADDR, 0x41, (uint8_t)(irq_en1 | 0x0C));
+    } else {
+        i2c_write_reg(AXP2101_ADDR, 0x41, 0x0C);
+    }
+    i2c_write_reg(AXP2101_ADDR, 0x49, 0xFF);  // INTSTS1 クリア (起動時の押下残りを消去)
 
     // AXP2101: VBAT ADC 計測と Fuel Gauge を有効化 (バッテリー残量取得用)
     uint8_t adc_en = 0;
@@ -361,4 +372,50 @@ bool board_read_battery(board_battery_t *out)
                  out->battery_present, out->charging, out->charge_done, out->vbus_present);
     }
     return true;
+}
+
+// ── AXP2101 電源ボタンイベント検知 & 安全電源 OFF ──
+
+int board_poll_power_key(void)
+{
+    uint8_t st = 0;
+    if (!i2c_read_reg(AXP2101_ADDR, 0x49, &st)) {
+        return 0;
+    }
+    uint8_t pkey_bits = st & 0x0F;
+    if (pkey_bits != 0) {
+        // ラッチされた電源ボタン割り込みフラグを write-1-to-clear
+        i2c_write_reg(AXP2101_ADDR, 0x49, pkey_bits);
+    }
+    if (st & 0x04) {
+        // bit2: PKEY_LONG_IRQ (約1.5秒長押し → 電源OFF要求!)
+        ESP_LOGI(TAG, "AXP2101 Power Key LONG press detected (0x%02X)", st);
+        return 2;
+    }
+    if (st & 0x08) {
+        // bit3: PKEY_SHORT_IRQ (短押し)
+        ESP_LOGI(TAG, "AXP2101 Power Key SHORT press detected (0x%02X)", st);
+        return 1;
+    }
+    return 0;
+}
+
+void board_power_off(void)
+{
+    ESP_LOGI(TAG, "Power OFF: turning off backlight and AXP2101 rails...");
+    board_set_brightness(0);
+    vTaskDelay(pdMS_TO_TICKS(80));
+
+    // AXP2101 Reg 0x10 (PMU Common Config) bit0 = SOFT_OFF
+    uint8_t cfg = 0;
+    if (i2c_read_reg(AXP2101_ADDR, 0x10, &cfg)) {
+        i2c_write_reg(AXP2101_ADDR, 0x10, (uint8_t)(cfg | 0x01));
+    } else {
+        i2c_write_reg(AXP2101_ADDR, 0x10, 0x01);
+    }
+    vTaskDelay(pdMS_TO_TICKS(300));
+
+    // USB給電中などでソフトOFF後も電源が維持される場合のフェイルセーフ: 完全ディープスリープへ移行
+    ESP_LOGI(TAG, "Entering deep sleep standby after power off request");
+    esp_deep_sleep_start();
 }

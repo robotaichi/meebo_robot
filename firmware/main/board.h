@@ -59,3 +59,10 @@ typedef struct {
 
 // AXP2101 から現在のバッテリー残量・充電状態を読み取る
 bool board_read_battery(board_battery_t *out);
+
+// AXP2101 物理電源ボタン (PWRON) のイベントをポーリング
+// 戻り値: 0=なし, 1=短押し, 2=長押し(約1.5秒: 電源OFF要求!)
+int board_poll_power_key(void);
+
+// AXP2101 経由で本体電源を安全に OFF にする (戻らない)
+void board_power_off(void);

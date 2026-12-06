@@ -1,5 +1,6 @@
 #include "wifi.h"
 #include "settings.h"
+#include "system_voice.h"
 #include "esp_wifi.h"
 #include <stdio.h>
 #include <string.h>
@@ -173,21 +174,21 @@ esp_err_t wifi_init_sta(spi_device_handle_t spi)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config_1));
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    ESP_LOGI(TAG, "【接続試行 1/2】自宅 WiFi に接続します: SSID:%s", WIFI_SSID_1);
+    ESP_LOGI(TAG, "【接続試行 1/2】自宅 Wi-Fi に接続します: SSID:%s", WIFI_SSID_1);
 
-    // 画面に「WiFi 接続中」を表示（m5stack-chan LLM スタイル吹き出し）
-    display_draw_balloon(spi, "WiFi 接続中...");
+    // 画面に「Wi-Fi接続中...」を表示しつつ内蔵ずんだもん音声でお知らせ（バックグラウンドで接続同時進行）
     display_draw_wifi_icon(spi, 1, 0);
+    system_voice_play_wifi(spi, SYS_VOICE_WIFI_CONNECTING, "Wi-Fi接続中...");
 
     s_retry_num = 0;
     int anim_step = 0;
 
     if (wifi_wait_with_animation(spi, &anim_step)) {
-        ESP_LOGI(TAG, "自宅 WiFi に接続成功しました！");
+        ESP_LOGI(TAG, "自宅 Wi-Fi に接続成功しました！");
         s_current_ssid = WIFI_SSID_1;
         display_draw_wifi_icon(spi, 2, 0);
-        display_draw_balloon(spi, "WiFi 接続完了！");
-        vTaskDelay(pdMS_TO_TICKS(1500));
+        system_voice_play_wifi(spi, SYS_VOICE_WIFI_CONNECTED, "Wi-Fi接続完了！");
+        vTaskDelay(pdMS_TO_TICKS(500));
         display_draw_balloon(spi, NULL);
         // 自動再接続タスクを起動
         xTaskCreatePinnedToCore(wifi_reconnect_task, "wifi_reconn", 6144, NULL, 3, NULL, 0);
@@ -195,9 +196,8 @@ esp_err_t wifi_init_sta(spi_device_handle_t spi)
     }
 
     // ── 2. 自宅が失敗した場合、テザリング (AP2) へ切り替えて接続試行 ──
-    ESP_LOGW(TAG, "自宅 WiFi への接続が失敗したため、テザリング WiFi に切り替えます...");
-    display_draw_balloon(spi, "WiFi 切り替え中...");
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    ESP_LOGW(TAG, "自宅 Wi-Fi への接続が失敗したため、テザリング Wi-Fi に切り替えます...");
+    system_voice_play_wifi(spi, SYS_VOICE_WIFI_SWITCHING, "Wi-Fi切替中...");
 
     wifi_config_t wifi_config_2 = {
         .sta = {
@@ -212,26 +212,27 @@ esp_err_t wifi_init_sta(spi_device_handle_t spi)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config_2));
     esp_wifi_connect();
 
-    ESP_LOGI(TAG, "【接続試行 2/2】テザリング WiFi に接続します: SSID:%s", WIFI_SSID_2);
-    display_draw_balloon(spi, "WiFi 接続中...");
+    ESP_LOGI(TAG, "【接続試行 2/2】テザリング Wi-Fi に接続します: SSID:%s", WIFI_SSID_2);
+    display_draw_wifi_icon(spi, 1, 0);
+    system_voice_play_wifi(spi, SYS_VOICE_WIFI_CONNECTING, "Wi-Fi接続中...");
 
     if (wifi_wait_with_animation(spi, &anim_step)) {
-        ESP_LOGI(TAG, "テザリング WiFi に接続成功しました！");
+        ESP_LOGI(TAG, "テザリング Wi-Fi に接続成功しました！");
         s_current_ssid = WIFI_SSID_2;
         display_draw_wifi_icon(spi, 2, 0);
-        display_draw_balloon(spi, "WiFi 接続完了！");
-        vTaskDelay(pdMS_TO_TICKS(1500));
+        system_voice_play_wifi(spi, SYS_VOICE_WIFI_CONNECTED, "Wi-Fi接続完了！");
+        vTaskDelay(pdMS_TO_TICKS(500));
         display_draw_balloon(spi, NULL);
         // 自動再接続タスクを起動
         xTaskCreatePinnedToCore(wifi_reconnect_task, "wifi_reconn", 6144, NULL, 3, NULL, 0);
         return ESP_OK;
     }
 
-    ESP_LOGE(TAG, "すべての WiFi 設定への接続に失敗しました。");
+    ESP_LOGE(TAG, "すべての Wi-Fi 設定への接続に失敗しました。");
     s_current_ssid = "Offline";
     display_draw_wifi_icon(spi, 0, 0);
-    display_draw_balloon(spi, "オフライン");
-    vTaskDelay(pdMS_TO_TICKS(2000));
+    system_voice_play_wifi(spi, SYS_VOICE_WIFI_FAILED, "Wi-Fi接続失敗");
+    vTaskDelay(pdMS_TO_TICKS(800));
     display_draw_balloon(spi, NULL);
     // オフラインでも再接続タスクは起動しておく
     xTaskCreatePinnedToCore(wifi_reconnect_task, "wifi_reconn", 6144, NULL, 3, NULL, 0);
@@ -287,51 +288,61 @@ static void wifi_reconnect_task(void *pvParams)
         }
         offline_ticks = 0;
 
-        if (was_connected && !now_connected) {
-            // 切断を検知！ → 吹き出しで通知＆再接続
-            ESP_LOGW(TAG, "WiFi切断を検知！再接続を開始します...");
-
-            // 設定パネルが開いているときは LCD 描画をスキップ
+        if (!was_connected && now_connected) {
+            // オフライン待機から自動復旧したときも「Wi-Fi再接続完了」を音声でお知らせ
+            ESP_LOGI(TAG, "オフラインから Wi-Fi 復旧完了！");
             if (s_lcd_spi && !settings_is_open()) {
-                display_draw_wifi_icon(s_lcd_spi, 1, 0);
-                display_draw_balloon(s_lcd_spi, "WiFi \xe5\x86\x8d\xe6\x8e\xa5\xe7\xb6\x9a\xe4\xb8\xad...");
+                display_draw_wifi_icon(s_lcd_spi, 2, 0);
+                system_voice_play_wifi(s_lcd_spi, SYS_VOICE_WIFI_RECONNECTED, "Wi-Fi再接続完了");
+                vTaskDelay(pdMS_TO_TICKS(500));
+                display_draw_balloon(s_lcd_spi, NULL);
             }
+            was_connected = true;
+            continue;
+        }
 
-            // リトライカウンタをリセットして再接続
+        if (was_connected && !now_connected) {
+            // 切断を検知！ → 内蔵音声＆吹き出しで通知しつつ再接続を同時開始
+            ESP_LOGW(TAG, "Wi-Fi 切断を検知！再接続を開始します...");
+
+            // リトライカウンタをリセットして即座に裏で再接続開始
             s_retry_num = 0;
             xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
             esp_wifi_connect();
 
-            // 再接続待機 (最大15秒)
-            bool reconnected = false;
             if (s_lcd_spi && !settings_is_open()) {
+                display_draw_wifi_icon(s_lcd_spi, 1, 0);
+                system_voice_play_wifi(s_lcd_spi, SYS_VOICE_WIFI_RECONNECTING, "Wi-Fi再接続中");
                 display_draw_wifi_icon(s_lcd_spi, 1, 3);
             }
 
-            EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group,
-                    WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
-                    pdTRUE, pdFALSE,
-                    pdMS_TO_TICKS(15000));
-
-            if (bits & WIFI_CONNECTED_BIT) {
-                reconnected = true;
+            // 再接続待機 (最大15秒)
+            bool reconnected = s_wifi_connected;
+            if (!reconnected) {
+                EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group,
+                        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
+                        pdTRUE, pdFALSE,
+                        pdMS_TO_TICKS(15000));
+                if (bits & WIFI_CONNECTED_BIT) {
+                    reconnected = true;
+                }
             }
 
             if (reconnected) {
-                ESP_LOGI(TAG, "WiFi再接続成功！");
+                ESP_LOGI(TAG, "Wi-Fi 再接続成功！");
                 if (s_lcd_spi && !settings_is_open()) {
                     display_draw_wifi_icon(s_lcd_spi, 2, 0);
-                    display_draw_balloon(s_lcd_spi, "\xe6\x8e\xa5\xe7\xb6\x9a\xe5\xae\x8c\xe4\xba\x86!");
-                    vTaskDelay(pdMS_TO_TICKS(1500));
+                    system_voice_play_wifi(s_lcd_spi, SYS_VOICE_WIFI_RECONNECTED, "Wi-Fi再接続完了");
+                    vTaskDelay(pdMS_TO_TICKS(500));
                     display_draw_balloon(s_lcd_spi, NULL);
                 }
             } else {
-                ESP_LOGE(TAG, "WiFi再接続失敗");
+                ESP_LOGE(TAG, "Wi-Fi 再接続失敗");
                 s_current_ssid = "Offline";
                 if (s_lcd_spi && !settings_is_open()) {
                     display_draw_wifi_icon(s_lcd_spi, 0, 0);
-                    display_draw_balloon(s_lcd_spi, "\xe3\x82\xaa\xe3\x83\x95\xe3\x83\xa9\xe3\x82\xa4\xe3\x83\xb3");
-                    vTaskDelay(pdMS_TO_TICKS(2000));
+                    system_voice_play_wifi(s_lcd_spi, SYS_VOICE_WIFI_RECONN_FAIL, "Wi-Fi再接続失敗");
+                    vTaskDelay(pdMS_TO_TICKS(800));
                     display_draw_balloon(s_lcd_spi, NULL);
                 }
             }

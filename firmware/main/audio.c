@@ -469,12 +469,12 @@ void audio_spk_play(const int16_t *samples, size_t count)
 void audio_spk_clear(void)
 {
     if (!tx_handle) return;
-    // DMA = 8 desc × 512 frames = 4096 stereo frames (85ms at 48kHz)
-    // 3072 フレームの無音を追加して DMA 内の残音声を押し出す。
-    // 80ms 待機で 85ms の DMA を確実にドレイン。
-    static int16_t silence[3072 * 2] = {0};
-    size_t bytes_written = 0;
-    i2s_channel_write(tx_handle, silence, sizeof(silence), &bytes_written, pdMS_TO_TICKS(200));
+    // DMA 内の残音声を押し出す (512フレーム×6回 = 3072フレーム無音、内部DRAM 12KB節約!)
+    static const int16_t silence[512 * 2] = {0};
+    for (int i = 0; i < 6; i++) {
+        size_t bytes_written = 0;
+        i2s_channel_write(tx_handle, silence, sizeof(silence), &bytes_written, pdMS_TO_TICKS(100));
+    }
     vTaskDelay(pdMS_TO_TICKS(80));
 }
 

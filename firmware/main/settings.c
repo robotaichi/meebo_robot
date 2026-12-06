@@ -20,6 +20,7 @@ static bool s_open          = false;
 static int  s_volume        = 70;
 static bool s_handsfree     = (DEFAULT_HANDSFREE_ENABLED != 0);
 static bool s_sleeping      = false;
+static bool s_poweroff_req  = false;
 static int  s_active_slider = -1;
 
 #define VOLUME_MIN 10   // 0%事故防止の下限
@@ -68,11 +69,17 @@ static int  s_active_slider = -1;
 #define FACE_BTN_W     284
 #define FACE_BTN_H     34
 
-// ボタン行4: 接続モード切替 (自動 / おでかけWSSテスト)
+// ボタン行4左: 接続モード切替 (自動 / おでかけWSSテスト)
 #define NET_BTN_X      18
 #define NET_BTN_Y      197
-#define NET_BTN_W      284
+#define NET_BTN_W      136
 #define NET_BTN_H      34
+
+// ボタン行4右: 電源OFF (「おやすみ〜」眠そう演出つきシャットダウン)
+#define PWR_BTN_X      166
+#define PWR_BTN_Y      197
+#define PWR_BTN_W      136
+#define PWR_BTN_H      34
 
 // ── NVS ──
 #define NVS_NS     "meebo_cfg"
@@ -161,8 +168,14 @@ static void draw_net_mode_btn(spi_device_handle_t spi)
     bool has_r = realtime_has_remote_url();
     uint16_t bg = force ? 0x9813u : COL_DIM;
     display_fill_rect(spi, NET_BTN_X, NET_BTN_Y, NET_BTN_W, NET_BTN_H, bg);
-    const char *label = force ? "WSS: ON" : (has_r ? "WSS: AUTO" : "WSS: N/A");
-    draw_label(spi, NET_BTN_X + 60, NET_BTN_Y + 9, label, COL_WHITE, bg);
+    const char *label = force ? "WSS:ON" : (has_r ? "WSS:AUTO" : "WSS:N/A");
+    draw_label(spi, NET_BTN_X + 6, NET_BTN_Y + 9, label, COL_WHITE, bg);
+}
+
+static void draw_poweroff_btn(spi_device_handle_t spi)
+{
+    display_fill_rect(spi, PWR_BTN_X, PWR_BTN_Y, PWR_BTN_W, PWR_BTN_H, 0xB800u);
+    draw_label(spi, PWR_BTN_X + 18, PWR_BTN_Y + 9, "電源OFF", COL_WHITE, 0xB800u);
 }
 
 static void draw_panel(spi_device_handle_t spi)
@@ -178,6 +191,7 @@ static void draw_panel(spi_device_handle_t spi)
     draw_sleep_btn(spi);
     draw_face_reg_btn(spi);
     draw_net_mode_btn(spi);
+    draw_poweroff_btn(spi);
 }
 
 // ── 公開 API ──
@@ -200,6 +214,13 @@ void settings_set_sleep(bool sleeping)
         realtime_send_sleep_state(s_sleeping);
         ESP_LOGI(TAG, "Sleep mode -> %d", s_sleeping);
     }
+}
+
+bool settings_consume_poweroff_request(void)
+{
+    if (!s_poweroff_req) return false;
+    s_poweroff_req = false;
+    return true;
 }
 
 void settings_open(spi_device_handle_t spi)
@@ -287,6 +308,14 @@ void settings_handle_touch(spi_device_handle_t spi, int tx, int ty,
                 realtime_set_force_remote(!realtime_get_force_remote());
                 draw_net_mode_btn(spi);
             }
+        }
+        // 電源OFF ボタン (眠そうにおやすみ〜と喋ってから電源OFF)
+        else if (tx >= PWR_BTN_X && tx <= PWR_BTN_X + PWR_BTN_W &&
+                 ty >= PWR_BTN_Y && ty <= PWR_BTN_Y + PWR_BTN_H) {
+            ESP_LOGI(TAG, "Power OFF button pressed!");
+            s_poweroff_req = true;
+            settings_close(spi);
+            return;
         }
     }
 

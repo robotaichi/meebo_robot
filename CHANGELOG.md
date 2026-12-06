@@ -994,6 +994,26 @@ git checkout <タグ名>
   - v5.9 へ戻す: `git checkout release/v5.9-expressive-ui-countdown-and-singing`
   - v5.8 へ戻す: `git checkout release/v5.8-google-stt`
 
+### [Release v5.10] 2026-12-06 16:30 — 電源ON起床・眠そう電源OFF演出＆Wi-Fi／サーバー全状態のオフライン内蔵音声＆「Wi-Fi」表記統一
+- **Git タグ**: `release/v5.10-offline-voices-wakeup-shutdown-and-server-status`
+- **変更ファイル**:
+  - `firmware/main/system_voices_adpcm.h`, `firmware/main/error_voice_adpcm.h`, `firmware/main/system_voice.h`, `firmware/main/system_voice.c`, `firmware/main/CMakeLists.txt`:
+    - ずんだもん（VOICEVOX speaker=3）のオフライン内蔵音声 **全 13 種**（12kHz アンチエイリアス IMA-ADPCM、48kHz スピーカーへ厳密 4 倍線形補間＋リアルタイム RMS 口パク）を本体フラッシュへ搭載（既存 `error_voice_adpcm.h` も 12kHz 最適化しパーティション変更・NVS 消去なしで収容）
+    - **電源 ON 起床演出 (`system_voice_play_wakeup`)**：すやすや寝顔 `(◡ ◡)` からゆっくり目をぱちぱち開け、`「あーよく寝た！」` → ニコニコ笑顔で `「おはよう！」` と話して目覚めるアニメーション＋音声を実装
+    - **電源 OFF 眠そうシャットダウン演出 (`system_voice_play_shutdown`)**：徐々にまぶたが重くなってトローンと目を閉じ、`「ふぁー、ねむくなっちゃった。おやすみー」` とすやすや寝顔＋`Zzz` へ寝落ちしてから画面消灯＆安全電源 OFF する演出を実装
+  - `firmware/main/board.h`, `firmware/main/board.c`, `firmware/main/settings.h`, `firmware/main/settings.c`:
+    - AXP2101 の電源キー設定（`Reg 0x27 = 0x18`：1.5 秒長押しで `PKEY_LONG_IRQ`、8 秒強制断）と `board_poll_power_key()` / `board_power_off()`（`Reg 0x10 |= 0x01`＋ディープスリープ保護）を実装し、**側面電源ボタン約 1.5 秒長押し** または **設定パネルの赤「電源OFF」ボタン** のどちらからでも眠そうシャットダウンを実行可能に
+  - `firmware/main/wifi.c`, `firmware/main/main.c`, `firmware/main/realtime.c`:
+    - 画面表示の表記をすべて **`Wi-Fi`**（ハイフン付き・全 11 文字以内で先頭文字欠けゼロ）へ統一
+    - **Wi-Fi 全 7 状態**（`Wi-Fi接続中...` / `Wi-Fi接続完了！` / `Wi-Fi切替中...` / `Wi-Fi接続失敗` / `Wi-Fi再接続中` / `Wi-Fi再接続完了` / `Wi-Fi再接続失敗`）および **サーバー全 4 状態**（`サーバー接続中...` / `サーバー接続完了！` / `サーバー切断` / `サーバー再接続完了`）をすべて内蔵音声＆口パク・表情付きで発話するよう実装
+  - `firmware/main/display.c`, `firmware/main/audio.c`:
+    - 吹き出し描画キャンバスの共有化（+13.4KB）および `audio_spk_clear()` の無音送信省メモリ化（+12.3KB）により **内部 DRAM を約 25.7KB 解放**し、WebSocket タスク生成・TLS 接続の安定性を大幅向上
+- **検証結果**:
+  - ESP-IDF v5.2.3 クリーンビルド・CoreS3 (`/dev/ttyACM0`) フラッシュ・起床→Wi-Fi 接続→サーバー接続完了 (`core_s3_connected: true`) 確認完了
+- **ロールバック方法**:
+  - v5.10 へ戻す: `git checkout release/v5.10-offline-voices-wakeup-shutdown-and-server-status`
+  - v5.9 へ戻す: `git checkout release/v5.9-expressive-ui-countdown-and-singing`
+
 
 
 

@@ -959,15 +959,18 @@ static void draw_string_to_canvas(uint16_t canvas[24][280], int start_x, const c
     }
 }
 
+// 吹き出し内スクロール＆青字テキスト描画で共有する単一キャンバス (13.4KB DRAM節約・lcd_lock保護)
+static uint16_t s_balloon_canvas[24][280];
+
 void display_draw_scroll_text(spi_device_handle_t spi, const char *text, int scroll_px, uint16_t text_color)
 {
-    static uint16_t canvas[24][280];
+    lcd_lock();
 
     // キャンバスを白でクリア (BE: SPI DMA はメモリ順で転送)
     uint16_t bg_be = ((uint16_t)(COLOR_WHITE >> 8)) | ((uint16_t)(COLOR_WHITE << 8));
     for (int y = 0; y < 24; y++) {
         for (int x = 0; x < 280; x++) {
-            canvas[y][x] = bg_be;
+            s_balloon_canvas[y][x] = bg_be;
         }
     }
 
@@ -984,17 +987,16 @@ void display_draw_scroll_text(spi_device_handle_t spi, const char *text, int scr
 
     int start_x = 280 - scroll_px;
 
-    draw_string_to_canvas(canvas, start_x, text, text_color, COLOR_WHITE);
-    
-    lcd_lock();
+    draw_string_to_canvas(s_balloon_canvas, start_x, text, text_color, COLOR_WHITE);
+
     int win_y = BUB_Y + (BUB_H - 24) / 2; // 吹き出しの高さ BUB_H (62) の上下中央に配置
     int win_x = BUB_X + 14;               // 吹き出しの左枠線(6)+角丸カーブから十分に保護された安全な座標 (20)
     lcd_set_window(spi, win_x, win_y, win_x + 280 - 1, win_y + 24 - 1);
-    
+
     gpio_set_level(LCD_DC_PIN, 1);
     spi_transaction_t t = {
         .length = 280 * 24 * 2 * 8,
-        .tx_buffer = canvas
+        .tx_buffer = s_balloon_canvas
     };
     spi_device_polling_transmit(spi, &t);
     lcd_unlock();
@@ -1007,11 +1009,11 @@ void display_draw_balloon_colored(spi_device_handle_t spi, const char *text, uin
         return;
     }
 
-    static uint16_t canvas[24][280];
+    lcd_lock();
     uint16_t bg_be = ((uint16_t)(COLOR_WHITE >> 8)) | ((uint16_t)(COLOR_WHITE << 8));
     for (int y = 0; y < 24; y++) {
         for (int x = 0; x < 280; x++) {
-            canvas[y][x] = bg_be;
+            s_balloon_canvas[y][x] = bg_be;
         }
     }
 
@@ -1030,10 +1032,9 @@ void display_draw_balloon_colored(spi_device_handle_t spi, const char *text, uin
     // 収まる長さなら中央揃え、長い発話なら最新の末尾が見えるよう右揃えで追従（はみ出しゼロ！）
     int start_x = (text_w <= 280) ? ((280 - text_w) / 2) : (280 - text_w);
     if (char_count > 0) {
-        draw_string_to_canvas(canvas, start_x, text, text_color, COLOR_WHITE);
+        draw_string_to_canvas(s_balloon_canvas, start_x, text, text_color, COLOR_WHITE);
     }
 
-    lcd_lock();
     if (!g_balloon_active) {
         g_balloon_active = true;
         g_janken_ui_visible = false;
@@ -1061,7 +1062,7 @@ void display_draw_balloon_colored(spi_device_handle_t spi, const char *text, uin
     gpio_set_level(LCD_DC_PIN, 1);
     spi_transaction_t t = {
         .length = 280 * 24 * 2 * 8,
-        .tx_buffer = canvas
+        .tx_buffer = s_balloon_canvas
     };
     spi_device_polling_transmit(spi, &t);
     lcd_unlock();

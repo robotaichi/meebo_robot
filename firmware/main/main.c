@@ -8,6 +8,7 @@
 #include "camera.h"
 #include "realtime.h"
 #include "scheduler_edge.h"
+#include "system_voice.h"
 #include "meebo_config.h"
 #include "error_voice_adpcm.h"
 #include "nvs_flash.h"
@@ -218,12 +219,24 @@ static void robot_main_task(void *pvParameters)
     vTaskDelay(pdMS_TO_TICKS(20));
     board_es7210_init();
 
-    // ── WiFi 接続開始 (IP取得時に wifi.c 側で SNTP 時刻同期も自動起動) ──
-    ESP_LOGI(TAG, "WiFi接続を開始します...");
-    wifi_init_sta(lcd_spi);
+    // ── 電源ON 起床演出（「あーよく寝た！おはよう！」と眠そうから目を覚ます）──
+    system_voice_play_wakeup(lcd_spi);
+    // 起動時の電源ボタン押下残りをクリア
+    (void)board_poll_power_key();
+
+    // ── Wi-Fi 接続開始 (内蔵音声で接続中/完了/失敗をお知らせ・IP取得時にSNTP同期) ──
+    ESP_LOGI(TAG, "Wi-Fi 接続を開始します...");
+    esp_err_t wifi_err = wifi_init_sta(lcd_spi);
 
     // ── WebSocket リアルタイムエンジン開始 ──
     ESP_ERROR_CHECK(realtime_start());
+    if (wifi_err == ESP_OK) {
+        // バックグラウンドでサーバー接続しつつ「サーバー接続中...」を音声でお知らせ
+        system_voice_play_wifi(lcd_spi, SYS_VOICE_SRV_CONNECTING, "サーバー接続中...");
+        if (!realtime_is_connected()) {
+            display_draw_balloon(lcd_spi, NULL);
+        }
+    }
 
     ESP_LOGI(TAG, "Meebo v2 Ready! free_dram=%u free_psram=%u",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -256,8 +269,12 @@ static void robot_main_task(void *pvParameters)
     int   last_mouth_open = -1;
     int   smooth_mouth = 0;
     int   last_srv_mode = -1;
+    bool  srv_ever_connected = false;
+    bool  srv_was_connected  = false;
+    int64_t srv_disc_since_ms = 0;
     int64_t last_clock_min = -2;
     int64_t last_bat_poll_ms = 0;
+    int64_t last_pwr_poll_ms = 0;
     int     last_bat_pct  = init_bat.valid ? init_bat.pct : -99;
     bool    last_bat_chg  = init_bat.valid && init_bat.charging;
     bool    last_bat_vbus = init_bat.valid && init_bat.vbus_present;
@@ -274,6 +291,22 @@ static void robot_main_task(void *pvParameters)
         float dt = (float)(now_ms - last_loop_ms) / 1000.0f;
         if (dt < 0.0f || dt > 1.0f) dt = 0.016f;
         last_loop_ms = now_ms;
+
+        // ── 電源OFF 要求検知 (物理電源ボタン約1.5秒長押し または 設定パネル「電源OFF」) ──
+        // 「ふぁー、ねむくなっちゃった。おやすみー」と眠そうに目を閉じてから安全シャットダウン!
+        bool poweroff_req = settings_consume_poweroff_request();
+        if (!poweroff_req && now_ms > 3000 && (now_ms - last_pwr_poll_ms) >= 120) {
+            last_pwr_poll_ms = now_ms;
+            if (board_poll_power_key() == 2) {
+                poweroff_req = true;
+            }
+        }
+        if (poweroff_req) {
+            if (settings_is_open()) {
+                settings_close(lcd_spi);
+            }
+            system_voice_play_shutdown(lcd_spi);
+        }
 
         // ── マイク読み出し + 音量計算 ──
         int level = 0;
@@ -587,6 +620,44 @@ static void robot_main_task(void *pvParameters)
             if (cur_srv_mode != last_srv_mode) {
                 last_srv_mode = cur_srv_mode;
                 display_draw_server_icon(lcd_spi, cur_srv_mode);
+            }
+
+            // サーバー接続完了・切断・再接続完了のオフライン内蔵音声＆吹き出し通知
+            bool cur_srv_conn = realtime_is_connected();
+            if (cur_srv_conn) {
+                srv_disc_since_ms = 0;
+                if (!srv_was_connected) {
+                    srv_was_connected = true;
+                    if (!is_sleeping && !realtime_is_speaking() && g_state == ROBOT_STATE_IDLE) {
+                        if (!srv_ever_connected) {
+                            srv_ever_connected = true;
+                            system_voice_play_wifi(lcd_spi, SYS_VOICE_SRV_CONNECTED, "サーバー接続完了！");
+                        } else {
+                            system_voice_play_wifi(lcd_spi, SYS_VOICE_SRV_RECONNECTED, "サーバー再接続完了");
+                        }
+                        vTaskDelay(pdMS_TO_TICKS(350));
+                        display_draw_balloon(lcd_spi, NULL);
+                    } else {
+                        srv_ever_connected = true;
+                    }
+                }
+            } else {
+                if (srv_was_connected) {
+                    if (srv_disc_since_ms == 0) {
+                        srv_disc_since_ms = now_ms;
+                    } else if ((now_ms - srv_disc_since_ms) >= 1500) {
+                        srv_was_connected = false;
+                        srv_disc_since_ms = 0;
+                        // Wi-Fi 自体が切れたときは wifi.c が案内するため、Wi-Fi 接続中のサーバー切断のみ音声案内
+                        if (wifi_is_connected() && !is_sleeping && g_state != ROBOT_STATE_ERROR) {
+                            display_draw_server_icon(lcd_spi, 0);
+                            last_srv_mode = 0;
+                            system_voice_play_wifi(lcd_spi, SYS_VOICE_SRV_DISCONNECTED, "サーバー切断");
+                            vTaskDelay(pdMS_TO_TICKS(500));
+                            display_draw_balloon(lcd_spi, NULL);
+                        }
+                    }
+                }
             }
 
             // バッテリー残量＆充電ケーブル挿抜の高速ポーリング (1.5秒ごと → 抜き差しで即サンダーマーク切替)
@@ -1184,13 +1255,13 @@ static void robot_main_task(void *pvParameters)
                     }
                     const char *srv_lbl = realtime_is_cloud() ? "CLOUD" : (realtime_is_remote() ? "WSS" : "LAN");
                     if (wifi_is_connected()) {
-                        snprintf(ssid_msg, sizeof(ssid_msg), "WiFi:%s%s %s:%s",
+                        snprintf(ssid_msg, sizeof(ssid_msg), "Wi-Fi:%s%s %s:%s",
                                  wifi_get_ssid(),
                                  bat_part,
                                  srv_lbl,
                                  realtime_is_connected() ? "OK" : "NG");
                     } else {
-                        snprintf(ssid_msg, sizeof(ssid_msg), "WiFi:Offline%s", bat_part);
+                        snprintf(ssid_msg, sizeof(ssid_msg), "Wi-Fi:Offline%s", bat_part);
                     }
                     g_lip_sync_active = false;
                     display_draw_balloon(lcd_spi, "");

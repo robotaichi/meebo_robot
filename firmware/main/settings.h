@@ -9,5 +9,6 @@ bool settings_is_open(void);
 bool settings_get_handsfree(void);
 bool settings_get_sleep(void);
 void settings_set_sleep(bool sleeping);
+bool settings_consume_poweroff_request(void);
 void settings_handle_touch(spi_device_handle_t spi, int tx, int ty,
                            bool touched, bool was_touched);
