@@ -870,6 +870,27 @@ git checkout <タグ名>
   - v5.5.2 へ戻す: `git checkout release/v5.5.2-janken-right-margin-fix`
   - v5.5.1 へ戻す: `git checkout release/v5.5.1-birthday-full-sustain`
 
+### [Release v5.6] 2026-12-06 04:45 — クラッカーの真のワンショット「パーン！」物理化＆全アニメーション 30FPS 連続滑らか化
+- **Git タグ**: `release/v5.6-smooth-30fps-and-oneshot-cracker`
+- **変更ファイル**:
+  - `firmware/main/display.c`:
+    - **パーティークラッカー (`DISPLAY_SCENE_CELEBRATE`) を真のワンショット物理へ刷新**:
+      - 発射瞬間（`0..180ms`）に筒の軽い反動キック（`2px`）＋一度きりの「パーン！」破裂フラッシュ
+      - 紙テープ4本＆カラフル紙吹雪20枚が空気抵抗＋重力付き放物線で一気に打ち上がり、口元から離脱してひらひら画面外へ落ち切る（**`2.6s` 以降は再発射・ループ一切なし**。静かなクラッカーと上品に呼吸する小さな星くずの余韻のみ）
+    - **全シーン＆表情演出を 30FPS（`32ms`）＋連続 float 時間（`t_sec`）へ全面刷新**（承認済み顔デザインは 100% 維持）:
+      - 従来の `55ms` 更新×整数 `tick = now_ms / 45` のビートジャダー（数フレームごとのカクつき）を完全解消
+      - **晴れ (`SUNNY`)**: 鳥の羽ばたきを連続サイン波化＆画面端外 `-14..232` へ自然に出入り（途中ワープ解消）、太陽光の柔らかな呼吸
+      - **雪 (`SNOW`)・クリスマス (`CHRISTMAS`)**: 手前/奥の 2 層パララックス雪落下＋上品に明滅するクリスマス・イルミネーション
+      - **誕生日 (`BIRTHDAY`)**: 3D 回転幅変化付きパララックス紙吹雪＋ポンポンのきらめき
+      - **夜 (`NIGHT`)・七夕 (`TANABATA`)**: 緩急イージング付き流れ星＋滑らかな星の明滅
+      - **雨 (`RAIN`系)・雷 (`THUNDER`)・台風 (`TYPHOON`)**: 画面外から滑らかに出入りする雨粒・強風・自然な2連稲妻
+      - **気分 (`display_draw_mood`)・おやすみ (`display_draw_sleeping`)・なでなで (`display_draw_petting`)**: すべて 30FPS 化、怒りマーク💢の滑らか脈動、口笛音符♪・息ライン・`Zzz`・ハート♥の途切れゼロ連続浮遊へ改善
+- **検証結果**:
+  - ESP-IDF v5.2.3 クリーンビルド・CoreS3 (`/dev/ttyACM0`) フラッシュ・LAN 再接続 (`core_s3_connected: true`) 確認完了
+- **ロールバック方法**:
+  - v5.6 へ戻す: `git checkout release/v5.6-smooth-30fps-and-oneshot-cracker`
+  - v5.5.2 へ戻す: `git checkout release/v5.5.2-janken-right-margin-fix`
+
 
 
 
