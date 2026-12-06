@@ -16,6 +16,7 @@ bool camera_module_is_ready(void);
 // out_buf は呼び出し側で free() すること
 // 戻り値: ESP_OK で成功
 esp_err_t camera_capture_jpeg(uint8_t **out_buf, size_t *out_len, uint8_t quality);
+esp_err_t camera_capture_jpeg_ex(uint8_t **out_buf, size_t *out_len, uint8_t quality, bool drop_stale);
 
 // I2C バススキャン (診断ログ出力)
 void camera_i2c_scan(void);

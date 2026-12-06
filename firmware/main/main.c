@@ -1576,12 +1576,13 @@ static void robot_main_task(void *pvParameters)
                 static const char *const k_acchi_choices[5] = { "up", "down", "left", "right", "quit" };
                 int chosen = s_janken_pressed;
                 s_janken_pressed = -1;
-                bool is_acchi_mode = (display_get_game_ui_mode() == 1);
-                int quit_idx = is_acchi_mode ? 4 : 3;
-                const char *choice_str = is_acchi_mode
-                    ? ((chosen >= 0 && chosen < 5) ? k_acchi_choices[chosen] : "quit")
-                    : ((chosen >= 0 && chosen < 4) ? k_janken_hands[chosen]  : "quit");
-                ESP_LOGI(TAG, "Game touch button (mode=%d) -> %s", is_acchi_mode ? 1 : 0, choice_str);
+                int ui_mode = display_get_game_ui_mode();
+                int quit_idx = (ui_mode >= 2) ? 0 : ((ui_mode == 1) ? 4 : 3);
+                const char *choice_str = (ui_mode >= 2) ? "quit" :
+                    ((ui_mode == 1)
+                        ? ((chosen >= 0 && chosen < 5) ? k_acchi_choices[chosen] : "quit")
+                        : ((chosen >= 0 && chosen < 4) ? k_janken_hands[chosen]  : "quit"));
+                ESP_LOGI(TAG, "Game touch button (mode=%d) -> %s", ui_mode, choice_str);
                 if (chosen == quit_idx) {
                     g_janken_ui_active = false;
                     g_acchi_look_dir = 0;

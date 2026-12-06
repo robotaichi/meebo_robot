@@ -34,15 +34,17 @@ from games import GameManager
 from scheduler import scheduler, synthesize_chime_pcm16
 from security import SecurityGuard, WsFrameLimiter, apply_security_headers, get_client_ip
 import web_search
+from vision_engine import vision_engine, is_vision_question
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("miibo.server")
 
 # バイナリパケット種別 (CoreS3 <-> Server)
 PKT_AUDIO_UP = 0x01      # CoreS3 -> Server: 16kHz 16bit PCM (タップ録音用)
-PKT_CAMERA_FRAME = 0x02  # CoreS3 -> Server: JPEG (定期顔認識)
+PKT_CAMERA_FRAME = 0x02  # CoreS3 -> Server: JPEG (リアルタイム顔認識＆ゲーム画像処理)
 PKT_CAMERA_REG = 0x03    # CoreS3 -> Server: JPEG (顔登録)
 PKT_AUDIO_STREAM = 0x04  # CoreS3 -> Server: 16kHz 16bit PCM 常時ストリーム (Silero VAD 自動聞き取り用)
+PKT_CAMERA_SNAP = 0x05   # CoreS3 -> Server: JPEG (視覚質問「これ何？」用の即時高画質スナップ)
 PKT_AUDIO_DOWN = 0x10    # Server -> CoreS3: 16kHz 16bit PCM (TTS ストリーム)
 
 # PCM ストリーミング送信チャンクサイズ (1024B = 32ms @ 16kHz, 1 TCP パケットに必ず収まるサイズ)
@@ -70,6 +72,40 @@ class MeeboHub:
         self.games = GameManager()
         self.auto_repair_stt: bool = True
         self.sleeping: bool = False
+        self._vision_mode_cur: str = "idle"
+        self._cam_fast_sent: bool = False
+        self._snap_event: Optional[asyncio.Event] = None
+        self._snap_jpeg: Optional[bytes] = None
+
+    async def sync_camera_mode(self):
+        """ゲーム状態に応じて MediaPipe 解析モード & CoreS3 高速カメラストリームを切り替える。"""
+        vmode = self.games.get_vision_mode()
+        if vmode != self._vision_mode_cur:
+            self._vision_mode_cur = vmode
+            vision_engine.set_game_mode(vmode)
+        want_fast = (vmode != "idle")
+        if want_fast != self._cam_fast_sent:
+            self._cam_fast_sent = want_fast
+            await self.send_json({"type": "camera_mode", "mode": "fast" if want_fast else "idle"})
+
+    async def request_fresh_camera_jpeg(self, timeout: float = 0.90) -> Optional[bytes]:
+        """CoreS3 に最新カメラ静止画を即時要求し、取得できなければ直近フレームを返す。"""
+        ev = asyncio.Event()
+        self._snap_event = ev
+        self._snap_jpeg = None
+        await self.send_json({"type": "camera_snap"})
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=timeout)
+            if self._snap_jpeg:
+                return self._snap_jpeg
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            self._snap_event = None
+        # 直近 4 秒以内のカメラフレームがあればフォールバック利用
+        if self.face_rec.latest_raw_jpeg and (time.time() - self.face_rec.latest_raw_ts) <= 4.0:
+            return self.face_rec.latest_raw_jpeg
+        return self.face_rec.latest_raw_jpeg
 
     def add_log(self, role: str, text: str, metrics: dict | None = None):
         self.history.append({
@@ -278,7 +314,7 @@ class MeeboHub:
                     asyncio.to_thread(voice_id.identify, pcm_bytes, 16000),
                 )
                 stt_ms = int((time.perf_counter() - t0) * 1000)
-                active_user = vid_res.get("speaker") or config.USER_NAME
+                active_user = vid_res.get("speaker") or self.face_rec.get_active_face_name() or config.USER_NAME
                 log.info(f"WS STT ({stt_ms}ms) [{active_user} score={vid_res.get('score',0)}]: {transcript!r}")
 
                 if not transcript:
@@ -481,6 +517,7 @@ class MeeboHub:
                 game_res = await self.games.handle_turn(transcript, user_name=active_user, reading_fn=_kana_lookup)
                 now_janken_ui = self.games.is_janken_ui_active()
                 now_ui_mode = self.games.get_ui_mode()
+                await self.sync_camera_mode()
                 if now_janken_ui != was_janken_ui or now_ui_mode != was_ui_mode or game_res.meebo_hand:
                     await self.send_json({
                         "type": "janken_ui",
@@ -509,6 +546,7 @@ class MeeboHub:
                         await self.send_json(gpayload)
                         await self.send_pcm_stream(gpcm)
                         await self.send_json({"type": "speech_end"})
+                        vision_engine.reset_round_cooldown()
                         if now_janken_ui:
                             await self.send_json({
                                 "type": "janken_ui",
@@ -626,6 +664,39 @@ class MeeboHub:
                         asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
                         asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", direct_weather))
                         asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, direct_weather, active_user))
+                        return
+
+                # リアルタイム視覚質問 (「これ何？」「今何が見える？」「見て見て」等 → CoreS3 カメラ撮影＋VLM解析)
+                if is_vision_question(transcript):
+                    await self.send_json({"type": "status", "state": "thinking", "text": "カメラで見てるよ..."})
+                    snap_jpg = await self.request_fresh_camera_jpeg(timeout=0.95)
+                    face_sum = self.face_rec.get_visual_face_summary()
+                    vis_reply = await asyncio.to_thread(
+                        vision_engine.describe_camera_view,
+                        snap_jpg or b"",
+                        transcript,
+                        active_user,
+                        face_sum,
+                    )
+                    vpcm = await asyncio.to_thread(tts.synthesize_pcm16, vis_reply, False)
+                    if vpcm:
+                        vdur_ms = int(len(vpcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
+                        await self.send_json({
+                            "type": "speech_start",
+                            "text": vis_reply,
+                            "emotion": "happy",
+                            "mood": "happy",
+                            "scene": cur_scene,
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": vdur_ms,
+                        })
+                        await self.send_pcm_stream(vpcm)
+                        await self.send_json({"type": "speech_end"})
+                        total_ms = int((time.perf_counter() - t_start) * 1000)
+                        self.add_log("assistant", vis_reply, {"stt_ms": stt_ms, "total_ms": total_ms, "vision": True})
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", vis_reply))
+                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, vis_reply, active_user))
                         return
 
                 await self.send_json({"type": "status", "state": "thinking", "text": "考え中..."})
@@ -978,6 +1049,7 @@ async def lifespan(app):
         llm.generate("テスト", [], [])
     except Exception as e:
         log.warning(f"LLM warmup warning: {e}")
+    vision_engine.warmup_vlm_async()
     log.info("Warming up VOICEVOX...")
     tts.warmup()
     log.info("Fetching initial weather...")
@@ -1302,10 +1374,11 @@ async def ws_meebo(websocket: WebSocket):
 
                 elif mtype == "janken_choice":
                     hand = str(data.get("hand") or "").strip().lower()
-                    who = (voice_id.last_result or {}).get("speaker") or config.USER_NAME
+                    who = (voice_id.last_result or {}).get("speaker") or hub.face_rec.get_active_face_name() or config.USER_NAME
                     gres = hub.games.handle_janken_choice(hand, user_name=who)
                     now_janken_ui = hub.games.is_janken_ui_active()
                     now_ui_mode = hub.games.get_ui_mode()
+                    await hub.sync_camera_mode()
                     await hub.send_json({
                         "type": "janken_ui",
                         "active": now_janken_ui,
@@ -1334,6 +1407,7 @@ async def ws_meebo(websocket: WebSocket):
                             mood=gres.mood,
                             scene=gres.scene or None,
                         )
+                        vision_engine.reset_round_cooldown()
                         if now_janken_ui:
                             await hub.send_json({
                                 "type": "janken_ui",
@@ -1381,17 +1455,85 @@ async def ws_meebo(websocket: WebSocket):
                             await hub.handle_user_audio(ev_pcm, db, session_id)
                             break
 
+                elif pkt_type == PKT_CAMERA_SNAP:
+                    hub.face_rec.latest_raw_jpeg = payload
+                    hub.face_rec.latest_raw_ts = time.time()
+                    if hub._snap_event is not None:
+                        hub._snap_jpeg = payload
+                        hub._snap_event.set()
+
                 elif pkt_type == PKT_CAMERA_FRAME:
                     if hub.sleeping:
                         continue
-                    res = await asyncio.to_thread(hub.face_rec.process_frame, payload)
-                    if res.get("should_greet") and not hub.is_busy and not receiving_audio:
+                    if hub._snap_event is not None and hub._snap_jpeg is None:
+                        hub._snap_jpeg = payload
+                        hub._snap_event.set()
+
+                    # ゲーム中かつ発話後の安定区間なら MediaPipe リアルタイム手/顔向き解析を同時実行!
+                    can_game_vision = (
+                        not hub.is_busy
+                        and not receiving_audio
+                        and (time.time() - hub.last_speak_end_ts) >= 0.45
+                    )
+                    vmode = hub.games.get_vision_mode() if can_game_vision else "idle"
+                    res = await asyncio.to_thread(
+                        hub.face_rec.process_frame,
+                        payload,
+                        vmode,
+                        vision_engine,
+                    )
+
+                    # カメラ画像処理でじゃんけんの手 / あっち向いてホイの指差し・顔向きが確定!
+                    vres = res.get("vision")
+                    if vres is not None and vres.confirmed and can_game_vision:
+                        who = (
+                            hub.face_rec.get_active_face_name()
+                            or (voice_id.last_result or {}).get("speaker")
+                            or config.USER_NAME
+                        )
+                        gres = hub.games.handle_vision_input(vres.confirmed, user_name=who)
+                        if gres.handled:
+                            now_janken_ui = hub.games.is_janken_ui_active()
+                            now_ui_mode = hub.games.get_ui_mode()
+                            await hub.sync_camera_mode()
+                            await hub.send_json({
+                                "type": "janken_ui",
+                                "active": now_janken_ui,
+                                "ui_mode": now_ui_mode,
+                                "meebo_hand": gres.meebo_hand,
+                                "acchi_role": gres.acchi_role,
+                                "result": gres.janken_result,
+                            })
+                            u_txt = f"カメラ認識:{vres.confirmed}"
+                            hub.add_log("user", u_txt, {"vision_game": vmode, "hint": vres.hint})
+                            await hub.speak_text(
+                                gres.reply,
+                                emotion=gres.emotion,
+                                role="assistant",
+                                mood=gres.mood,
+                                scene=gres.scene or None,
+                            )
+                            vision_engine.reset_round_cooldown()
+                            if now_janken_ui:
+                                await hub.send_json({
+                                    "type": "janken_ui",
+                                    "active": True,
+                                    "ui_mode": now_ui_mode,
+                                    "meebo_hand": gres.meebo_hand,
+                                    "acchi_role": "",
+                                    "result": gres.janken_result,
+                                })
+                            asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, u_txt, gres.reply, who))
+                            continue
+
+                    if res.get("should_greet") and not hub.is_busy and not receiving_audio and not hub.games.is_active():
+                        greet_who = res.get("greet_name") or config.USER_NAME
                         greeting = await asyncio.to_thread(
                             llm.generate_face_greeting,
-                            config.USER_NAME,
+                            greet_who,
                             res.get("last_seen_ago"),
                         )
-                        log.info(f"Face recognized! Greeting: {greeting!r}")
+                        log.info(f"Face recognized ({greet_who})! Greeting: {greeting!r}")
                         await hub.speak_text(greeting, emotion="happy", role="face_greeting")
 
                 elif pkt_type == PKT_CAMERA_REG:
@@ -1415,6 +1557,9 @@ async def ws_meebo(websocket: WebSocket):
         stop_partial_stt()
         if hub.ws is websocket:
             hub.ws = None
+            hub._cam_fast_sent = False
+            hub._vision_mode_cur = "idle"
+            vision_engine.set_game_mode("idle")
             context_info.clear_telemetry()
         await hub.cancel_speaking()
 

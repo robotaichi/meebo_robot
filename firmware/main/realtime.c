@@ -33,15 +33,18 @@ static const char *TAG = "realtime";
 #define PKT_CAMERA_FRAME  0x02
 #define PKT_CAMERA_REG    0x03
 #define PKT_AUDIO_STREAM  0x04
+#define PKT_CAMERA_SNAP   0x05
 #define PKT_AUDIO_DOWN    0x10
+
+// リアルタイム顔認識 / ゲーム高速カメラ送信間隔 (ms)
+#define FACE_CHECK_INTERVAL_LAN_RT_MS  350   // 通常LAN: ~3 FPS リアルタイム顔認識
+#define GAME_VISION_INTERVAL_MS        110   // じゃんけん/あっち向いてホイ中: ~9 FPS 高速ストリーム!
+#define FACE_CHECK_INTERVAL_REMOTE_MS  2500  // 外出WSS: 帯域節約しつつ応答維持
 
 // NVS 保存キー (自宅 LAN 接続時に最新のお出かけ/クラウド WSS URL を自動同期)
 #define NVS_NET_NS        "meebo_net"
 #define NVS_KEY_REMOTE    "remote_ws"
 #define NVS_KEY_CLOUD     "cloud_ws"
-
-// お出かけ時 (WSS 経由) のカメラ送信間隔 (ギガ節約 & 音声帯域優先)
-#define FACE_CHECK_INTERVAL_REMOTE_MS 4500
 
 // ── main.c の表情アニメーション連携用グローバル変数 ──
 extern volatile bool    g_speaking;
@@ -152,6 +155,8 @@ static volatile bool     s_up_speech_end_pending = false;
 
 // カメラ送信制御 & バッテリー省電力フラグ
 static volatile bool     s_cam_enabled = false;
+static volatile bool     s_cam_fast_mode = false;
+static volatile bool     s_cam_snap_req = false;
 static volatile bool     s_face_reg_req = false;
 static volatile bool     s_on_battery = false;
 
@@ -486,7 +491,13 @@ static void handle_server_json(const char *json_str)
             else if (strcmp(res->valuestring, "draw") == 0 ||
                      strcmp(res->valuestring, "miss") == 0)      res_v = 3;
         }
-        int ui_mode = (um && cJSON_IsString(um) && strcmp(um->valuestring, "acchi") == 0) ? 1 : 0;
+        int ui_mode = 0;
+        if (um && cJSON_IsString(um)) {
+            if (strcmp(um->valuestring, "acchi") == 0)           ui_mode = 1;
+            else if (strcmp(um->valuestring, "cam_janken") == 0) ui_mode = 2;
+            else if (strcmp(um->valuestring, "cam_point") == 0)  ui_mode = 3;
+            else if (strcmp(um->valuestring, "cam_head") == 0)   ui_mode = 4;
+        }
         int role_v = 0;
         if (role && cJSON_IsString(role)) {
             if (strcmp(role->valuestring, "face") == 0)       role_v = 1;
@@ -495,6 +506,14 @@ static void handle_server_json(const char *json_str)
         ESP_LOGI(TAG, "Server janken_ui -> active=%d mode=%d hand=%d role=%d res=%d",
                  is_act, ui_mode, hand_v, role_v, res_v);
         push_event_ex(RT_EVENT_JANKEN_UI, "", is_act, hand_v, res_v, ui_mode, role_v);
+    } else if (strcmp(t, "camera_mode") == 0) {
+        cJSON *md = cJSON_GetObjectItem(root, "mode");
+        bool fast = (md && cJSON_IsString(md) && strcmp(md->valuestring, "fast") == 0);
+        s_cam_fast_mode = fast;
+        ESP_LOGI(TAG, "Server camera_mode -> %s", fast ? "FAST (~9fps)" : "IDLE (~3fps)");
+    } else if (strcmp(t, "camera_snap") == 0) {
+        s_cam_snap_req = true;
+        ESP_LOGI(TAG, "Server camera_snap requested");
     } else if (strcmp(t, "speech_text") == 0) {
         cJSON *tx = cJSON_GetObjectItem(root, "text");
         cJSON *du = cJSON_GetObjectItem(root, "duration_ms");
@@ -540,6 +559,8 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
         case WEBSOCKET_EVENT_DISCONNECTED:
             ESP_LOGW(TAG, "WebSocket disconnected (mode=%s)", s_using_remote ? "REMOTE" : "LAN");
             s_ws_connected = false;
+            s_cam_fast_mode = false;
+            s_cam_snap_req = false;
             if (s_stream_active && !s_stream_eos) {
                 s_stream_abort = true;
             }
@@ -1018,6 +1039,20 @@ static void realtime_cam_task(void *pv)
             continue;
         }
 
+        // 「これ何？」「今何が見える？」用の即時高画質スナップ要求 (発話・思考中でも最優先で即時撮影!)
+        if (s_cam_snap_req) {
+            s_cam_snap_req = false;
+            uint8_t *jpg = NULL;
+            size_t jpg_len = 0;
+            if (camera_capture_jpeg_ex(&jpg, &jpg_len, 82, true) == ESP_OK) {
+                ESP_LOGI(TAG, "Sending instant vision snap JPEG (%u bytes)", (unsigned)jpg_len);
+                ws_send_bin_safe(PKT_CAMERA_SNAP, jpg, jpg_len);
+                free(jpg);
+            }
+            vTaskDelay(pdMS_TO_TICKS(40));
+            continue;
+        }
+
         // 24時間クラウド接続時は顔認識なしのため定期カメラ送信を省略（電池＆外出ギガを大幅節約）
         if (s_using_cloud) {
             vTaskDelay(pdMS_TO_TICKS(300));
@@ -1025,17 +1060,21 @@ static void realtime_cam_task(void *pv)
         }
 
         int64_t now_ms = esp_timer_get_time() / 1000;
-        int64_t interval_ms = s_on_battery ? 8000 : (s_using_remote ? FACE_CHECK_INTERVAL_REMOTE_MS : FACE_CHECK_INTERVAL_MS);
+        bool fast = s_cam_fast_mode && !s_using_remote;
+        int64_t interval_ms = fast ? GAME_VISION_INTERVAL_MS :
+            (s_on_battery ? 5000 : (s_using_remote ? FACE_CHECK_INTERVAL_REMOTE_MS : FACE_CHECK_INTERVAL_LAN_RT_MS));
         if (s_cam_enabled && !g_speaking && (now_ms - last_sent_ms) >= interval_ms) {
             last_sent_ms = now_ms;
             uint8_t *jpg = NULL;
             size_t jpg_len = 0;
-            if (camera_capture_jpeg(&jpg, &jpg_len, 72) == ESP_OK) {
+            uint8_t q = fast ? 66 : 72;
+            bool drop_stale = !fast;
+            if (camera_capture_jpeg_ex(&jpg, &jpg_len, q, drop_stale) == ESP_OK) {
                 ws_send_bin_safe(PKT_CAMERA_FRAME, jpg, jpg_len);
                 free(jpg);
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(s_on_battery ? 250 : 100));
+        vTaskDelay(pdMS_TO_TICKS(fast ? 25 : (s_on_battery ? 200 : 40)));
     }
 }
 

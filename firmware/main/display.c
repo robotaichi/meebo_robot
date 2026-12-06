@@ -4266,12 +4266,34 @@ static const janken_btn_t s_acchi_btns[5] = {
 
 void display_set_game_ui_mode(int mode)
 {
-    s_game_ui_mode = (mode == 1) ? 1 : 0;
+    s_game_ui_mode = (mode >= 0 && mode <= 4) ? mode : 0;
 }
 
 int display_get_game_ui_mode(void)
 {
     return s_game_ui_mode;
+}
+
+static void draw_cam_badge_icon_in_canvas(uint16_t bg_rgb565, uint16_t accent_rgb565)
+{
+    // 32x28 可愛いカメラレンズアイコン (s_think_eye_canvas 再利用・追加DRAM 0B)
+    const int cw = 32, ch = 28;
+    uint16_t bg_be  = to_be565(bg_rgb565);
+    uint16_t acc_be = to_be565(accent_rgb565);
+    uint16_t wht_be = to_be565(COLOR_WHITE);
+    uint16_t red_be = to_be565(0xF800);
+    for (int i = 0; i < cw * ch; i++) s_think_eye_canvas[i] = bg_be;
+
+    // カメラ上部のファインダー突起 + 本体
+    canvas_rect(s_think_eye_canvas, cw, ch, 10, 3, 12, 4, wht_be);
+    canvas_rect(s_think_eye_canvas, cw, ch, 3, 7, 26, 18, wht_be);
+    canvas_rect(s_think_eye_canvas, cw, ch, 5, 9, 22, 14, bg_be);
+    // レンズリング + 中央ハイライト
+    canvas_circle(s_think_eye_canvas, cw, ch, 16, 16, 6, acc_be);
+    canvas_circle(s_think_eye_canvas, cw, ch, 16, 16, 3, bg_be);
+    canvas_circle(s_think_eye_canvas, cw, ch, 14, 14, 1, wht_be);
+    // ライブ録画中ドット (右上)
+    canvas_circle(s_think_eye_canvas, cw, ch, 24, 11, 2, red_be);
 }
 
 static void draw_acchi_arrow_in_canvas(int dir_idx, uint16_t bg_rgb565, uint16_t arrow_rgb565)
@@ -4370,8 +4392,35 @@ void display_draw_janken_ui(spi_device_handle_t spi, int pressed_idx)
 {
     lcd_lock();
     g_janken_ui_visible = true;
-    // 下部エリアをクリアしてゲームモード別のタッチボタンを描画
+    // 下部エリアをクリアしてゲームモード別のUIを描画
     display_fill_rect_internal(spi, 0, 174, LCD_WIDTH, LCD_HEIGHT - 174, COLOR_BLACK);
+
+    // モード 2/3/4: カメラ実認識プレイ用スマートバー (ボタン選択廃止・リアルタイムカメラガイド + [やめる])
+    if (s_game_ui_mode >= 2) {
+        uint16_t bg_c  = (s_game_ui_mode == 2) ? 0x016B : ((s_game_ui_mode == 3) ? 0x3160 : 0x3082);
+        uint16_t bd_c  = (s_game_ui_mode == 2) ? 0x07FF : ((s_game_ui_mode == 3) ? 0xFFE0 : 0xFB56);
+        const char *msg = (s_game_ui_mode == 2) ? "てをみせてね！" :
+                          ((s_game_ui_mode == 3) ? "ゆびでさしてね" : "かおをむけてね");
+
+        // 左側: カメラガイドカード (x=6..237, y=176..233)
+        draw_rounded_rect(spi, 6, 176, 232, 58, 12, bg_c, bd_c);
+        draw_cam_badge_icon_in_canvas(bg_c, bd_c);
+        spi_blit(spi, 16, 191, 32, 28, s_think_eye_canvas);
+        display_draw_string_utf8_scaled_internal(spi, 56, 184, "カメラでみてます", 1, bd_c, bg_c);
+        display_draw_string_utf8_scaled_internal(spi, 56, 200, msg, 2, COLOR_WHITE, bg_c);
+
+        // 右側: 1タップ「やめる」ボタン (x=244..313, y=176..233)
+        bool q_pressed = (pressed_idx == 0);
+        uint16_t q_fill = q_pressed ? 0xAD55 : 0x2945;
+        uint16_t q_bord = q_pressed ? COLOR_WHITE : 0xAD55;
+        uint16_t q_txt  = q_pressed ? COLOR_BLACK : COLOR_WHITE;
+        draw_rounded_rect(spi, 244, 176, 70, 58, 10, q_fill, q_bord);
+        draw_janken_icon_in_canvas(3, q_fill);
+        spi_blit(spi, 244 + (70 - 32) / 2, 181, 32, 30, s_think_eye_canvas);
+        display_draw_string_utf8_scaled_internal(spi, 244 + (70 - 48) / 2, 214, "やめる", 2, q_txt, q_fill);
+        lcd_unlock();
+        return;
+    }
 
     const bool is_acchi = (s_game_ui_mode == 1);
     const janken_btn_t *btns = is_acchi ? s_acchi_btns : s_janken_btns;
@@ -4429,6 +4478,13 @@ int display_janken_hit_test(int tx, int ty)
 {
     if (!g_janken_ui_visible) return -1;
     if (ty < 170) return -1;
+    if (s_game_ui_mode >= 2) {
+        // カメラプレイ中: 右側の [やめる] ボタンのみタッチ有効
+        if (tx >= 242 && tx <= 316 && ty >= 172 && ty <= 238) {
+            return 0;
+        }
+        return -1;
+    }
     const janken_btn_t *btns = (s_game_ui_mode == 1) ? s_acchi_btns : s_janken_btns;
     const int count = (s_game_ui_mode == 1) ? 5 : 4;
     for (int i = 0; i < count; i++) {

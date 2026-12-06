@@ -15,6 +15,8 @@ STT_COMPUTE_TYPE = os.environ.get("MEEBO_STT_COMPUTE_TYPE", "int8")
 
 # LLM (Ollama) — 完全無料ローカル高精度モデル gemma3:12b
 LLM_MODEL = os.environ.get("MEEBO_LLM_MODEL", "gemma3:12b")
+# 視覚認識 VLM (Ollama) — 320x240 カメラ画像を1秒台でリアルタイム理解する軽量高精度マルチモーダルモデル
+VISION_MODEL = os.environ.get("MEEBO_VISION_MODEL", "qwen2.5vl:3b")
 
 # TTS (VOICEVOX) — GPU版 (50022) を優先し、無ければ CPU版 (50021) へフォールバック
 VOICEVOX_URLS = [

@@ -147,16 +147,18 @@ bool camera_module_is_ready(void)
     return s_cam_ready;
 }
 
-esp_err_t camera_capture_jpeg(uint8_t **out_buf, size_t *out_len, uint8_t quality)
+esp_err_t camera_capture_jpeg_ex(uint8_t **out_buf, size_t *out_len, uint8_t quality, bool drop_stale)
 {
     if (!s_cam_ready || !out_buf || !out_len) return ESP_ERR_INVALID_STATE;
     *out_buf = NULL;
     *out_len = 0;
 
-    // GRAB_WHEN_EMPTY 時は古い 1 フレームを捨てて最新のフレームを取得する
-    camera_fb_t *stale = esp_camera_fb_get();
-    if (stale) {
-        esp_camera_fb_return(stale);
+    // 静止画・間欠キャプチャ時は古い 1 フレームを捨てて最新を取得。高FPS連続時はスキップして低遅延化!
+    if (drop_stale) {
+        camera_fb_t *stale = esp_camera_fb_get();
+        if (stale) {
+            esp_camera_fb_return(stale);
+        }
     }
 
     camera_fb_t *fb = esp_camera_fb_get();
@@ -174,4 +176,9 @@ esp_err_t camera_capture_jpeg(uint8_t **out_buf, size_t *out_len, uint8_t qualit
         return ESP_FAIL;
     }
     return ESP_OK;
+}
+
+esp_err_t camera_capture_jpeg(uint8_t **out_buf, size_t *out_len, uint8_t quality)
+{
+    return camera_capture_jpeg_ex(out_buf, out_len, quality, true);
 }

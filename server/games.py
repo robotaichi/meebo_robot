@@ -337,18 +337,43 @@ class GameManager:
         return self.active_game in ("janken", "acchi")
 
     def get_ui_mode(self) -> str:
+        """CoreS3 画面下部のゲームカメラガイドUIモードを返す。"""
         self._check_timeout()
-        return "acchi" if self.active_game == "acchi" else "janken"
+        if self.active_game == "janken":
+            return "cam_janken"
+        if self.active_game == "acchi":
+            return "cam_head" if self.acchi_attacker == "meebo" else "cam_point"
+        return "none"
+
+    def get_vision_mode(self) -> str:
+        """サーバー側 MediaPipe リアルタイム画像処理モードを返す。"""
+        self._check_timeout()
+        if self.active_game == "janken":
+            return "janken"
+        if self.active_game == "acchi":
+            return "acchi_head" if self.acchi_attacker == "meebo" else "acchi_point"
+        return "idle"
 
     def _build_exit_summary(self) -> str:
-        if self.acchi_attacker or (self.acchi_user_wins + self.acchi_meebo_wins) > 0:
+        if self.active_game == "acchi" or (self.acchi_user_wins + self.acchi_meebo_wins) > 0:
             total_a = self.acchi_user_wins + self.acchi_meebo_wins
             return f"あっち向いてホイ、{self.acchi_user_wins}勝{self.acchi_meebo_wins}敗！" if total_a > 0 else ""
         total = self.janken_user_wins + self.janken_meebo_wins + self.janken_draws
-        return f"{self.janken_user_wins}勝{self.janken_meebo_wins}敗！" if total > 0 else ""
+        return f"じゃんけん、{self.janken_user_wins}勝{self.janken_meebo_wins}敗！" if total > 0 else ""
+
+    def handle_vision_input(self, detected: str, user_name: str = "") -> GameResult:
+        """カメラ画像処理 (MediaPipe Hand/Face) で確定した手・指差し・顔向きを即判定する。"""
+        self._check_timeout()
+        call = f"{user_name}" if user_name else "きみ"
+        d = (detected or "").strip().lower()
+        if self.active_game == "janken" and d in (HAND_ROCK, HAND_SCISSORS, HAND_PAPER):
+            return self._play_janken_round(d, call, from_camera=True)
+        if self.active_game == "acchi" and d in DIRS:
+            return self._play_acchi_round(d, call, from_camera=True)
+        return GameResult(handled=False)
 
     def handle_janken_choice(self, hand: str, user_name: str = "") -> GameResult:
-        """CoreS3 画面下の じゃんけん(グー/チョキ/パー) / あっち向いてホイ(上下左右) / やめる タッチボタン入力を即座に確定判定する。"""
+        """CoreS3 画面下の [やめる]（または互換タッチ入力）を処理する。"""
         call = f"{user_name}" if user_name else "きみ"
         h = (hand or "").strip().lower()
         if h == "quit":
@@ -360,19 +385,10 @@ class GameManager:
                 mood="happy",
                 emotion="happy",
             )
-        if h in DIRS:
-            if self.active_game == "acchi":
-                return self._play_acchi_round(h, call)
-            return GameResult(handled=False)
-        if h in (HAND_ROCK, HAND_SCISSORS, HAND_PAPER):
-            if self.active_game != "janken":
-                keep_acchi = (self.active_game == "acchi")
-                if not keep_acchi:
-                    self.reset()
-                self.active_game = "janken"
-                if keep_acchi:
-                    self.acchi_attacker = "pending"
-            return self._play_janken_round(h, call)
+        if h in DIRS and self.active_game == "acchi":
+            return self._play_acchi_round(h, call, from_camera=False)
+        if h in (HAND_ROCK, HAND_SCISSORS, HAND_PAPER) and self.active_game == "janken":
+            return self._play_janken_round(h, call, from_camera=False)
         return GameResult(handled=False)
 
     async def handle_turn(
@@ -415,26 +431,27 @@ class GameManager:
                     emotion="happy",
                 )
 
-        # ── 1.5 あっち向いてホイの方向入力中は「あっち向いてホイ上！」をリセットせず方向判定！ ──
+        # ── 1.5 あっち向いてホイ実行中の処理 (じゃんけんとは完全独立!) ──
         if self.active_game == "acchi":
-            return self._handle_acchi_turn(t, call)
+            # 途中で「じゃんけんしよう」と言われたらじゃんけんへ切り替え
+            if any(k in hira for k in ("じゃんけん", "最初はぐー", "さいしょはぐー")):
+                pass
+            else:
+                return self._handle_acchi_turn(t, call)
 
-        # ── 2. 新規ゲーム開始トリガー判定 ──
+        # ── 2. 新規ゲーム開始トリガー判定 (じゃんけん & あっち向いてホイは完全独立!) ──
         if any(k in hira for k in ("あっちむいて", "あっち向いて")):
             self.reset()
-            self.active_game = "janken"
-            self.acchi_attacker = "pending"
+            self.active_game = "acchi"
+            self.acchi_attacker = "user"  # 最初はユーザーが指差し→次はミーボが指差しで交互に対戦!
             self.last_activity = time.time()
-            # 同じ発話にすでにじゃんけんの手が含まれていれば即判定 (例: 「あっち向いてホイしよう、じゃんけんパー」)
-            hand = parse_janken_hand(t)
-            if hand and (
-                not any(k in hira for k in ("最初はぐー", "さいしょはぐー"))
-                or hand in (HAND_SCISSORS, HAND_PAPER)
-            ):
-                return self._play_janken_round(hand, call)
+            # 同じ発話に方向が含まれていれば即判定 (例: 「あっち向いてホイ上！」)
+            udir = parse_direction(t)
+            if udir:
+                return self._play_acchi_round(udir, call, from_camera=False)
             return GameResult(
                 handled=True,
-                reply="いいよ、あっち向いてホイしよう！まずはじゃんけん、ぽん！",
+                reply=f"いいよ、あっち向いてホイしよう！まずは{call}がカメラに指をさしてね！あっち向いて、ホイ！",
                 mood="happy",
                 emotion="happy",
             )
@@ -449,10 +466,10 @@ class GameManager:
             if hand and not any(k in hira for k in ("最初はぐー", "さいしょはぐー")) or (
                 hand in (HAND_SCISSORS, HAND_PAPER)
             ):
-                return self._play_janken_round(hand, call)
+                return self._play_janken_round(hand, call, from_camera=False)
             return GameResult(
                 handled=True,
-                reply="じゃんけん、ぽん！",
+                reply="いいよ、じゃんけんしよう！カメラに手を出してね！じゃんけん、ぽん！",
                 mood="happy",
                 emotion="happy",
             )
@@ -506,19 +523,19 @@ class GameManager:
             mood="normal",
         )
 
-    def _play_janken_round(self, user_hand: str, call: str) -> GameResult:
+    def _play_janken_round(self, user_hand: str, call: str, from_camera: bool = False) -> GameResult:
         self.last_activity = time.time()
         meebo_hand = random.choice(ALL_HANDS)
         res = judge_janken(user_hand, meebo_hand)
         u_ja = HAND_JA[user_hand]
         m_ja = HAND_JA[meebo_hand]
-        log.info("Janken round: user=%s meebo=%s -> %s", u_ja, m_ja, res)
+        log.info("Janken round (cam=%s): user=%s meebo=%s -> %s", from_camera, u_ja, m_ja, res)
 
         if res == "draw":
             self.janken_draws += 1
             return GameResult(
                 handled=True,
-                reply="あいこでしょ！",
+                reply=f"{u_ja}同士であいこでしょ！もう一回カメラに手を出してね！",
                 mood="normal",
                 emotion="normal",
                 meebo_hand=meebo_hand,
@@ -526,20 +543,9 @@ class GameManager:
             )
         elif res == "user_win":
             self.janken_user_wins += 1
-            if self.acchi_attacker == "pending":
-                self.active_game = "acchi"
-                self.acchi_attacker = "user"
-                return GameResult(
-                    handled=True,
-                    reply=f"{call}の勝ち！指さしてね、あっち向いてホイ！",
-                    mood="happy",
-                    emotion="happy",
-                    meebo_hand=meebo_hand,
-                    janken_result="user_win",
-                )
             return GameResult(
                 handled=True,
-                reply=f"{call}の勝ち！すごい！",
+                reply=f"{u_ja}だね！ミーボは{m_ja}、{call}の勝ち！すごい！次はじゃんけん、ぽん！",
                 mood="happy",
                 scene="celebrate",
                 emotion="happy",
@@ -548,45 +554,40 @@ class GameManager:
             )
         else:
             self.janken_meebo_wins += 1
-            if self.acchi_attacker == "pending":
-                self.active_game = "acchi"
-                self.acchi_attacker = "meebo"
-                return GameResult(
-                    handled=True,
-                    reply="ミーボの勝ち！避けてね、あっち向いてホイ！",
-                    mood="happy",
-                    emotion="happy",
-                    meebo_hand=meebo_hand,
-                    janken_result="meebo_win",
-                )
             return GameResult(
                 handled=True,
-                reply="やったー、ミーボの勝ち！",
+                reply=f"{u_ja}だね！ミーボは{m_ja}、やったーミーボの勝ち！次はじゃんけん、ぽん！",
                 mood="happy",
                 emotion="happy",
                 meebo_hand=meebo_hand,
                 janken_result="meebo_win",
             )
 
-    def _play_acchi_round(self, user_dir: str, call: str) -> GameResult:
+    def _play_acchi_round(self, user_dir: str, call: str, from_camera: bool = False) -> GameResult:
         self.last_activity = time.time()
         meebo_dir = random.choice(DIRS)
         u_ja = DIR_JA[user_dir]
         m_ja = DIR_JA[meebo_dir]
         attacker = self.acchi_attacker or "user"
         acchi_role = "face" if attacker == "user" else "point"
-        log.info("Acchi round: attacker=%s user=%s meebo=%s", attacker, u_ja, m_ja)
+        log.info("Acchi round (cam=%s): attacker=%s user=%s meebo=%s", from_camera, attacker, u_ja, m_ja)
 
-        # 判定後は次の勝負へすぐ進めるようじゃんけん待機に戻す
-        self.active_game = "janken"
-        self.acchi_attacker = "pending"
+        # 独立したあっち向いてホイのまま、攻守を交互に交代してテンポよく対戦!
+        self.active_game = "acchi"
+        next_attacker = "meebo" if attacker == "user" else "user"
+        self.acchi_attacker = next_attacker
+        next_cue = (
+            "次はミーボが指さすよ、カメラの前で顔を向けてね！"
+            if next_attacker == "meebo"
+            else f"次は{call}がカメラに指をさしてね！"
+        )
 
         if user_dir == meebo_dir:
             if attacker == "user":
                 self.acchi_user_wins += 1
                 return GameResult(
                     handled=True,
-                    reply=f"あっち向いてホイ！あーっ、ミーボも{m_ja}を向いちゃった！{call}の勝ちだよ、すごい！次はじゃんけんぽん！",
+                    reply=f"あっち向いてホイ！{u_ja}を指したね、ミーボも{m_ja}を向いちゃった！{call}の勝ち！{next_cue}",
                     mood="happy",
                     scene="celebrate",
                     emotion="happy",
@@ -598,7 +599,7 @@ class GameManager:
                 self.acchi_meebo_wins += 1
                 return GameResult(
                     handled=True,
-                    reply=f"あっち向いてホイ！ミーボも{m_ja}を指したよ！やったー、ミーボの勝ち！次はじゃんけんぽん！",
+                    reply=f"あっち向いてホイ！{u_ja}を向いたね、ミーボも{m_ja}を指したよ！やったーミーボの勝ち！{next_cue}",
                     mood="happy",
                     emotion="happy",
                     meebo_hand=meebo_dir,
@@ -609,7 +610,7 @@ class GameManager:
             if attacker == "user":
                 return GameResult(
                     handled=True,
-                    reply=f"あっち向いてホイ！ミーボは{m_ja}を向いたよ、セーフ！もう一回じゃんけんぽん！",
+                    reply=f"あっち向いてホイ！{u_ja}を指したね、ミーボは{m_ja}を向いたよ、セーフ！{next_cue}",
                     mood="happy",
                     emotion="happy",
                     meebo_hand=meebo_dir,
@@ -619,7 +620,7 @@ class GameManager:
             else:
                 return GameResult(
                     handled=True,
-                    reply=f"あっち向いてホイ！ミーボは{m_ja}を指したけどかわされちゃった！もう一回じゃんけんぽん！",
+                    reply=f"あっち向いてホイ！{u_ja}を向いたね、ミーボは{m_ja}を指したからセーフ！{next_cue}",
                     mood="normal",
                     emotion="normal",
                     meebo_hand=meebo_dir,
@@ -631,17 +632,40 @@ class GameManager:
         self.last_activity = time.time()
         user_dir = parse_direction(text)
         if user_dir:
-            return self._play_acchi_round(user_dir, call)
+            return self._play_acchi_round(user_dir, call, from_camera=False)
+        # 攻守の希望があれば切替
+        if any(k in text for k in ("ミーボが指", "そっちが指", "攻撃して", "さして")):
+            self.acchi_attacker = "meebo"
+            return GameResult(
+                handled=True,
+                reply="いいよ、ミーボが指さすね！カメラの前で顔を向けて避けてね、あっち向いてホイ！",
+                mood="happy",
+                emotion="happy",
+            )
+        if any(k in text for k in ("僕が指", "私が指", "こっちが指", "指さす")):
+            self.acchi_attacker = "user"
+            return GameResult(
+                handled=True,
+                reply=f"いいよ、{call}がカメラに指をさしてね！あっち向いてホイ！",
+                mood="happy",
+                emotion="happy",
+            )
         # ゲームと無関係な話題なら自動で終了して通常会話へ通す
         if any(k in text for k in (
             "天気", "何時", "何日", "歌", "ニュース", "バッテリー", "充電", "おやすみ", "お祝い",
             "サーバー", "つなが", "接続", "Wi-Fi", "ワイファイ", "教えて", "どう", "？", "?",
+            "これ何", "何が見え", "見て見て",
         )):
             self.reset()
             return GameResult(handled=False)
+        prompt = (
+            "カメラの前で顔を上下左右に動かしてね！"
+            if self.acchi_attacker == "meebo"
+            else "カメラに向けて上下左右に指をさしてね！"
+        )
         return GameResult(
             handled=True,
-            reply="上、下、左、右のどれか言ってね！",
+            reply=prompt,
             mood="normal",
         )
 

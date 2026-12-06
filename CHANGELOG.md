@@ -1193,6 +1193,35 @@ git checkout <タグ名>
   - v5.17 へ戻す: `git checkout release/v5.17-cute-websearch-face-no-normal-flash-and-text-fix`
   - v5.16 へ戻す: `git checkout release/v5.16-acchi-muite-hoi-ui-and-anim`
 
+### [Release v6.0] 2026-12-06 — リアルタイム視覚獲得・カメラ実認識じゃんけん＆独立あっち向いてホイ・高速顔認識
+- **Git タグ**: `release/v6.0-realtime-vision-camera-games-and-vlm`
+- **背景・ユーザー要望**:
+  - 「じゃんけんとあっち向いてホイは独立したゲームとしてください。」
+  - 「あっち向いてホイとじゃんけんは今はボタンですが、リアルタイムに優れた画像処理でカメラを実際に使って見て向きや手を認識して判別するようにしてください。」
+  - 「顔認識についてもリアルタイムに優れたものにしてください。これによりカメラでミーボが視覚情報を見るということもできるようにして視覚も獲得するようにしましょう」
+- **主な変更内容**:
+  - `server/vision_engine.py`（新規）, `server/config.py`:
+    - **MediaPipe 21点 3D HandLandmarker (~18ms/frame)** によるリアルタイムじゃんけん手認識（グー/チョキ/パー：回転・距離不変の指伸展＆関節角判定＋3フレーム安定化）と、対面座標補正済みのリアルタイム指差し方向認識（上/下/左/右）。
+    - **MediaPipe 478点 3D FaceLandmarker + 変換行列 (~2.4ms/frame)** によるリアルタイム 3D 顔向き認識（Yaw/Pitch 自動正面キャリブレーション＋上/下/左/右判定）。
+    - **マルチモーダル視覚認識 VLM (`qwen2.5vl:3b` 100% GPU・ウォーム時 0.27〜0.46 秒応答)**: 「これ何？」「今何が見える？」「見て見て！」「どんな服着てる？」等の視覚質問を自動判定し、CoreS3 から即時撮影した最新映像を解析してミーボらしい可愛い日本語で回答（起動時バックグラウンド事前ウォームアップ付き）。
+  - `server/face_rec.py`:
+    - **リアルタイム顔認識の大幅高速・高精度化**: 複数テンプレートの L2 正規化行列＋セントロイド融合（NumPy 内積）、EMA スコア平滑化＋ヒステリシス（角度ブレでのチラつき防止）、暗所限定 CLAHE（通常照度で約2倍高速化）、複数ユーザー個別在席管理＆名前呼び挨拶、ライブ FPS・手骨格・指差し矢印・顔向きベクトル HUD オーバーレイを追加（`FaceRec + MediaPipe` 合計平均 `18.9ms/frame`）。
+  - `server/games.py`, `server/main.py`:
+    - **じゃんけん と あっち向いてホイ を完全独立ゲーム化**:
+      - 「じゃんけんしよう」→ 純粋なじゃんけん（カメラで手を認識し、結果と次のじゃんけんへ継続）。
+      - 「あっち向いてホイしよう」→ じゃんけんを挟まず即あっち向いてホイ開始！ユーザー攻撃（カメラに指差し→ミーボが顔を向ける）とミーボ攻撃（ミーボが指差し→カメラの前で顔を動かして避ける）を毎ラウンド交互に対戦（音声フォールバックも併用可能）。
+    - ゲーム中は自動で CoreS3 カメラを高速モードへ切り替え、確定フレーム到着時に即判定＆発話。
+    - `PKT_CAMERA_SNAP (0x05)` / `{"type": "camera_snap"}` による即時高画質スナップ撮影＆視覚 Q&A パイプラインを統合。
+  - `firmware/main/camera.h/.c`, `firmware/main/realtime.c`, `firmware/main/display.c`, `firmware/main/main.c`:
+    - `camera_capture_jpeg_ex(..., drop_stale)` を追加し、通常 LAN 顔認識を `1500ms → 350ms (~3 FPS)` へ高速化、ゲーム中は `110ms (~9 FPS)` 高速ストリームへ自動切替、さらに視覚質問時は発話・思考中でも最優先で即時スナップ送信。
+    - 画面下 UI をボタン羅列から **カメラライブガイドバー**（`カメラでみてます` ＋ `てをみせてね！` / `ゆびでさしてね` / `かおをむけてね` ＋ 1タップ `やめる`）へ刷新（追加 DRAM 0B）。
+- **検証結果**:
+  - `vision_engine.py` / `face_rec.py` / `games.py` / `main.py` 総合単体テスト全件パス（じゃんけん手 3 種・指差し 4 方向・3D 顔向き 4 方向・視覚質問判定・実 CoreS3 画像での `18.9ms/frame` 計測・実 VLM 応答・独立ゲーム状態遷移）。
+  - ESP-IDF v5.2.3 クリーンビルド（`meebot-fw.bin` `0x1700c0` bytes / `0x6f40` = 28.5KB free、警告・エラー 0 件）、CoreS3 (`/dev/ttyACM0`) フラッシュ、サーバー再起動、`core_s3_connected: true` 確認。
+- **ロールバック方法**:
+  - v6.0 へ戻す: `git checkout release/v6.0-realtime-vision-camera-games-and-vlm`
+  - v5.17 へ戻す: `git checkout release/v5.17-cute-websearch-face-no-normal-flash-and-text-fix`
+
 
 
 
