@@ -842,7 +842,7 @@ def _build_sheets_status_rows() -> list[tuple[str, str]]:
         ("登録済み声紋", v_profs),
         ("顔認識状態", f"{fr.get('recognized_name') or 'なし'} / {'在席中' if fr.get('present') else '不在'} (登録: {f_profs})"),
         ("VAD 感度 / 音声補完", f"人声確率 {hub.vad.prob_start} / 最小RMS {hub.vad.min_speech_rms} / 自動補完 {'ON' if hub.auto_repair_stt else 'OFF'}"),
-        ("LLM / TTS", f"{config.LLM_MODEL} / {tts.get_active_voicevox_url()}"),
+        ("STT / LLM / TTS", f"{stt.get_status()['engine']} / {config.LLM_MODEL} / {tts.get_active_voicevox_url()}"),
         ("お出かけ管理URL", tunnel.get_remote_dashboard_url() or "待機中"),
     ]
 
@@ -916,7 +916,7 @@ async def _execute_sheets_commands(commands: list[dict]):
 
 @asynccontextmanager
 async def lifespan(app):
-    log.info("Warming up Whisper (CUDA)...")
+    log.info(f"Initializing STT: {stt.get_status()['engine']} (offline_fallback={config.STT_FALLBACK_WHISPER})...")
     stt.transcribe_pcm16(_make_silent_pcm(1.0), 16000)
     log.info(f"Warming up LLM ({config.LLM_MODEL})...")
     try:
@@ -1063,6 +1063,7 @@ def health():
         "session_id": session_id,
         "core_s3_connected": hub.ws is not None,
         "voicevox_url": tts.get_active_voicevox_url(),
+        "stt_engine": stt.get_status()["engine"],
         "llm_model": config.LLM_MODEL,
         "remote_base_url": tunnel.get_remote_base_url(),
         "cloud_ws_configured": bool(_get_cloud_ws_url()),
@@ -1299,6 +1300,7 @@ def api_status():
         "is_busy": hub.is_busy,
         "sleeping": hub.sleeping,
         "voicevox_url": tts.get_active_voicevox_url(),
+        "stt_engine": stt.get_status()["engine"],
         "llm_model": config.LLM_MODEL,
         "user_name": config.USER_NAME,
         "robot_name": config.ROBOT_NAME,

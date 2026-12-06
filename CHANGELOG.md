@@ -949,6 +949,28 @@ git checkout <タグ名>
   - v5.7.1 へ戻す: `git checkout release/v5.7.1-single-food-eating`
   - v5.7 へ戻す: `git checkout release/v5.7-eating-animation-and-food-icons`
 
+### [Release v5.8] 2026-12-06 15:46 — 音声認識エンジンを Google 無料音声認識（Google Speech Recognition / `ja-JP`）へ置き換え
+- **Git タグ**: `release/v5.8-google-stt`
+- **変更ファイル**:
+  - `server/config.py`, `server/requirements.txt`:
+    - `STT_ENGINE = "google"`（`MEEBO_STT_ENGINE` で切替可）、`STT_LANGUAGE = "ja-JP"`、`STT_GOOGLE_TIMEOUT = 8.0`、`STT_FALLBACK_WHISPER = True` を追加
+    - `SpeechRecognition` を依存パッケージへ追加（API キー不要・完全無料）
+  - `server/stt.py`:
+    - 標準 STT を `faster-whisper` から **Google Speech Recognition（Google Web Speech API / `ja-JP`）** へ全面置き換え
+    - 起動時に Whisper をロードしないため **GPU VRAM 約 450MB を節約**（`gemma3:12b` + GPU VOICEVOX の安定性向上）、無音時の Whisper ハルシネーション（「ご視聴ありがとうございました」等）も解消
+    - CoreS3 ES7210 マイク向けの自動ゲイン正規化（最大 28 倍・ピーク 75%）＋前後 120ms 無音パディング（語頭・語尾の子音欠け防止）を実装
+    - Google 認識の複数候補（N-best `show_all=True`）からミーボ固有語彙・曲名・コマンド語彙を優先選択する `_select_best_alternative()` と、英語固有名詞（`Snow Man` / `Mrs. GREEN APPLE` 等）のスペースを保持しつつ日本語間の不要スペースを除去する `_normalize_ja_spaces()` を実装
+    - 既存の `stt_corrections.json` および Google スプレッドシートの「言い間違い辞書」動的同期を継続適用
+    - 万一のネット障害・タイムアウト時のみ 1 回リトライ後にローカル CPU 版 `faster-whisper` へ自動フォールバック（VRAM 消費ゼロ）
+  - `server/main.py`:
+    - `/health`、`/api/status`、起動ログ、Google スプレッドシートステータス欄に現在の STT エンジン（`Google Speech Recognition (ja-JP)`）を表示
+- **検証結果**:
+  - VOICEVOX 日本語音声テスト（標準 6 文＋10.4 秒長文＋CoreS3 微小マイク 4% 音量再現 4 文）で **全件 100% 正確に認識**、`whisper_loaded: False` を確認
+  - ローカルサーバー再起動・`/health` にて `"stt_engine": "Google Speech Recognition (ja-JP)"` 稼働確認完了
+- **ロールバック方法**:
+  - v5.8 へ戻す: `git checkout release/v5.8-google-stt`
+  - v5.7.1 へ戻す: `git checkout release/v5.7.1-single-food-eating`
+
 
 
 

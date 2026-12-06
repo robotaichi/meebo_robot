@@ -4,7 +4,12 @@ import os
 USER_NAME  = os.environ.get("MEEBO_USER_NAME", "たいち")      # ユーザーの名前
 ROBOT_NAME = os.environ.get("MEEBO_ROBOT_NAME", "ミーボ")     # ロボットの名前
 
-# STT (faster-whisper CUDA int8 — small で省VRAM・約100ms超高速認識＋OOM時CPU自動フォールバック)
+# STT — Google 音声認識 (無料 Google Web Speech API / ja-JP) を標準採用
+# ネット障害時のみ CPU 版 faster-whisper へ自動フォールバック (VRAM 消費ゼロ)
+STT_ENGINE = os.environ.get("MEEBO_STT_ENGINE", "google")  # "google" | "whisper"
+STT_LANGUAGE = os.environ.get("MEEBO_STT_LANGUAGE", "ja-JP")
+STT_GOOGLE_TIMEOUT = float(os.environ.get("MEEBO_STT_GOOGLE_TIMEOUT", "8.0"))
+STT_FALLBACK_WHISPER = os.environ.get("MEEBO_STT_FALLBACK_WHISPER", "1").lower() not in ("0", "false", "off", "no")
 STT_MODEL = os.environ.get("MEEBO_STT_MODEL", "small")
 STT_COMPUTE_TYPE = os.environ.get("MEEBO_STT_COMPUTE_TYPE", "int8")
 
