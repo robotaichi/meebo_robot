@@ -1103,6 +1103,27 @@ git checkout <タグ名>
   - v5.13.2 へ戻す: `git checkout release/v5.13.2-disconnect-balloon-fix`
   - v5.13.1 へ戻す: `git checkout release/v5.13.1-jingle-bells-crisp-pacing`
 
+### [Release v5.14] 2026-12-06 20:30 — 歌唱中の音符アニメ＆ピンク歌詞表示・いきものがかり2曲の原曲進行修正・ネット検索アナウンス＆地球儀/虫眼鏡アニメーション追加
+- **Git タグ**: `release/v5.14-singing-notes-websearch-anim-and-ikimono-fix`
+- **変更ファイル**:
+  - `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/main.c`:
+    - **歌唱中の音符アニメーション (`display_draw_singing_notes`) & ピンク歌詞色 (`COLOR_SING_PINK = 0xC8AD`)**:
+      - 「♪」付き歌唱中、白吹き出し内の歌詞を黒ではなく視認性の高い鮮やかなベリーピンクで表示
+      - 左右サイドマージン（`x=4..51`, `x=268..315`, `y=66..137`）にカラフルな 8 分音符（♪）・連桁音符（♫）・ミニ星がふわふわ舞い上がるアニメーションを追加（クリスマス雪・誕生日紙吹雪などのシーン中は 1 パス合成、追加 DRAM 0 バイト）
+    - **インターネット検索中アニメーション (`display_draw_web_search` / `ROBOT_STATE_WEB_SEARCH`)**:
+      - ネット検索実行中、左サイドに**回転する地球儀（🌐）＋電波パルス**、右サイドに**ウェブ行の上を周回スキャンする虫眼鏡（🔍）**、中央に**左右へキョロキョロ読む青い瞳＋連動ほっぺた＋口パク**を表示（追加 DRAM 0 バイト）
+  - `firmware/main/realtime.h`, `firmware/main/realtime.c`, `server/main.py`:
+    - ネット検索が必要な質問を検知したら、裏で検索を並列開始しつつ **「インターネットで調べてみるね！」** と音声アナウンス（キャッシュ高速再生）＋ `type: "web_search"` イベントを送信して専用アニメーションを表示するよう実装（検索完了後に本回答を途切れず再生）
+  - `server/singer.py`:
+    - いきものがかり「ありがとう」（原曲キー C major: `C-E7-Am7-Gm7-C7-F-C/E-Dm7-G7-C` 進行・E7 の導音 `G#4` 再現）および「気まぐれロマンティック」（原曲王道進行 `FM7-G/F-Em7-Am7-Dm7-G-C` 準拠）のサビメロディを原曲和声・リズムへ全面修正
+- **検証結果**:
+  - いきものがかり2曲の拍数厳密一致・VOICEVOX実合成確認（「ありがとう」19.48秒 /「気まぐれロマンティック」12.30秒）
+  - ESP-IDF v5.2.3 クリーンビルド（空き 34.0KB）・CoreS3 (`/dev/ttyACM0`) フラッシュ・サーバー再起動・`core_s3_connected: true` 確認
+- **ロールバック方法**:
+  - v5.14 へ戻す: `git checkout release/v5.14-singing-notes-websearch-anim-and-ikimono-fix`
+  - v5.13.2 へ戻す: `git checkout release/v5.13.2-disconnect-balloon-fix`
+
+
 
 
 

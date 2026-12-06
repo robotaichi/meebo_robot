@@ -658,20 +658,34 @@ class MeeboHub:
                     + mood_scene.build_mood_prompt()
                 )
 
-                # 知らない情報・映画公開情報・最新ニュースなどは自動でネット検索してコンテキストに注入
+                # 知らない情報・映画公開情報・最新ニュースなどは「インターネットで調べてみるね！」と一言伝えて
+                # 専用アニメーションを表示しつつ、裏で並列ネット検索を実行してコンテキストに注入する
                 if web_search.should_search(transcript):
-                    await self.send_json({"type": "status", "state": "thinking", "text": "しらべてるよ..."})
+                    search_task = asyncio.create_task(asyncio.to_thread(web_search.search_for_context, transcript))
+                    cue_text = "インターネットで調べてみるね！"
+                    cue_pcm = await asyncio.to_thread(tts.synthesize_pcm16, cue_text, True)
+                    cue_t0 = time.perf_counter()
+                    cue_dur_s = (len(cue_pcm) / (config.TTS_SAMPLE_RATE * 2)) if cue_pcm else 0.0
+                    await self.send_json({
+                        "type": "web_search",
+                        "text": "ネットでしらべてるよ...",
+                        "sample_rate": config.TTS_SAMPLE_RATE,
+                    })
+                    if cue_pcm:
+                        await self.send_pcm_stream(cue_pcm)
+                        await self.send_json({"type": "web_search_audio_end"})
                     try:
-                        web_ctx = await asyncio.wait_for(
-                            asyncio.to_thread(web_search.search_for_context, transcript),
-                            timeout=3.8,
-                        )
+                        web_ctx = await asyncio.wait_for(search_task, timeout=3.8)
                         if web_ctx:
                             live_ctx = live_ctx + "\n\n" + web_ctx
                     except asyncio.TimeoutError:
                         log.warning("Web search timed out (>3.8s), proceeding with local context")
                     except Exception as e:
                         log.warning(f"Web search failed: {e}")
+                    # キャッシュヒット等で検索が超高速完了しても「調べてみるね！」が途中で切れないよう保護
+                    rem_cue = (cue_dur_s + 0.12) - (time.perf_counter() - cue_t0)
+                    if rem_cue > 0.05:
+                        await asyncio.sleep(min(rem_cue, 2.0))
 
                 # LLM ストリーミング + 文ごとの即 TTS 合成パイプライン
                 t_llm = time.perf_counter()

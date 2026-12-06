@@ -31,6 +31,7 @@ typedef enum {
     ROBOT_STATE_LISTENING_AUTO,    // サーバー側 Silero VAD による自動聞き取り中
     ROBOT_STATE_RECORDING,         // タップによる手動録音中
     ROBOT_STATE_THINKING_GEMINI,
+    ROBOT_STATE_WEB_SEARCH,        // インターネット検索中（地球儀🌐＆虫眼鏡🔍アニメーション）
     ROBOT_STATE_THINKING_VOICEVOX, // 発話中 (既存ステート名を維持)
     ROBOT_STATE_ERROR
 } robot_state_t;
@@ -530,6 +531,22 @@ static void robot_main_task(void *pvParameters)
                         g_status_is_blue = false;
                     }
                 }
+            } else if (ev.type == RT_EVENT_WEB_SEARCH) {
+                if (g_state != ROBOT_STATE_RECORDING) {
+                    display_draw_rec_indicator(lcd_spi, false);
+                    display_clear_thinking(lcd_spi);
+                    display_clear_listening(lcd_spi);
+                    display_clear_singing_notes(lcd_spi);
+                    blue_caption_reset();
+                    g_listening_has_text = false;
+                    g_status_is_blue = false;
+                    g_state = ROBOT_STATE_WEB_SEARCH;
+                    thinking_start_ms = now_ms;
+                    if (!settings_is_open()) {
+                        const char *wtxt = ev.text[0] ? ev.text : "ネットでしらべてるよ...";
+                        display_draw_balloon_colored(lcd_spi, wtxt, COLOR_LISTEN_BLUE);
+                    }
+                }
             } else if (ev.type == RT_EVENT_SPEECH_START) {
                 // 顔認識の「おかえり！」プッシュ挨拶や会話返答の開始
                 if (settings_is_open()) {
@@ -928,9 +945,10 @@ static void robot_main_task(void *pvParameters)
             if (g_state != ROBOT_STATE_LISTENING_AUTO && g_state != ROBOT_STATE_RECORDING) {
                 display_clear_listening(lcd_spi);
             }
-            // 考え中・聞き取り中・エラー時は気分目の上書きを一時解除して専用アニメを優先
+            // 考え中・聞き取り中・ネット検索中・エラー時は気分目の上書きを一時解除して専用アニメを優先
             if (g_state == ROBOT_STATE_THINKING_GEMINI || g_state == ROBOT_STATE_LISTENING_AUTO ||
-                g_state == ROBOT_STATE_RECORDING || g_state == ROBOT_STATE_ERROR) {
+                g_state == ROBOT_STATE_RECORDING || g_state == ROBOT_STATE_WEB_SEARCH ||
+                g_state == ROBOT_STATE_ERROR) {
                 display_clear_mood(lcd_spi);
             }
             // イベント・天気・時間帯シーン演出 (IDLE / 発話中に背景＆演出を描画)
@@ -941,7 +959,7 @@ static void robot_main_task(void *pvParameters)
 
             // 吹き出し表示中のリアルタイム口パク (実音声 RMS + スムージング)
             int target_mouth = 0;
-            if (g_balloon_active && g_lip_sync_active && g_speaking) {
+            if (g_balloon_active && (g_lip_sync_active || g_state == ROBOT_STATE_WEB_SEARCH) && g_speaking) {
                 target_mouth = g_mouth_open_pct;
                 // 話している間は最小限の動きも保って可愛く
                 if (target_mouth < 15) {
@@ -981,6 +999,12 @@ static void robot_main_task(void *pvParameters)
             if (g_state != ROBOT_STATE_ERROR) {
                 err_start_ms = 0;
             }
+            if (g_state != ROBOT_STATE_THINKING_VOICEVOX) {
+                display_clear_singing_notes(lcd_spi);
+            }
+            if (g_state != ROBOT_STATE_WEB_SEARCH) {
+                display_clear_web_search(lcd_spi);
+            }
 
             // ── 状態別アニメーション ──
             if (g_state == ROBOT_STATE_THINKING_GEMINI) {
@@ -1004,6 +1028,19 @@ static void robot_main_task(void *pvParameters)
                     g_error_msg[sizeof(g_error_msg) - 1] = '\0';
                     err_start_ms = 0;
                     g_state = ROBOT_STATE_ERROR;
+                }
+            }
+            else if (g_state == ROBOT_STATE_WEB_SEARCH) {
+                // インターネット検索中アニメーション (回転地球儀🌐 + スキャン虫眼鏡🔍 + キョロキョロ読む目 + 口パク)
+                int ws_mouth = realtime_is_speaking() ? smooth_mouth : -1;
+                display_draw_web_search(lcd_spi, now_ms, ws_mouth);
+
+                // サーバー応答タイムアウト保護 (18秒)
+                if ((now_ms - thinking_start_ms) > 18000) {
+                    ESP_LOGW(TAG, "Web search timeout -> IDLE");
+                    display_clear_web_search(lcd_spi);
+                    display_draw_balloon(lcd_spi, NULL);
+                    g_state = ROBOT_STATE_IDLE;
                 }
             }
             else if (g_state == ROBOT_STATE_THINKING_VOICEVOX) {
@@ -1068,14 +1105,20 @@ static void robot_main_task(void *pvParameters)
                     if (speech_scroll_pos > (float)end_px) speech_scroll_pos = (float)end_px;
                 }
 
+                // 歌唱判定: 「♪」で始まる発話は歌詞を鮮やかなベリーピンク表示＋音符アニメーション!
+                bool is_singing = (strncmp(g_response_text, "\xE2\x99\xAA", 3) == 0);
+                display_set_singing_notes(is_singing);
+
                 int scroll_px = (int)speech_scroll_pos;
                 if (scroll_px != last_speech_scroll_px) {
                     last_speech_scroll_px = scroll_px;
-                    display_draw_scroll_text(lcd_spi, g_response_text, scroll_px, COLOR_BLACK);
+                    display_draw_scroll_text(lcd_spi, g_response_text, scroll_px,
+                                             is_singing ? COLOR_SING_PINK : COLOR_BLACK);
                 }
 
                 // 音声再生終了 かつ 吹き出しスクロール完了 → IDLE
                 if (!realtime_is_speaking() && speech_scroll_pos >= (float)end_px) {
+                    display_clear_singing_notes(lcd_spi);
                     balloon_cleared = false;
                     last_speech_scroll_px = -1;
                     speech_scroll_pos = 0.0f;
@@ -1112,6 +1155,12 @@ static void robot_main_task(void *pvParameters)
                         settings_set_sleep(true);
                     }
                 } else {
+                    if (g_scene != DISPLAY_SCENE_NONE) {
+                        // クリスマス・誕生日等のシーン中: render_side_strip 内で雪/紙吹雪の上へ音符も自動1パス合成!
+                    } else if (is_singing) {
+                        // 通常曲の歌唱中: 左右サイドマージンにカラフルな音符 ♪/♫ をふわふわ描画!
+                        display_draw_singing_notes(lcd_spi, now_ms);
+                    }
                     if (g_scene == DISPLAY_SCENE_TYPHOON) {
                         // 台風シーンは渦巻き目を維持
                     } else if (g_mood != DISPLAY_MOOD_NORMAL) {

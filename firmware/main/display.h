@@ -15,6 +15,7 @@
 #define COLOR_DIMGRAY     0x6B4D   // DIM_GRAY (吹き出し枠)
 #define COLOR_BLUE        0x001F   // 青 (音声認識テキスト用)
 #define COLOR_LISTEN_BLUE 0x01BF   // 聞き取り中の認識内容表示用（白背景でくっきり読みやすい鮮やかな青）
+#define COLOR_SING_PINK   0xC8AD   // 歌唱中の歌詞テキスト用（白吹き出しに映える鮮やかなベリーピンク）
 
 // LCD に全画面塗りつぶし
 void display_clear(spi_device_handle_t spi, uint16_t color);
@@ -121,6 +122,15 @@ typedef enum {
 // 気分アニメーション描画（IDLE/発話時の目・口・涙・💢を描画、mouth_busy=true時は口パクを優先）
 void display_draw_mood(spi_device_handle_t spi, display_mood_t mood, int64_t now_ms, bool mouth_busy);
 void display_clear_mood(spi_device_handle_t spi);
+
+// 歌唱中の音符アニメーション (♪ / ♫ が左右でふわふわ弾む・シーン合成対応・追加DRAMゼロ)
+void display_set_singing_notes(bool active);
+void display_draw_singing_notes(spi_device_handle_t spi, int64_t now_ms);
+void display_clear_singing_notes(spi_device_handle_t spi);
+
+// インターネット検索中アニメーション (回転する地球儀🌐＋スキャン虫眼鏡🔍＋キョロキョロ読む目・追加DRAMゼロ)
+void display_draw_web_search(spi_device_handle_t spi, int64_t now_ms, int mouth_pct);
+void display_clear_web_search(spi_device_handle_t spi);
 
 // 特別イベント・天気・時間帯シーンの背景＆演出アニメーション描画
 void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t now_ms);

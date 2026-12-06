@@ -406,6 +406,23 @@ static void handle_server_json(const char *json_str)
         } else if (strcmp(st_s, "idle") == 0) {
             push_event(RT_EVENT_IDLE, "", false);
         }
+    } else if (strcmp(t, "web_search") == 0) {
+        cJSON *tx = cJSON_GetObjectItem(root, "text");
+        cJSON *sr = cJSON_GetObjectItem(root, "sample_rate");
+        const char *tx_s = (tx && cJSON_IsString(tx)) ? tx->valuestring : "ネットでしらべてるよ...";
+        int rate = (sr && cJSON_IsNumber(sr) && sr->valueint > 0) ? sr->valueint : 24000;
+        s_stream_sample_rate = rate;
+        s_played_audio_ms = 0;
+        s_stream_abort = false;
+        s_stream_eos = false;
+        s_rx_has_odd = false;
+        s_rx_audio_bytes = 0;
+        ring_clear(&s_spk_ring);
+        s_stream_active = true;
+        ESP_LOGI(TAG, "web_search started: %s (sr=%d)", tx_s, rate);
+        push_event(RT_EVENT_WEB_SEARCH, tx_s, false);
+    } else if (strcmp(t, "web_search_audio_end") == 0) {
+        s_stream_eos = true;
     } else if (strcmp(t, "speech_start") == 0) {
         cJSON *tx = cJSON_GetObjectItem(root, "text");
         cJSON *em = cJSON_GetObjectItem(root, "emotion");

@@ -10,6 +10,7 @@ typedef enum {
     RT_EVENT_NONE = 0,
     RT_EVENT_LISTENING,     // サーバー側 Silero VAD が人間のはっきりした声を検知して聞き取り開始
     RT_EVENT_THINKING,      // サーバーが STT/LLM 処理中
+    RT_EVENT_WEB_SEARCH,    // インターネットで検索中（音声アナウンス＋地球儀＆虫眼鏡アニメーション）
     RT_EVENT_SPEECH_START,  // 発話開始 (text, happy, mood, scene あり)
     RT_EVENT_SPEECH_TEXT,   // 2文目以降のテキスト更新
     RT_EVENT_EXPRESSION,    // 気分・イベント演出シーンの即時更新

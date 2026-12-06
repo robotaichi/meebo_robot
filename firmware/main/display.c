@@ -443,12 +443,21 @@ void display_draw_mouth_open(spi_device_handle_t spi, int open_pct)
 
 static char g_last_balloon_text[512] = "";
 
+static bool    s_singing_notes_active  = false;
+static bool    s_singing_notes_drawn   = false;
+static int64_t s_singing_notes_last_ms = 0;
+static bool    s_web_search_active     = false;
+static int64_t s_web_search_last_ms    = 0;
+
 void display_draw_face_full(spi_device_handle_t spi, int eye_open_pct)
 {
     lcd_lock();
     g_balloon_active = false;
     g_last_balloon_text[0] = '\0';
     g_janken_ui_visible = false;
+    s_singing_notes_active = false;
+    s_singing_notes_drawn = false;
+    s_web_search_active = false;
     display_fill_rect_internal(spi, 0, 0, LCD_WIDTH, LCD_HEIGHT, COLOR_BLACK);
     draw_cheeks(spi);
     display_draw_eyes(spi, eye_open_pct);
@@ -1939,6 +1948,282 @@ static void draw_angry_mark(spi_device_handle_t spi, int64_t now_ms)
     spi_blit(spi, 224, 34, cw, ch, s_think_eye_canvas);
 }
 
+// 8分音符 (♪) をキャンバス内 (x, y) へ描画
+static void draw_single_note_canvas(uint16_t *buf, int cw, int ch, int x, int y, uint16_t col, bool big)
+{
+    int r = big ? 4 : 3;
+    int stem_h = big ? 14 : 11;
+    canvas_circle(buf, cw, ch, x, y, r, col);
+    canvas_rect(buf, cw, ch, x + r - 1, y - stem_h, 2, stem_h, col);
+    canvas_line(buf, cw, ch, x + r, y - stem_h, x + r + (big ? 7 : 5), y - stem_h + 4, 2, col);
+    if (big) {
+        canvas_line(buf, cw, ch, x + r, y - stem_h + 4, x + r + 5, y - stem_h + 7, 1, col);
+    }
+}
+
+// 連桁8分音符 (♫) をキャンバス内 (x, y) へ描画
+static void draw_beamed_note_canvas(uint16_t *buf, int cw, int ch, int x, int y, uint16_t col)
+{
+    canvas_circle(buf, cw, ch, x, y, 3, col);
+    canvas_circle(buf, cw, ch, x + 11, y - 3, 3, col);
+    canvas_rect(buf, cw, ch, x + 2, y - 13, 2, 13, col);
+    canvas_rect(buf, cw, ch, x + 13, y - 16, 2, 13, col);
+    canvas_line(buf, cw, ch, x + 3, y - 13, x + 14, y - 16, 2, col);
+    canvas_line(buf, cw, ch, x + 3, y - 10, x + 14, y - 13, 1, col);
+}
+
+// 左右サイドキャンバス (任意高さ ch, 基準オフセット y_off_px) へふわふわ舞う音符を重ね描き
+static void overlay_singing_notes_on_canvas(uint16_t *buf, int cw, int ch, bool is_left, int y_off_px, int64_t now_ms)
+{
+    uint16_t c_gold = to_be565(0xFFE0); // 明るいゴールド
+    uint16_t c_pink = to_be565(0xF9B6); // キュートローズピンク
+    uint16_t c_cyan = to_be565(0x07FF); // スカイシアン
+    uint16_t c_lime = to_be565(0x4FE9); // ミントライム
+    float t_sec = (float)(now_ms % 3600000LL) * 0.001f;
+
+    // 音符1: 連桁音符 ♫ (大きくふわふわ上昇)
+    float r1 = fmodf(t_sec * 26.0f + (is_left ? 0.0f : 56.0f), 116.0f);
+    int y1 = 104 - (int)roundf(r1) - y_off_px;
+    int x1 = (is_left ? 13 : 12) + (int)roundf(sinf(r1 * 0.11f + (is_left ? 0.0f : 1.7f)) * 5.0f);
+    draw_beamed_note_canvas(buf, cw, ch, x1, y1, is_left ? c_pink : c_gold);
+
+    // 音符2: 単音符 ♪ (位相ずらしで軽やかに上昇)
+    float r2 = fmodf(t_sec * 31.0f + (is_left ? 46.0f : 12.0f), 116.0f);
+    int y2 = 104 - (int)roundf(r2) - y_off_px;
+    int x2 = (is_left ? 30 : 28) + (int)roundf(cosf(r2 * 0.13f + (is_left ? 0.6f : 2.3f)) * 5.0f);
+    draw_single_note_canvas(buf, cw, ch, x2, y2, is_left ? c_cyan : c_pink, true);
+
+    // 音符3: ミニ音符 ♪ + キラキラ点
+    float r3 = fmodf(t_sec * 22.0f + (is_left ? 82.0f : 88.0f), 116.0f);
+    int y3 = 104 - (int)roundf(r3) - y_off_px;
+    int x3 = (is_left ? 18 : 22) + (int)roundf(sinf(r3 * 0.15f + 2.1f) * 6.0f);
+    draw_single_note_canvas(buf, cw, ch, x3, y3, is_left ? c_gold : c_lime, false);
+
+    // きらめくミニ十字星 (✦)
+    float tw = 0.5f + 0.5f * sinf(t_sec * 5.5f + (is_left ? 0.0f : 2.4f));
+    if (tw > 0.35f) {
+        int sx = is_left ? 36 : 10;
+        int sy = 26 + (int)roundf(sinf(t_sec * 2.4f) * 4.0f) - y_off_px;
+        int sr = (tw > 0.72f) ? 3 : 2;
+        uint16_t sc = is_left ? c_gold : c_cyan;
+        canvas_line(buf, cw, ch, sx - sr, sy, sx + sr, sy, 1, sc);
+        canvas_line(buf, cw, ch, sx, sy - sr, sx, sy + sr, 1, sc);
+    }
+}
+
+void display_set_singing_notes(bool active)
+{
+    s_singing_notes_active = active;
+}
+
+void display_draw_singing_notes(spi_device_handle_t spi, int64_t now_ms)
+{
+    if (!s_singing_notes_active) return;
+    if (s_singing_notes_drawn && (now_ms - s_singing_notes_last_ms) < 33) return;
+    s_singing_notes_last_ms = now_ms;
+    s_singing_notes_drawn = true;
+
+    const int cw = 48, ch = 72; // 48x72 = 3456px <= 3600px (s_think_eye_canvas 共有・追加DRAM 0B)
+    lcd_lock();
+    // 左マージン (x=4..51, y=66..137: 時計・左目・左ほっぺ・吹き出しすべて非干渉)
+    memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
+    overlay_singing_notes_on_canvas(s_think_eye_canvas, cw, ch, true, 10, now_ms);
+    spi_blit(spi, 4, 66, cw, ch, s_think_eye_canvas);
+
+    // 右マージン (x=268..315, y=66..137: Wi-Fi・右目・右ほっぺ・吹き出し非干渉、じゃんけん手中は保護)
+    if (!s_janken_hand_visible) {
+        memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
+        overlay_singing_notes_on_canvas(s_think_eye_canvas, cw, ch, false, 10, now_ms);
+        spi_blit(spi, 268, 66, cw, ch, s_think_eye_canvas);
+    }
+    lcd_unlock();
+}
+
+void display_clear_singing_notes(spi_device_handle_t spi)
+{
+    s_singing_notes_active = false;
+    if (!s_singing_notes_drawn) return;
+    s_singing_notes_drawn = false;
+    lcd_lock();
+    display_fill_rect_internal(spi, 4, 66, 48, 72, COLOR_BLACK);
+    if (!s_janken_hand_visible) {
+        display_fill_rect_internal(spi, 268, 66, 48, 72, COLOR_BLACK);
+    }
+    lcd_unlock();
+}
+
+// ── インターネット検索中アニメーション (回転する地球儀🌐 + スキャン虫眼鏡🔍 + キョロキョロ読む目) ──
+static void draw_web_search_eye_box(spi_device_handle_t spi, int box_cx, int scan_x, int scan_y)
+{
+    memset(s_think_eye_canvas, 0, sizeof(s_think_eye_canvas));
+    uint16_t c_white = to_be565(COLOR_WHITE);
+    uint16_t c_cyan  = to_be565(0x3F7F);
+    uint16_t c_dark  = to_be565(0x0843);
+    int cx = THINK_EYE_W / 2;
+    int cy = THINK_EYE_H / 2;
+    const float rx = 17.0f, ry = 18.0f;
+
+    // ぱっちり白目
+    for (int row = 0; row < THINK_EYE_H; row++) {
+        float dy = (float)(row - cy);
+        for (int col = 0; col < THINK_EYE_W; col++) {
+            float dx = (float)(col - cx);
+            if ((dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0f) {
+                s_think_eye_canvas[row * THINK_EYE_W + col] = c_white;
+            }
+        }
+    }
+    // キョロキョロ検索ページを読む青い瞳＋キラキラハイライト
+    int px = cx + scan_x;
+    int py = cy + scan_y;
+    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, px, py, 7, c_dark);
+    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, px, py, 5, c_cyan);
+    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, px - 2, py - 2, 2, c_white);
+
+    spi_blit(spi, box_cx - THINK_EYE_W / 2, EYE_Y - THINK_EYE_H / 2,
+             THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
+}
+
+static void draw_web_search_mouth_idle(spi_device_handle_t spi, int64_t now_ms)
+{
+    memset(s_think_mouth_canvas, 0, sizeof(s_think_mouth_canvas));
+    uint16_t c_white = to_be565(COLOR_WHITE);
+    int cx = THINK_MOUTH_W / 2;
+    int cy = THINK_MOUTH_H / 2;
+    float p = sinf((float)(now_ms % 900) / 900.0f * 2.0f * (float)M_PI);
+    int r = (p > 0.25f) ? 6 : 5;
+    canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx, cy, r, c_white);
+    canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx, cy, r - 2, 0x0000);
+    spi_blit(spi, MOUTH_CX - THINK_MOUTH_W / 2, MOUTH_Y - THINK_MOUTH_H / 2,
+             THINK_MOUTH_W, THINK_MOUTH_H, s_think_mouth_canvas);
+}
+
+void display_draw_web_search(spi_device_handle_t spi, int64_t now_ms, int mouth_pct)
+{
+    if (s_web_search_active && (now_ms - s_web_search_last_ms) < 33) return;
+    s_web_search_last_ms = now_ms;
+    s_web_search_active = true;
+
+    float t_sec = (float)(now_ms % 3600000LL) * 0.001f;
+    int scan_x = (int)roundf(sinf(t_sec * 3.2f) * 6.0f);
+    int scan_y = (int)roundf(cosf(t_sec * 1.9f) * 2.5f);
+    int cheek_dy = (int)roundf(sinf(t_sec * 3.8f) * 1.6f);
+
+    lcd_lock();
+
+    // 1. キョロキョロ調べる目＋連動ほっぺた
+    draw_web_search_eye_box(spi, EYE_L_X, scan_x, scan_y);
+    draw_web_search_eye_box(spi, EYE_R_X, scan_x, scan_y);
+    draw_anim_cheek_box(spi, CHEEK_L_X, scan_x / 3, cheek_dy, 13, 13);
+    draw_anim_cheek_box(spi, CHEEK_R_X, scan_x / 3, cheek_dy, 13, 13);
+
+    // 2. 左マージン (x=4..51, y=66..137): 回転するインターネット地球儀 🌐 + 電波パルス
+    const int cw = 48, ch = 72;
+    memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
+    uint16_t c_sky   = to_be565(0x3E5F); // スカイブルー
+    uint16_t c_cyan  = to_be565(0x07FF); // 明るいシアン
+    uint16_t c_deep  = to_be565(0x0250); // 深い海ブルー
+    uint16_t c_gold  = to_be565(0xFFE0); // 虫眼鏡ゴールド
+    uint16_t c_white = to_be565(COLOR_WHITE);
+
+    const int gx = 24, gy = 46, gr = 16;
+    canvas_circle(s_think_eye_canvas, cw, ch, gx, gy, gr, c_deep);
+    // 地球儀の外周リング・赤道・緯線
+    for (int deg = 0; deg < 360; deg += 4) {
+        float rad = (float)deg * (float)M_PI / 180.0f;
+        int px = gx + (int)roundf(cosf(rad) * (float)gr);
+        int py = gy + (int)roundf(sinf(rad) * (float)gr);
+        canvas_rect(s_think_eye_canvas, cw, ch, px, py, 2, 2, c_cyan);
+    }
+    canvas_line(s_think_eye_canvas, cw, ch, gx - gr + 1, gy, gx + gr - 1, gy, 1, c_sky);
+    canvas_line(s_think_eye_canvas, cw, ch, gx - 13, gy - 8, gx + 13, gy - 8, 1, c_sky);
+    canvas_line(s_think_eye_canvas, cw, ch, gx - 13, gy + 8, gx + 13, gy + 8, 1, c_sky);
+
+    // 回転する経線 (2本の楕円アークが滑らかに回転!)
+    for (int m = 0; m < 2; m++) {
+        float phase = fmodf(t_sec * 1.4f + (float)m * 0.5f, 1.0f);
+        float rx_m = cosf(phase * (float)M_PI) * (float)(gr - 1);
+        for (int dy = -gr + 2; dy <= gr - 2; dy += 2) {
+            float u = (float)dy / (float)gr;
+            float span = sqrtf(fmaxf(0.0f, 1.0f - u * u));
+            int lx = gx + (int)roundf(rx_m * span);
+            canvas_px(s_think_eye_canvas, cw, ch, lx, gy + dy, c_cyan);
+            canvas_px(s_think_eye_canvas, cw, ch, lx + 1, gy + dy, c_cyan);
+        }
+    }
+    // 地球儀の上へ広がる電波パルス (3段階リング)
+    int pulse_step = (int)(now_ms / 240) % 3;
+    for (int k = 0; k < 3; k++) {
+        uint16_t rc = (k == pulse_step) ? c_white : c_sky;
+        int rr = 6 + k * 5;
+        for (int a = -rr; a <= rr; a++) {
+            int b = (int)roundf(sqrtf(fmaxf(0.0f, (float)(rr * rr - a * a))));
+            if (b > 0 && abs(a) <= (rr * 7) / 10) {
+                canvas_px(s_think_eye_canvas, cw, ch, gx + a, 24 - b, rc);
+                canvas_px(s_think_eye_canvas, cw, ch, gx + a, 25 - b, rc);
+            }
+        }
+    }
+    spi_blit(spi, 4, 66, cw, ch, s_think_eye_canvas);
+
+    // 3. 右マージン (x=268..315, y=66..137): ウェブデータ行の上を周回スキャンする虫眼鏡 🔍
+    if (!s_janken_hand_visible) {
+        memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
+        int active_row = (int)(now_ms / 220) % 4;
+        for (int r = 0; r < 4; r++) {
+            int ly = 14 + r * 13;
+            int lw = (r % 2 == 0) ? 30 : 22;
+            uint16_t lc = (r == active_row) ? c_cyan : c_deep;
+            canvas_rect(s_think_eye_canvas, cw, ch, 8, ly, lw, 3, lc);
+            if (r == active_row) {
+                canvas_rect(s_think_eye_canvas, cw, ch, 8 + lw + 3, ly, 4, 3, c_white);
+            }
+        }
+        // 滑らかに周回する虫眼鏡 🔍
+        int mx = 22 + (int)roundf(cosf(t_sec * 2.8f) * 8.0f);
+        int my = 32 + (int)roundf(sinf(t_sec * 2.8f) * 11.0f);
+        canvas_circle(s_think_eye_canvas, cw, ch, mx, my, 10, c_gold);
+        canvas_circle(s_think_eye_canvas, cw, ch, mx, my, 7, c_deep);
+        // レンズ内のキラキラ反射
+        canvas_line(s_think_eye_canvas, cw, ch, mx - 4, my - 2, mx - 1, my - 4, 2, c_white);
+        // 虫眼鏡の柄 (右下へ)
+        canvas_line(s_think_eye_canvas, cw, ch, mx + 7, my + 7, mx + 14, my + 14, 3, c_gold);
+
+        spi_blit(spi, 268, 66, cw, ch, s_think_eye_canvas);
+    }
+
+    // 4. 口 (アナウンス発話中は口パク、待機中はかわいい「o」口)
+    if (mouth_pct < 0) {
+        draw_web_search_mouth_idle(spi, now_ms);
+    }
+    lcd_unlock();
+
+    if (mouth_pct >= 0) {
+        display_draw_mouth_open(spi, mouth_pct);
+    }
+}
+
+void display_clear_web_search(spi_device_handle_t spi)
+{
+    if (!s_web_search_active) return;
+    s_web_search_active = false;
+    lcd_lock();
+    display_fill_rect_internal(spi, 4, 66, 48, 72, COLOR_BLACK);
+    if (!s_janken_hand_visible) {
+        display_fill_rect_internal(spi, 268, 66, 48, 72, COLOR_BLACK);
+    }
+    display_fill_rect_internal(spi, EYE_L_X - THINK_EYE_W / 2, EYE_Y - THINK_EYE_H / 2,
+                               THINK_EYE_W, THINK_EYE_H, COLOR_BLACK);
+    display_fill_rect_internal(spi, EYE_R_X - THINK_EYE_W / 2, EYE_Y - THINK_EYE_H / 2,
+                               THINK_EYE_W, THINK_EYE_H, COLOR_BLACK);
+    display_fill_rect_internal(spi, MOUTH_CX - THINK_MOUTH_W / 2, MOUTH_Y - THINK_MOUTH_H / 2,
+                               THINK_MOUTH_W, THINK_MOUTH_H, COLOR_BLACK);
+    draw_cheeks(spi);
+    lcd_unlock();
+    display_draw_eyes(spi, 100);
+    display_draw_mouth(spi, false);
+}
+
 static void draw_whistle_notes(spi_device_handle_t spi, int64_t now_ms)
 {
     // 右マージン (x=268..315, y=72..143) に下端外から上端外へ途切れずふわふわ浮かぶ音符 ♪
@@ -3106,6 +3391,11 @@ static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, b
                 int bob = (int)roundf(sinf(t_sec * 3.2f) * 2.5f);
                 draw_food_icon_canvas(s_think_eye_canvas, cw, ch, 26, 30 + bob, s_eating_food_id, t_sec);
             }
+        }
+
+        // 歌唱中ならクリスマス雪・誕生日紙吹雪などのサイド背景の上へ音符 ♪/♫ を1パス合成!
+        if (s_singing_notes_active) {
+            overlay_singing_notes_on_canvas(s_think_eye_canvas, cw, ch, is_left, part * 56, now_ms);
         }
 
         spi_blit(spi, x_off, y_base, cw, ch, s_think_eye_canvas);
