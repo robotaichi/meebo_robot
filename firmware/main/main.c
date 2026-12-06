@@ -9,6 +9,7 @@
 #include "realtime.h"
 #include "scheduler_edge.h"
 #include "system_voice.h"
+#include "servo.h"
 #include "meebo_config.h"
 #include "error_voice_adpcm.h"
 #include "nvs_flash.h"
@@ -329,6 +330,9 @@ static void robot_main_task(void *pvParameters)
         ESP_LOGW(TAG, "Camera init failed (continuing without face recognition)");
     }
 
+    // ── Stack-chan サーボ (Feetech SCS0009 Pan/Tilt) 初期化 & 正面センター復帰 ──
+    servo_init();
+
     spi_device_handle_t lcd_spi;
     ESP_ERROR_CHECK(board_lcd_init(&lcd_spi));
 
@@ -644,6 +648,9 @@ static void robot_main_task(void *pvParameters)
                 display_set_game_ui_mode(ev.duration_ms);
                 if (!settings_is_open()) {
                     if (!g_janken_ui_active) {
+                        if (g_acchi_look_dir > 0) {
+                            servo_center(360);
+                        }
                         g_acchi_look_dir = 0;
                         g_acchi_look_until_ms = 0;
                         display_set_game_ui_mode(0);
@@ -661,6 +668,8 @@ static void robot_main_task(void *pvParameters)
                             g_acchi_look_role = ev.audio_duration_ms;
                             g_acchi_look_res = ev.scene;
                             g_acchi_look_until_ms = now_ms + 3200;
+                            // サーボモータで実際にその向きへ顔をクイッと向ける!
+                            servo_look_dir(g_acchi_look_dir, g_acchi_look_role);
                         }
                         if (g_janken_ui_visible && prev_mode != ev.duration_ms) {
                             display_draw_janken_ui(lcd_spi, -1);
@@ -868,6 +877,9 @@ static void robot_main_task(void *pvParameters)
                     g_mood_until_ms = 0;
                     g_scene = DISPLAY_SCENE_NONE;
                     g_scene_until_ms = 0;
+                    if (g_acchi_look_dir > 0) {
+                        servo_center(360);
+                    }
                     g_janken_ui_active = false;
                     g_acchi_look_dir = 0;
                     g_acchi_look_until_ms = 0;
@@ -946,6 +958,7 @@ static void robot_main_task(void *pvParameters)
 
             // おやすみモード中: すやすや寝顔＋Zzz を描画（通常アニメ・気分・シーンはすべて一時停止）
             if (is_sleeping && g_state == ROBOT_STATE_IDLE) {
+                servo_set_sleep_pose(true);
                 display_clear_thinking(lcd_spi);
                 display_clear_listening(lcd_spi);
                 display_clear_mood(lcd_spi);
@@ -962,6 +975,7 @@ static void robot_main_task(void *pvParameters)
                 g_scene = DISPLAY_SCENE_NONE;
                 display_draw_sleeping(lcd_spi, now_ms);
             } else {
+                servo_set_sleep_pose(false);
                 display_clear_sleeping(lcd_spi);
             }
 
@@ -1065,6 +1079,8 @@ static void robot_main_task(void *pvParameters)
                 g_acchi_look_dir = 0;
                 g_acchi_look_until_ms = 0;
                 display_clear_acchi_look(lcd_spi);
+                // 次のカメラ対戦に向けてサーボを正面へ滑らかに戻す!
+                servo_center(360);
             }
 
             // ── 状態別アニメーション ──
@@ -1338,6 +1354,9 @@ static void robot_main_task(void *pvParameters)
             else if (g_state == ROBOT_STATE_IDLE) {
                 // じゃんけん/あっち向いてホイ中かつ吹き出し非表示時: 顔の下にタッチボタンを表示！
                 if (!realtime_is_connected() && g_janken_ui_active) {
+                    if (g_acchi_look_dir > 0) {
+                        servo_center(360);
+                    }
                     g_janken_ui_active = false;
                     g_acchi_look_dir = 0;
                     g_acchi_look_until_ms = 0;
@@ -1584,6 +1603,9 @@ static void robot_main_task(void *pvParameters)
                         : ((chosen >= 0 && chosen < 4) ? k_janken_hands[chosen]  : "quit"));
                 ESP_LOGI(TAG, "Game touch button (mode=%d) -> %s", ui_mode, choice_str);
                 if (chosen == quit_idx) {
+                    if (g_acchi_look_dir > 0) {
+                        servo_center(360);
+                    }
                     g_janken_ui_active = false;
                     g_acchi_look_dir = 0;
                     g_acchi_look_until_ms = 0;

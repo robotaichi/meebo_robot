@@ -1222,6 +1222,24 @@ git checkout <タグ名>
   - v6.0 へ戻す: `git checkout release/v6.0-realtime-vision-camera-games-and-vlm`
   - v5.17 へ戻す: `git checkout release/v5.17-cute-websearch-face-no-normal-flash-and-text-fix`
 
+### [Release v6.1] 2026-12-06 — Stack-chan 公式 Feetech SCS0009 サーボモータ連動（あっち向いてホイ実物理動作）
+- **Git タグ**: `release/v6.1-scs0009-servo-acchi-head-turn`
+- **背景・ユーザー要望**:
+  - 「ミーボは実際にサーボモータで、あっち向いてホイのときにその向きを向くようにしましょう」（M5Stack 公式 Stack-chan 搭載 Feetech SCS0009 ×2 / Port A GPIO 1・2 接続）
+- **主な変更内容**:
+  - `firmware/main/servo.h`, `firmware/main/servo.c`（新規）, `firmware/main/CMakeLists.txt`:
+    - **Feetech SCS0009 シリアルバスサーボドライバ (1Mbps 半二重 UART1 / Big-Endian プロトコル)** を実装。
+    - 起動時に **Port A (`TX=G2, RX=G1`) → Port A 逆配線 (`TX=G1, RX=G2`) → 公式 Stack-chan 内部 M-Bus (`TX=G6, RX=G7`)** を自動 PING 検出し、ID=1 (Pan/左右) と ID=2 (Tilt/上下) を安全に正面センター (`512`) へ復帰（未接続時でもエラーなく Port A 標準設定で待機）。
+    - 筐体・ケーブル保護のための厳格な可動リミット (`Pan: 260..764`, `Tilt: 370..654`) と反転設定マクロ (`SERVO_PAN_INVERT` / `SERVO_TILT_INVERT`) を装備。
+  - `firmware/main/main.c`:
+    - **あっち向いてホイ完全連動**: 画面上の顔向きアニメーション＆発話と同時に `servo_look_dir()` で物理的に上下左右へ顔をクイッと動かし（防御時：左右約±44°・上下約±28° / 攻撃時：指差し方向へさりげなく頭を向ける）、演出終了後（3.2秒後）やゲーム終了・切断時に自動で正面 (`512, 512`) へ滑らかに戻して次ラウンドのカメラ認識位置を整列。
+    - **おやすみモード連動**: 睡眠時は軽くうつむいてトルクを脱力（静音・低発熱）、起床時は正面へ自動復帰。
+- **検証結果**:
+  - ESP-IDF v5.2.3 クリーンビルド（警告・エラー 0 件）、CoreS3 (`/dev/ttyACM0`) フラッシュ、起動時サーボ検出ログ＆ローカルサーバー接続 (`core_s3_connected: true`) 確認。
+- **ロールバック方法**:
+  - v6.1 へ戻す: `git checkout release/v6.1-scs0009-servo-acchi-head-turn`
+  - v6.0 へ戻す: `git checkout release/v6.0-realtime-vision-camera-games-and-vlm`
+
 
 
 
