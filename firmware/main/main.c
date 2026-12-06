@@ -74,6 +74,9 @@ static volatile robot_state_t g_state = ROBOT_STATE_IDLE;
 static char g_status_msg[256] = "";
 static bool g_status_is_blue = false;
 static bool g_listening_has_text = false;
+static char g_web_search_text[128] = "";
+static float g_ws_scroll_pos = 0.0f;
+static int   g_ws_last_scroll_px = -1;
 static char g_error_msg[128] = "";
 
 // ── 聞き取り青字テキストの即時表示＆自然なスクロール制御 ──
@@ -538,17 +541,26 @@ static void robot_main_task(void *pvParameters)
             } else if (ev.type == RT_EVENT_WEB_SEARCH) {
                 if (g_state != ROBOT_STATE_RECORDING) {
                     display_draw_rec_indicator(lcd_spi, false);
-                    display_clear_thinking(lcd_spi);
-                    display_clear_listening(lcd_spi);
+                    display_clear_thinking_ex(lcd_spi, false);
+                    display_clear_listening_ex(lcd_spi, false);
                     display_clear_singing_notes(lcd_spi);
                     blue_caption_reset();
                     g_listening_has_text = false;
                     g_status_is_blue = false;
                     g_state = ROBOT_STATE_WEB_SEARCH;
                     thinking_start_ms = now_ms;
+                    const char *wtxt = ev.text[0] ? ev.text : "ネットで検索中...";
+                    strncpy(g_web_search_text, wtxt, sizeof(g_web_search_text) - 1);
+                    g_web_search_text[sizeof(g_web_search_text) - 1] = '\0';
+                    g_ws_scroll_pos = 0.0f;
+                    g_ws_last_scroll_px = -1;
                     if (!settings_is_open()) {
-                        const char *wtxt = ev.text[0] ? ev.text : "ネットでしらべてるよ...";
-                        display_draw_balloon_colored(lcd_spi, wtxt, COLOR_LISTEN_BLUE);
+                        int tw = (int)get_utf8_char_count(g_web_search_text) * (8 * FONT_SCALE);
+                        if (tw <= 280) {
+                            display_draw_balloon_colored(lcd_spi, g_web_search_text, COLOR_LISTEN_BLUE);
+                        } else {
+                            display_draw_balloon(lcd_spi, "");
+                        }
                     }
                 }
             } else if (ev.type == RT_EVENT_SPEECH_START) {
@@ -968,17 +980,29 @@ static void robot_main_task(void *pvParameters)
             }
 
             // 考え中・聞き取り中状態から抜けたら専用アニメ状態をリセット
+            // 次の表情が専用アニメ(笑顔/泣き/怒り/ネット検索/あっち向いてホイ/台風)なら
+            // ノーマル顔を一瞬挟まずにそのまま次の表情へ滑らか遷移させる!
+            bool restore_normal_face =
+                (g_state != ROBOT_STATE_WEB_SEARCH) &&
+                (g_acchi_look_dir == 0) &&
+                (g_scene != DISPLAY_SCENE_TYPHOON) &&
+                (g_mood == DISPLAY_MOOD_NORMAL);
             if (g_state != ROBOT_STATE_THINKING_GEMINI) {
-                display_clear_thinking(lcd_spi);
+                display_clear_thinking_ex(lcd_spi, restore_normal_face);
+                if (!restore_normal_face) g_last_eye_open = -1;
             }
             if (g_state != ROBOT_STATE_LISTENING_AUTO && g_state != ROBOT_STATE_RECORDING) {
-                display_clear_listening(lcd_spi);
+                display_clear_listening_ex(lcd_spi, restore_normal_face);
+                if (!restore_normal_face) g_last_eye_open = -1;
             }
             // 考え中・聞き取り中・ネット検索中・エラー時は気分目の上書きを一時解除して専用アニメを優先
+            // (涙/💢/音符のみ掃除し、ノーマル顔を一瞬挟まず直接次のアニメへ移行!)
             if (g_state == ROBOT_STATE_THINKING_GEMINI || g_state == ROBOT_STATE_LISTENING_AUTO ||
                 g_state == ROBOT_STATE_RECORDING || g_state == ROBOT_STATE_WEB_SEARCH ||
                 g_state == ROBOT_STATE_ERROR) {
-                display_clear_mood(lcd_spi);
+                bool restore_err = (g_state == ROBOT_STATE_ERROR || g_state == ROBOT_STATE_RECORDING);
+                display_clear_mood_ex(lcd_spi, restore_err);
+                if (!restore_err) g_last_eye_open = -1;
             }
             // イベント・天気・時間帯シーン演出 (IDLE / 発話中に背景＆演出を描画)
             if (g_scene != DISPLAY_SCENE_NONE &&
@@ -1032,7 +1056,8 @@ static void robot_main_task(void *pvParameters)
                 display_clear_singing_notes(lcd_spi);
             }
             if (g_state != ROBOT_STATE_WEB_SEARCH) {
-                display_clear_web_search(lcd_spi);
+                display_clear_web_search_ex(lcd_spi, restore_normal_face);
+                if (!restore_normal_face) g_last_eye_open = -1;
             }
             if (g_acchi_look_dir > 0 &&
                 (now_ms >= g_acchi_look_until_ms ||
@@ -1067,9 +1092,22 @@ static void robot_main_task(void *pvParameters)
                 }
             }
             else if (g_state == ROBOT_STATE_WEB_SEARCH) {
-                // インターネット検索中アニメーション (回転地球儀🌐 + スキャン虫眼鏡🔍 + キョロキョロ読む目 + 口パク)
+                // インターネット検索中アニメーション (回転地球儀🌐 + スキャン虫眼鏡🔍 + ミーボ本来の可愛い目 + 口パク)
                 int ws_mouth = realtime_is_speaking() ? smooth_mouth : -1;
                 display_draw_web_search(lcd_spi, now_ms, ws_mouth);
+
+                // 吹き出し文字が 280px を超える場合は欠けずに滑らかスクロール表示!
+                int ws_tw = (int)get_utf8_char_count(g_web_search_text) * (8 * FONT_SCALE);
+                if (ws_tw > 280) {
+                    int loop_w = 280 + ws_tw;
+                    g_ws_scroll_pos += dt * 75.0f;
+                    if (g_ws_scroll_pos >= (float)loop_w) g_ws_scroll_pos = 0.0f;
+                    int spx = (int)g_ws_scroll_pos;
+                    if (spx != g_ws_last_scroll_px) {
+                        g_ws_last_scroll_px = spx;
+                        display_draw_scroll_text(lcd_spi, g_web_search_text, spx, COLOR_LISTEN_BLUE);
+                    }
+                }
 
                 // サーバー応答タイムアウト保護 (18秒)
                 if ((now_ms - thinking_start_ms) > 18000) {
@@ -1089,8 +1127,14 @@ static void robot_main_task(void *pvParameters)
                     last_speech_scroll_px = -1;
                     g_lip_sync_active = true;
                     display_set_tilt_state(0);
-                    if (g_mood == DISPLAY_MOOD_WHISTLE) {
-                        display_draw_mood(lcd_spi, DISPLAY_MOOD_WHISTLE, now_ms, false);
+                    // 発話開始時に無条件でノーマル顔を描かず、即座にターゲット表情を描画!
+                    if (g_acchi_look_dir > 0) {
+                        display_draw_acchi_look(lcd_spi, g_acchi_look_dir, g_acchi_look_role, g_acchi_look_res, now_ms, smooth_mouth);
+                    } else if (g_scene == DISPLAY_SCENE_TYPHOON) {
+                        // 台風シーンは渦巻き目を維持
+                    } else if (g_mood != DISPLAY_MOOD_NORMAL) {
+                        bool mouth_busy = (g_mood == DISPLAY_MOOD_WHISTLE) ? false : g_lip_sync_active;
+                        display_draw_mood(lcd_spi, g_mood, now_ms, mouth_busy);
                     } else {
                         robot_update_eyes(lcd_spi, 100);
                     }

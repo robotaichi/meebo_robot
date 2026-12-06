@@ -1170,6 +1170,29 @@ git checkout <タグ名>
   - v5.16 へ戻す: `git checkout release/v5.16-acchi-muite-hoi-ui-and-anim`
   - v5.15 へ戻す: `git checkout release/v5.15-news-anchor-mode-accurate-ikimono-and-smooth-start`
 
+### [Release v5.17] 2026-12-06 — ネット検索時の可愛いミーボ顔統一・読み上げ前のノーマル顔挟み込み廃止・検索中文字欠け解消
+- **Git タグ**: `release/v5.17-cute-websearch-face-no-normal-flash-and-text-fix`
+- **背景・ユーザー要望**:
+  - 「インターネットで調べてる顔がミーボとかけ離れているのが怖いです。」
+  - 「あと読み上げるときにノーマル顔になってから読み上げるというなぞの仕様もやめてください。」
+  - 「あとインターネット検索中も文字が欠けています」
+- **主な変更内容**:
+  - `firmware/main/display.c`, `firmware/main/display.h`:
+    - **ネット検索顔＆あっち向いてホイ顔を 100% 可愛いミーボ本来の白い目へ統一**:
+      - `draw_web_search_eye_box()` および `draw_acchi_eye_box()` から不自然な黒目・青い瞳・黒抜き O 口を完全廃止。
+      - ミーボ本来の純白な楕円目（`rx=21, ry=20`・自然なまばたき＆やさしい左右視線移動）＋本来のピンクほっぺた（`CHEEK_R=14`）＋控えめな笑顔ラインを維持し、左右マージンの回転地球儀🌐＆虫眼鏡🔍でネット検索中であることを可愛く表現。
+    - **読み上げ直前のノーマル顔挟み込みを完全廃止**:
+      - `display_clear_thinking_ex()`, `display_clear_listening_ex()`, `display_clear_web_search_ex()`, `display_clear_mood_ex()` を追加し、次の状態が別表情・発話表情へ直接移行するときはノーマル顔（`display_draw_eyes(100)` / `display_draw_mouth(false)`）を描き戻さないよう修正。
+      - 考え中・聞き取り中・ネット検索・あっち向いてホイ描画時に `s_mood_active = false` をリセットし、発話開始フレームで `display_draw_mood` が間引かれず即時描画されるよう改善。
+  - `firmware/main/main.c`, `firmware/main/realtime.c`, `server/main.py`:
+    - 発話開始（`ROBOT_STATE_THINKING_VOICEVOX` 1フレーム目）の無条件 `robot_update_eyes(lcd_spi, 100)` を廃止し、最初からターゲット表情（笑顔・あっち向いてホイ等）でそのまま読み上げ開始するよう修正。
+    - **ネット検索中の文字欠け解消**: 吹き出し幅 `280px`（`24px/文字` → 最大 11 文字）を超えて `"ネッ"` が左端で欠けていた `"ネットでしらべてるよ..."`（13 文字 = `312px`）を `"ネットで検索中..."`（9 文字 = `216px`）・`"ニュース調査中..."`（9 文字 = `216px`）へ変更し、万一 12 文字以上の文言が来ても自動で滑らかスクロール表示する保護を追加。
+- **検証結果**:
+  - `server/main.py` 構文チェック OK、ESP-IDF v5.2.3 クリーンビルド（`meebot-fw.bin` `0x16fb30` bytes / `0x74d0` = 29.9KB free、警告・エラー 0 件）、CoreS3 (`/dev/ttyACM0`) フラッシュ、サーバー再起動、`core_s3_connected: true` 確認。
+- **ロールバック方法**:
+  - v5.17 へ戻す: `git checkout release/v5.17-cute-websearch-face-no-normal-flash-and-text-fix`
+  - v5.16 へ戻す: `git checkout release/v5.16-acchi-muite-hoi-ui-and-anim`
+
 
 
 

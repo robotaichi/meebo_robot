@@ -122,15 +122,17 @@ typedef enum {
 // 気分アニメーション描画（IDLE/発話時の目・口・涙・💢を描画、mouth_busy=true時は口パクを優先）
 void display_draw_mood(spi_device_handle_t spi, display_mood_t mood, int64_t now_ms, bool mouth_busy);
 void display_clear_mood(spi_device_handle_t spi);
+void display_clear_mood_ex(spi_device_handle_t spi, bool restore_face);
 
 // 歌唱中の音符アニメーション (♪ / ♫ が左右でふわふわ弾む・シーン合成対応・追加DRAMゼロ)
 void display_set_singing_notes(bool active);
 void display_draw_singing_notes(spi_device_handle_t spi, int64_t now_ms);
 void display_clear_singing_notes(spi_device_handle_t spi);
 
-// インターネット検索中アニメーション (回転する地球儀🌐＋スキャン虫眼鏡🔍＋キョロキョロ読む目・追加DRAMゼロ)
+// インターネット検索中アニメーション (回転する地球儀🌐＋スキャン虫眼鏡🔍＋ミーボ本来の可愛い目・追加DRAMゼロ)
 void display_draw_web_search(spi_device_handle_t spi, int64_t now_ms, int mouth_pct);
 void display_clear_web_search(spi_device_handle_t spi);
+void display_clear_web_search_ex(spi_device_handle_t spi, bool restore_face);
 
 // 特別イベント・天気・時間帯シーンの背景＆演出アニメーション描画
 void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t now_ms);
@@ -184,10 +186,12 @@ void display_set_brightness(spi_device_handle_t spi, int pct);
 // 考え中アニメーション (上目づかいジト目 + うーん波口)
 void display_draw_thinking(spi_device_handle_t spi, int64_t now_ms);
 void display_clear_thinking(spi_device_handle_t spi);
+void display_clear_thinking_ex(spi_device_handle_t spi, bool restore_face);
 
 // 聞き取り中アニメーション (声に合わせたパッチリ目 + うんうん頷き + やさしい微笑み)
 void display_draw_listening(spi_device_handle_t spi, int64_t now_ms, int mic_level);
 void display_clear_listening(spi_device_handle_t spi);
+void display_clear_listening_ex(spi_device_handle_t spi, bool restore_face);
 
 extern volatile bool g_balloon_active;
 extern volatile bool g_janken_ui_visible;

@@ -453,6 +453,7 @@ static int64_t s_acchi_look_last_ms    = 0;
 static int64_t s_acchi_look_start_ms   = 0;
 static int     s_acchi_look_dir_cur    = 0;
 static int     s_game_ui_mode          = 0;
+static bool    s_mood_active           = false;
 
 void display_draw_face_full(spi_device_handle_t spi, int eye_open_pct)
 {
@@ -1249,6 +1250,7 @@ void display_draw_thinking(spi_device_handle_t spi, int64_t now_ms)
 
     if (!s_thinking_active) {
         s_thinking_active = true;
+        s_mood_active = false;
         // 目・ほっぺ・口のみ綺麗にクリア (左右マージン x<=55 / じゃんけん手カード x>=260 とは完全非干渉!)
         display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
         display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
@@ -1284,24 +1286,31 @@ void display_draw_thinking(spi_device_handle_t spi, int64_t now_ms)
     lcd_unlock();
 }
 
-void display_clear_thinking(spi_device_handle_t spi)
+void display_clear_thinking_ex(spi_device_handle_t spi, bool restore_face)
 {
     if (!s_thinking_active) return;
     s_thinking_active = false;
     lcd_lock();
-    display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
-    display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
-    display_fill_rect_internal(spi, CHEEK_R_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
-    display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
     g_tilt_f = 0.0f;
     g_prev_tilt_f = 0.0f;
     g_prev_tilt_f_mouth = 0.0f;
     g_prev_eye_h = EYE_H;
     g_tilt_changed = false;
-    draw_cheeks(spi);
-    display_draw_eyes(spi, 100);
-    display_draw_mouth(spi, false);
+    if (restore_face) {
+        display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
+        display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+        display_fill_rect_internal(spi, CHEEK_R_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+        display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
+        draw_cheeks(spi);
+        display_draw_eyes(spi, 100);
+        display_draw_mouth(spi, false);
+    }
     lcd_unlock();
+}
+
+void display_clear_thinking(spi_device_handle_t spi)
+{
+    display_clear_thinking_ex(spi, true);
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -1813,7 +1822,6 @@ void display_draw_battery_icon(spi_device_handle_t spi, int pct, bool charging, 
 //  HAPPY (笑顔) / SAD (涙ぽろぽろ) / ANGRY (怒り眉＋💢) / WHISTLE (口笛♪)
 // ══════════════════════════════════════════════════════════════
 
-static bool           s_mood_active = false;
 static display_mood_t s_mood_last   = DISPLAY_MOOD_NORMAL;
 static int64_t        s_mood_last_ms = 0;
 
@@ -2059,48 +2067,52 @@ void display_clear_singing_notes(spi_device_handle_t spi)
     lcd_unlock();
 }
 
-// ── インターネット検索中アニメーション (回転する地球儀🌐 + スキャン虫眼鏡🔍 + キョロキョロ読む目) ──
-static void draw_web_search_eye_box(spi_device_handle_t spi, int box_cx, int scan_x, int scan_y)
+// ── インターネット検索中アニメーション (回転する地球儀🌐 + スキャン虫眼鏡🔍 + ミーボ本来の可愛い目) ──
+static void draw_web_search_eye_box(spi_device_handle_t spi, int box_cx, int scan_x, int scan_y, int ry)
 {
     memset(s_think_eye_canvas, 0, sizeof(s_think_eye_canvas));
     uint16_t c_white = to_be565(COLOR_WHITE);
-    uint16_t c_cyan  = to_be565(0x3F7F);
-    uint16_t c_dark  = to_be565(0x0843);
-    int cx = THINK_EYE_W / 2;
-    int cy = THINK_EYE_H / 2;
-    const float rx = 17.0f, ry = 18.0f;
+    int cx = THINK_EYE_W / 2 + scan_x;
+    int cy = THINK_EYE_H / 2 + scan_y;
+    const int rx = 21; // ミーボ本来のまんまる白目 (黒目・青い瞳は描かず可愛さをそのまま維持!)
 
-    // ぱっちり白目
-    for (int row = 0; row < THINK_EYE_H; row++) {
-        float dy = (float)(row - cy);
-        for (int col = 0; col < THINK_EYE_W; col++) {
-            float dx = (float)(col - cx);
-            if ((dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0f) {
+    if (ry <= 2) {
+        // まばたき閉じ瞬間: やさしい白ライン
+        for (int dx = -rx; dx <= rx; dx++) {
+            canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, cx + dx, cy, 2, c_white);
+        }
+    } else {
+        for (int row = 0; row < THINK_EYE_H; row++) {
+            int dy = row - cy;
+            float t = 1.0f - (float)(dy * dy) / (float)(ry * ry);
+            if (t <= 0.0f) continue;
+            int hw = (int)(rx * sqrtf(t));
+            int xl = cx - hw;
+            int xr = cx + hw;
+            if (xl < 0) xl = 0;
+            if (xr >= THINK_EYE_W) xr = THINK_EYE_W - 1;
+            for (int col = xl; col <= xr; col++) {
                 s_think_eye_canvas[row * THINK_EYE_W + col] = c_white;
             }
         }
     }
-    // キョロキョロ検索ページを読む青い瞳＋キラキラハイライト
-    int px = cx + scan_x;
-    int py = cy + scan_y;
-    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, px, py, 7, c_dark);
-    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, px, py, 5, c_cyan);
-    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, px - 2, py - 2, 2, c_white);
 
     spi_blit(spi, box_cx - THINK_EYE_W / 2, EYE_Y - THINK_EYE_H / 2,
              THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
 }
 
-static void draw_web_search_mouth_idle(spi_device_handle_t spi, int64_t now_ms)
+static void draw_web_search_mouth_idle(spi_device_handle_t spi, int scan_x)
 {
     memset(s_think_mouth_canvas, 0, sizeof(s_think_mouth_canvas));
     uint16_t c_white = to_be565(COLOR_WHITE);
-    int cx = THINK_MOUTH_W / 2;
+    int cx = THINK_MOUTH_W / 2 + (scan_x / 2);
     int cy = THINK_MOUTH_H / 2;
-    float p = sinf((float)(now_ms % 900) / 900.0f * 2.0f * (float)M_PI);
-    int r = (p > 0.25f) ? 6 : 5;
-    canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx, cy, r, c_white);
-    canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx, cy, r - 2, 0x0000);
+    // ミーボらしい可愛くやさしい控えめ笑顔ライン (不気味な黒抜きO口は廃止)
+    for (int dx = -12; dx <= 12; dx++) {
+        float u = (float)dx / 12.0f;
+        int dy = (int)roundf(2.5f * (1.0f - u * u)) - 1;
+        canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx + dx, cy + dy, 2, c_white);
+    }
     spi_blit(spi, MOUTH_CX - THINK_MOUTH_W / 2, MOUTH_Y - THINK_MOUTH_H / 2,
              THINK_MOUTH_W, THINK_MOUTH_H, s_think_mouth_canvas);
 }
@@ -2110,19 +2122,29 @@ void display_draw_web_search(spi_device_handle_t spi, int64_t now_ms, int mouth_
     if (s_web_search_active && (now_ms - s_web_search_last_ms) < 33) return;
     s_web_search_last_ms = now_ms;
     s_web_search_active = true;
+    s_mood_active = false;
 
     float t_sec = (float)(now_ms % 3600000LL) * 0.001f;
-    int scan_x = (int)roundf(sinf(t_sec * 3.2f) * 6.0f);
-    int scan_y = (int)roundf(cosf(t_sec * 1.9f) * 2.5f);
-    int cheek_dy = (int)roundf(sinf(t_sec * 3.8f) * 1.6f);
+    int scan_x = (int)roundf(sinf(t_sec * 2.2f) * 4.0f);
+    int scan_y = (int)roundf(cosf(t_sec * 1.4f) * 1.5f) - 1;
+    int cheek_dy = 3 + (int)roundf(sinf(t_sec * 2.8f) * 1.2f);
+
+    // 約3.1秒ごとに自然なまばたき (ミーボ本来の表情の可愛さをキープ!)
+    int bphase = (int)(now_ms % 3100);
+    int eye_ry = 20;
+    if (bphase < 110) {
+        eye_ry = 20 - (bphase * 19 / 110);
+    } else if (bphase < 220) {
+        eye_ry = 1 + ((bphase - 110) * 19 / 110);
+    }
 
     lcd_lock();
 
-    // 1. キョロキョロ調べる目＋連動ほっぺた
-    draw_web_search_eye_box(spi, EYE_L_X, scan_x, scan_y);
-    draw_web_search_eye_box(spi, EYE_R_X, scan_x, scan_y);
-    draw_anim_cheek_box(spi, CHEEK_L_X, scan_x / 3, cheek_dy, 13, 13);
-    draw_anim_cheek_box(spi, CHEEK_R_X, scan_x / 3, cheek_dy, 13, 13);
+    // 1. ミーボ本来の白い目 (やさしく左右に視線移動＋まばたき) ＋本来のピンクほっぺた
+    draw_web_search_eye_box(spi, EYE_L_X, scan_x, scan_y, eye_ry);
+    draw_web_search_eye_box(spi, EYE_R_X, scan_x, scan_y, eye_ry);
+    draw_anim_cheek_box(spi, CHEEK_L_X, scan_x / 2, cheek_dy, CHEEK_R, CHEEK_R);
+    draw_anim_cheek_box(spi, CHEEK_R_X, scan_x / 2, cheek_dy, CHEEK_R, CHEEK_R);
 
     // 2. 左マージン (x=4..51, y=66..137): 回転するインターネット地球儀 🌐 + 電波パルス
     const int cw = 48, ch = 72;
@@ -2199,9 +2221,9 @@ void display_draw_web_search(spi_device_handle_t spi, int64_t now_ms, int mouth_
         spi_blit(spi, 268, 66, cw, ch, s_think_eye_canvas);
     }
 
-    // 4. 口 (アナウンス発話中は口パク、待機中はかわいい「o」口)
+    // 4. 口 (アナウンス発話中は口パク、待機中はミーボらしいやさしい口元)
     if (mouth_pct < 0) {
-        draw_web_search_mouth_idle(spi, now_ms);
+        draw_web_search_mouth_idle(spi, scan_x);
     }
     lcd_unlock();
 
@@ -2210,7 +2232,7 @@ void display_draw_web_search(spi_device_handle_t spi, int64_t now_ms, int mouth_
     }
 }
 
-void display_clear_web_search(spi_device_handle_t spi)
+void display_clear_web_search_ex(spi_device_handle_t spi, bool restore_face)
 {
     if (!s_web_search_active) return;
     s_web_search_active = false;
@@ -2219,16 +2241,25 @@ void display_clear_web_search(spi_device_handle_t spi)
     if (!s_janken_hand_visible) {
         display_fill_rect_internal(spi, 268, 66, 48, 72, COLOR_BLACK);
     }
-    display_fill_rect_internal(spi, EYE_L_X - THINK_EYE_W / 2, EYE_Y - THINK_EYE_H / 2,
-                               THINK_EYE_W, THINK_EYE_H, COLOR_BLACK);
-    display_fill_rect_internal(spi, EYE_R_X - THINK_EYE_W / 2, EYE_Y - THINK_EYE_H / 2,
-                               THINK_EYE_W, THINK_EYE_H, COLOR_BLACK);
-    display_fill_rect_internal(spi, MOUTH_CX - THINK_MOUTH_W / 2, MOUTH_Y - THINK_MOUTH_H / 2,
-                               THINK_MOUTH_W, THINK_MOUTH_H, COLOR_BLACK);
-    draw_cheeks(spi);
+    if (restore_face) {
+        display_fill_rect_internal(spi, EYE_L_X - THINK_EYE_W / 2, EYE_Y - THINK_EYE_H / 2,
+                                   THINK_EYE_W, THINK_EYE_H, COLOR_BLACK);
+        display_fill_rect_internal(spi, EYE_R_X - THINK_EYE_W / 2, EYE_Y - THINK_EYE_H / 2,
+                                   THINK_EYE_W, THINK_EYE_H, COLOR_BLACK);
+        display_fill_rect_internal(spi, MOUTH_CX - THINK_MOUTH_W / 2, MOUTH_Y - THINK_MOUTH_H / 2,
+                                   THINK_MOUTH_W, THINK_MOUTH_H, COLOR_BLACK);
+        draw_cheeks(spi);
+    }
     lcd_unlock();
-    display_draw_eyes(spi, 100);
-    display_draw_mouth(spi, false);
+    if (restore_face) {
+        display_draw_eyes(spi, 100);
+        display_draw_mouth(spi, false);
+    }
+}
+
+void display_clear_web_search(spi_device_handle_t spi)
+{
+    display_clear_web_search_ex(spi, true);
 }
 
 static void draw_whistle_notes(spi_device_handle_t spi, int64_t now_ms)
@@ -2369,24 +2400,31 @@ void display_draw_mood(spi_device_handle_t spi, display_mood_t mood, int64_t now
     lcd_unlock();
 }
 
-void display_clear_mood(spi_device_handle_t spi)
+void display_clear_mood_ex(spi_device_handle_t spi, bool restore_face)
 {
     if (!s_mood_active) return;
     s_mood_active = false;
     s_mood_last = DISPLAY_MOOD_NORMAL;
     lcd_lock();
-    display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
     display_fill_rect_internal(spi, EYE_L_X - 14, 110, 28, 34, COLOR_BLACK);
     display_fill_rect_internal(spi, EYE_R_X - 14, 110, 28, 34, COLOR_BLACK);
     display_fill_rect_internal(spi, 224, 34, 22, 22, COLOR_BLACK);
     if (!s_janken_hand_visible) {
         display_fill_rect_internal(spi, 268, 72, 48, 72, COLOR_BLACK);
     }
-    display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
-    draw_cheeks(spi);
-    display_draw_eyes(spi, 100);
-    display_draw_mouth(spi, false);
+    if (restore_face) {
+        display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
+        display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
+        draw_cheeks(spi);
+        display_draw_eyes(spi, 100);
+        display_draw_mouth(spi, false);
+    }
     lcd_unlock();
+}
+
+void display_clear_mood(spi_device_handle_t spi)
+{
+    display_clear_mood_ex(spi, true);
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -3887,6 +3925,7 @@ void display_draw_listening(spi_device_handle_t spi, int64_t now_ms, int mic_lev
 
     if (!s_listening_active) {
         s_listening_active = true;
+        s_mood_active = false;
         s_listen_voice_ema = 0.0f;
         display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
         display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
@@ -3929,25 +3968,32 @@ void display_draw_listening(spi_device_handle_t spi, int64_t now_ms, int mic_lev
     lcd_unlock();
 }
 
-void display_clear_listening(spi_device_handle_t spi)
+void display_clear_listening_ex(spi_device_handle_t spi, bool restore_face)
 {
     if (!s_listening_active) return;
     s_listening_active = false;
     s_listen_voice_ema = 0.0f;
     lcd_lock();
-    display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
-    display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
-    display_fill_rect_internal(spi, CHEEK_R_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
-    display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
     g_tilt_f = 0.0f;
     g_prev_tilt_f = 0.0f;
     g_prev_tilt_f_mouth = 0.0f;
     g_prev_eye_h = EYE_H;
     g_tilt_changed = false;
-    draw_cheeks(spi);
-    display_draw_eyes(spi, 100);
-    display_draw_mouth(spi, false);
+    if (restore_face) {
+        display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
+        display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+        display_fill_rect_internal(spi, CHEEK_R_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+        display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
+        draw_cheeks(spi);
+        display_draw_eyes(spi, 100);
+        display_draw_mouth(spi, false);
+    }
     lcd_unlock();
+}
+
+void display_clear_listening(spi_device_handle_t spi)
+{
+    display_clear_listening_ex(spi, true);
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -4457,19 +4503,17 @@ void display_clear_janken_meebo_hand(spi_device_handle_t spi)
 // ══════════════════════════════════════════════════════════════
 
 static void draw_acchi_eye_box(spi_device_handle_t spi, int box_cx, int box_cy,
-                               int gx, int gy, int rx, int ry, int pdx, int pdy, bool surprised)
+                               int gx, int gy, int rx, int ry)
 {
     int x0 = box_cx - THINK_EYE_W / 2;
     int y0 = box_cy - THINK_EYE_H / 2;
     int cx = THINK_EYE_W / 2 + gx;
     int cy = THINK_EYE_H / 2 + gy;
 
-    uint16_t fg_be    = to_be565(COLOR_WHITE);
-    uint16_t pupil_be = to_be565(0x0214); // 深いロイヤルブルーの瞳 (視線方向が一目でわかる!)
-    uint16_t glint_be = to_be565(0x07FF); // キラッとシアンハイライト
+    uint16_t fg_be = to_be565(COLOR_WHITE);
     memset(s_think_eye_canvas, 0, sizeof(s_think_eye_canvas));
 
-    // 白目 (楕円)
+    // ミーボ本来の純白な楕円目 (黒目/瞳なし・顔向きだけで可愛く表現!)
     for (int row = 0; row < THINK_EYE_H; row++) {
         int dy = row - cy;
         if (ry <= 0) continue;
@@ -4484,13 +4528,6 @@ static void draw_acchi_eye_box(spi_device_handle_t spi, int box_cx, int box_cy,
             s_think_eye_canvas[row * THINK_EYE_W + col] = fg_be;
         }
     }
-
-    // 視線方向を示す可愛い瞳 + ハイライト
-    int pr = surprised ? 6 : 8;
-    int px = cx + pdx;
-    int py = cy + pdy;
-    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, px, py, pr, pupil_be);
-    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, px - 2, py - 2, 2, glint_be);
 
     spi_blit(spi, x0, y0, THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
 }
@@ -4573,15 +4610,14 @@ void display_draw_acchi_look(spi_device_handle_t spi, int dir, int role, int res
     float p = 1.0f - inv * inv * inv; // 滑らか＆キレのあるイーズアウト
 
     // role==1(防御: 顔を大きく向ける) / role==2(攻撃: 指差し方向へ視線を向ける)
-    float scale = (role == 1) ? 1.0f : 0.62f;
+    float scale = (role == 1) ? 1.0f : 0.70f;
+    s_mood_active = false;
 
     int dx_sign = (dir == 3) ? -1 : ((dir == 4) ? 1 : 0); // 3=左, 4=右
     int dy_sign = (dir == 1) ? -1 : ((dir == 2) ? 1 : 0); // 1=上, 2=下
 
-    int eye_dx   = (int)roundf(dx_sign * 13.0f * scale * p);
-    int eye_dy   = (int)roundf(dy_sign * 7.0f  * scale * p);
-    int pupil_dx = (int)roundf(dx_sign * 7.0f  * p);
-    int pupil_dy = (int)roundf(dy_sign * 6.0f  * p);
+    int eye_dx   = (int)roundf(dx_sign * 14.0f * scale * p);
+    int eye_dy   = (int)roundf(dy_sign * 8.0f  * scale * p);
     int cheek_dx = (int)roundf(dx_sign * 10.0f * scale * p);
     int cheek_dy = (int)roundf(dy_sign * 5.0f  * scale * p);
     int mouth_dx = (int)roundf(dx_sign * 13.0f * scale * p);
@@ -4595,8 +4631,8 @@ void display_draw_acchi_look(spi_device_handle_t spi, int dir, int role, int res
     bool surprised  = (role == 1 && result == 1); // ユーザーに当てられた!
     bool happy_grin = (result == 2 || (role == 1 && result == 3)); // 勝ち or 回避成功!
 
-    draw_acchi_eye_box(spi, EYE_L_X, EYE_Y, eye_dx, eye_dy, l_rx, ry, pupil_dx, pupil_dy, surprised);
-    draw_acchi_eye_box(spi, EYE_R_X, EYE_Y, eye_dx, eye_dy, r_rx, ry, pupil_dx, pupil_dy, surprised);
+    draw_acchi_eye_box(spi, EYE_L_X, EYE_Y, eye_dx, eye_dy, l_rx, ry);
+    draw_acchi_eye_box(spi, EYE_R_X, EYE_Y, eye_dx, eye_dy, r_rx, ry);
     draw_anim_cheek_box(spi, CHEEK_L_X, cheek_dx, 3 + cheek_dy, CHEEK_R, CHEEK_R);
     draw_anim_cheek_box(spi, CHEEK_R_X, cheek_dx, 3 + cheek_dy, CHEEK_R, CHEEK_R);
     draw_acchi_mouth_box(spi, mouth_dx, mouth_dy, surprised, happy_grin, mouth_open_pct);

@@ -409,7 +409,7 @@ static void handle_server_json(const char *json_str)
     } else if (strcmp(t, "web_search") == 0) {
         cJSON *tx = cJSON_GetObjectItem(root, "text");
         cJSON *sr = cJSON_GetObjectItem(root, "sample_rate");
-        const char *tx_s = (tx && cJSON_IsString(tx)) ? tx->valuestring : "ネットでしらべてるよ...";
+        const char *tx_s = (tx && cJSON_IsString(tx)) ? tx->valuestring : "ネットで検索中...";
         int rate = (sr && cJSON_IsNumber(sr) && sr->valueint > 0) ? sr->valueint : 24000;
         s_stream_sample_rate = rate;
         s_played_audio_ms = 0;

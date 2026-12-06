@@ -682,7 +682,7 @@ class MeeboHub:
                     cue_dur_s = (len(cue_pcm) / (config.TTS_SAMPLE_RATE * 2)) if cue_pcm else 0.0
                     await self.send_json({
                         "type": "web_search",
-                        "text": "ニュースを調査中..." if ws_mode == "news_detail" else "ネットでしらべてるよ...",
+                        "text": "ニュース調査中..." if ws_mode == "news_detail" else "ネットで検索中...",
                         "sample_rate": config.TTS_SAMPLE_RATE,
                     })
                     if cue_pcm:
