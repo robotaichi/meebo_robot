@@ -1002,7 +1002,7 @@ void display_draw_scroll_text(spi_device_handle_t spi, const char *text, int scr
     lcd_unlock();
 }
 
-void display_draw_balloon_colored(spi_device_handle_t spi, const char *text, uint16_t text_color)
+void display_draw_balloon_text_at(spi_device_handle_t spi, const char *text, int start_x, uint16_t text_color)
 {
     if (text == NULL) {
         display_draw_balloon(spi, NULL);
@@ -1017,21 +1017,7 @@ void display_draw_balloon_colored(spi_device_handle_t spi, const char *text, uin
         }
     }
 
-    int char_count = 0;
-    int i = 0;
-    while (text[i] != '\0') {
-        int read_len = 0;
-        uint32_t unicode = 0;
-        get_utf8_char_bitmap(&text[i], &read_len, &unicode);
-        if (read_len == 0) break;
-        char_count++;
-        i += read_len;
-    }
-
-    int text_w = char_count * 8 * FONT_SCALE;
-    // 収まる長さなら中央揃え、長い発話なら最新の末尾が見えるよう右揃えで追従（はみ出しゼロ！）
-    int start_x = (text_w <= 280) ? ((280 - text_w) / 2) : (280 - text_w);
-    if (char_count > 0) {
+    if (text[0] != '\0') {
         draw_string_to_canvas(s_balloon_canvas, start_x, text, text_color, COLOR_WHITE);
     }
 
@@ -1066,6 +1052,29 @@ void display_draw_balloon_colored(spi_device_handle_t spi, const char *text, uin
     };
     spi_device_polling_transmit(spi, &t);
     lcd_unlock();
+}
+
+void display_draw_balloon_colored(spi_device_handle_t spi, const char *text, uint16_t text_color)
+{
+    if (text == NULL) {
+        display_draw_balloon(spi, NULL);
+        return;
+    }
+
+    int char_count = 0;
+    int i = 0;
+    while (text[i] != '\0') {
+        int read_len = 0;
+        uint32_t unicode = 0;
+        get_utf8_char_bitmap(&text[i], &read_len, &unicode);
+        if (read_len == 0) break;
+        char_count++;
+        i += read_len;
+    }
+
+    int text_w = char_count * 8 * FONT_SCALE;
+    int start_x = (text_w <= 280) ? ((280 - text_w) / 2) : (280 - text_w);
+    display_draw_balloon_text_at(spi, text, start_x, text_color);
 }
 
 // ══════════════════════════════════════════════════════════════

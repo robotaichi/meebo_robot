@@ -38,7 +38,7 @@ static void sys_voice_unlock(void)
 
 typedef void (*sys_anim_cb_t)(spi_device_handle_t spi, float progress, int64_t now_ms, int mouth_pct);
 
-// 12kHz IMA-ADPCM をデコードしつつ 4倍線形補間 (48kHz) で直接スピーカー再生し、
+// 9.6kHz IMA-ADPCM をデコードしつつ 5倍線形補間 (48kHz) で直接スピーカー再生し、
 // リアルタイム RMS 口パク＆演出コールバックを駆動する (完全オフライン・Wi-Fi不要!)
 static void play_adpcm_12k_animated(spi_device_handle_t spi,
                                     const uint8_t *adpcm_data,
@@ -76,17 +76,17 @@ static void play_adpcm_12k_animated(spi_device_handle_t spi,
     int32_t pred = 0;
     int32_t idx = 0;
     int16_t prev_s = 0;
-    int16_t out48[1024]; // 256 samples @12kHz -> 1024 samples @48kHz (~21.3ms)
+    int16_t out48[1000]; // 200 samples @9.6kHz -> 1000 samples @48kHz (~20.8ms)
     int smooth_mouth = 0;
     int64_t last_anim_ms = 0;
 
     size_t pos = 0;
     while (pos < num_samples) {
-        size_t chunk_12k = num_samples - pos;
-        if (chunk_12k > 256) chunk_12k = 256;
+        size_t chunk_in = num_samples - pos;
+        if (chunk_in > 200) chunk_in = 200;
 
         int64_t sum_sq = 0;
-        for (size_t k = 0; k < chunk_12k; k++) {
+        for (size_t k = 0; k < chunk_in; k++) {
             size_t i = pos + k;
             uint8_t byte = adpcm_data[i >> 1];
             uint8_t nib = (i & 1u) ? ((byte >> 4) & 0x0Fu) : (byte & 0x0Fu);
@@ -106,16 +106,18 @@ static void play_adpcm_12k_animated(spi_device_handle_t spi,
             int16_t cur = (int16_t)pred;
             sum_sq += (int64_t)cur * (int64_t)cur;
 
-            // 12kHz -> 48kHz 4倍線形補間
-            out48[k * 4 + 0] = (int16_t)(((int32_t)prev_s * 3 + (int32_t)cur) >> 2);
-            out48[k * 4 + 1] = (int16_t)(((int32_t)prev_s + (int32_t)cur) >> 1);
-            out48[k * 4 + 2] = (int16_t)(((int32_t)prev_s + (int32_t)cur * 3) >> 2);
-            out48[k * 4 + 3] = cur;
+            // 9.6kHz -> 48kHz 5倍線形補間
+            int32_t d = (int32_t)cur - (int32_t)prev_s;
+            out48[k * 5 + 0] = (int16_t)((int32_t)prev_s + d / 5);
+            out48[k * 5 + 1] = (int16_t)((int32_t)prev_s + (d * 2) / 5);
+            out48[k * 5 + 2] = (int16_t)((int32_t)prev_s + (d * 3) / 5);
+            out48[k * 5 + 3] = (int16_t)((int32_t)prev_s + (d * 4) / 5);
+            out48[k * 5 + 4] = cur;
             prev_s = cur;
         }
 
         // 実音声 RMS から口パク開度 (0..95) を算出
-        int rms = (int)sqrtf((float)sum_sq / (float)chunk_12k);
+        int rms = (int)sqrtf((float)sum_sq / (float)chunk_in);
         int target_m = (rms > 250) ? ((rms - 250) * 100 / 5500) : 0;
         if (target_m > 95) target_m = 95;
         if (target_m < 0)  target_m = 0;
@@ -128,8 +130,8 @@ static void play_adpcm_12k_animated(spi_device_handle_t spi,
             anim_cb(spi, prog, now_ms, smooth_mouth);
         }
 
-        audio_spk_play(out48, chunk_12k * 4);
-        pos += chunk_12k;
+        audio_spk_play(out48, chunk_in * 5);
+        pos += chunk_in;
     }
 
     audio_spk_clear();

@@ -1014,6 +1014,27 @@ git checkout <タグ名>
   - v5.10 へ戻す: `git checkout release/v5.10-offline-voices-wakeup-shutdown-and-server-status`
   - v5.9 へ戻す: `git checkout release/v5.9-expressive-ui-countdown-and-singing`
 
+### [Release v5.11] 2026-12-06 16:39 — 聞き取り青字テキストのなめらか更新＆全文スクロール表示・ジングルベル原曲伸ばし＆音程修正
+- **Git タグ**: `release/v5.11-smooth-blue-scroll-and-jingle-fix`
+- **変更ファイル**:
+  - `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/main.c`:
+    - `display_draw_balloon_text_at()` を追加し、吹き出し内側 280px 枠内へ任意 X オフセットで完全クリップ描画（はみ出しゼロ）
+    - **なめらか青字ライブキャプション (`blue_caption_tick`)** を実装：
+      - 部分認識の追記や後段の補正が入った際も、一致する前半（共通 UTF-8 プレフィックス）は動かさず、差分だけを 1 文字ずつ滑らかに書き換え・追加表示（急な全画面置換を解消）
+      - 聞き取り中の長文は新しい語を右から左へなめらかに流し込み、確定後の考え中フェーズでは先頭から末尾まで一定速度（95px/s）で自動全文スクロールして全文字読めるように改善
+  - `firmware/main/system_voices_adpcm.h`, `firmware/main/error_voice_adpcm.h`, `firmware/main/system_voice.c`, `firmware/main/realtime.c`:
+    - オフライン内蔵音声全 14 種を 48kHz 厳密 5 倍比の 9.6kHz アンチエイリアス IMA-ADPCM へ最適化し、アプリパーティションの空き容量を約 42KB 回復（パーティション変更・NVS 消去なし）
+  - `server/singer.py`:
+    - **「ジングルベル（宮沢章二訳 / F major 4/4 / 128.0 拍）」を原曲楽譜の伸ばし・リズム・音程へ厳密修正**（BPM 166）：
+      - A メロ各フレーズ末尾（`はしれそりよーーー`・`かぜのようにーーー`・`ゆきのなかをーーー`・`かるくはやくーーー`・`わらいごえをーーー`・`ゆきにまけばーーー`・`はなになるよーーー`）の伸ばし位置を原曲通り 3.25 拍へ修正し、`かるく` の誤音 `D5` → `C5` および `はなになるよ` 末尾の `C5` → `F4` を修正
+      - サビの `ジン・グル・ベーール`（`べ` 1.35 拍）、`すずがなるーーー`（3.4 拍）、`ひかりのわがまーーうーー`（各 2 拍）、`もりにはやしにー ひびきながらーーー`（最終音 `ら` F4 で 3.5 拍）を原曲通りの伸ばしへ修正
+- **検証結果**:
+  - ESP-IDF v5.2.3 クリーンビルド（空き 41.7KB 確保）・CoreS3 (`/dev/ttyACM0`) フラッシュ・ローカルサーバー再起動・CoreS3 接続確認完了
+  - 「ジングルベル」全 16×8.0＝128.0 拍厳密検証・実機 VOICEVOX フル合成（46.11 秒・peak 0.486）確認完了
+- **ロールバック方法**:
+  - v5.11 へ戻す: `git checkout release/v5.11-smooth-blue-scroll-and-jingle-fix`
+  - v5.10 へ戻す: `git checkout release/v5.10-offline-voices-wakeup-shutdown-and-server-status`
+
 
 
 

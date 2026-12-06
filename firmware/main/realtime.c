@@ -791,7 +791,7 @@ static void realtime_spk_task(void *pv)
         }
 
         int sr = s_stream_sample_rate;
-        int upsample = (sr == 24000) ? 2 : (sr == 16000) ? 3 : (sr == 12000) ? 4 : 1;
+        int upsample = (sr == 24000) ? 2 : (sr == 16000) ? 3 : (sr == 12000) ? 4 : (sr == 9600) ? 5 : 1;
         // 外出先 (WSS) は携帯回線の揺らぎに備えて 256ms、LAN は 170ms プリバッファ
         size_t prebuf_bytes = (sr == 24000) ? (s_using_remote ? 12288 : 8192) : 4096;
 
@@ -858,6 +858,18 @@ static void realtime_spk_task(void *pv)
                     up_buf[out_n++] = (int16_t)(((int32_t)prev_sample * 3 + (int32_t)cur) >> 2);
                     up_buf[out_n++] = (int16_t)(((int32_t)prev_sample + (int32_t)cur) >> 1);
                     up_buf[out_n++] = (int16_t)(((int32_t)prev_sample + (int32_t)cur * 3) >> 2);
+                    up_buf[out_n++] = cur;
+                    prev_sample = cur;
+                    sum_sq += (int64_t)cur * (int64_t)cur;
+                }
+            } else if (upsample == 5) {
+                for (size_t i = 0; i < n_in; i++) {
+                    int16_t cur = src[i];
+                    int32_t d = (int32_t)cur - (int32_t)prev_sample;
+                    up_buf[out_n++] = (int16_t)((int32_t)prev_sample + d / 5);
+                    up_buf[out_n++] = (int16_t)((int32_t)prev_sample + (d * 2) / 5);
+                    up_buf[out_n++] = (int16_t)((int32_t)prev_sample + (d * 3) / 5);
+                    up_buf[out_n++] = (int16_t)((int32_t)prev_sample + (d * 4) / 5);
                     up_buf[out_n++] = cur;
                     prev_sample = cur;
                     sum_sq += (int64_t)cur * (int64_t)cur;

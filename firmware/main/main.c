@@ -75,6 +75,203 @@ static bool g_status_is_blue = false;
 static bool g_listening_has_text = false;
 static char g_error_msg[128] = "";
 
+// ── 聞き取り青字テキストのなめらか更新＆自動スクロール制御 ──
+static char    s_blue_target[256] = "";
+static char    s_blue_shown[256]  = "";
+static char    s_blue_last_drawn[256] = "";
+static float   s_blue_cur_x       = 140.0f;
+static bool    s_blue_x_inited    = false;
+static int     s_blue_last_draw_x = -99999;
+static int64_t s_blue_last_step_ms = 0;
+static int     s_blue_pan_stage   = 0; // 0=末尾追従, 1=先頭一時停止, 2=左へ全文スクロール, 3=末尾一時停止
+static int64_t s_blue_pause_until_ms = 0;
+
+static int utf8_char_byte_len(unsigned char c)
+{
+    if (c == 0) return 0;
+    if ((c & 0x80u) == 0) return 1;
+    if ((c & 0xE0u) == 0xC0u) return 2;
+    if ((c & 0xF0u) == 0xE0u) return 3;
+    if ((c & 0xF8u) == 0xF0u) return 4;
+    return 1;
+}
+
+static size_t utf8_count_chars(const char *s)
+{
+    size_t cnt = 0;
+    for (size_t i = 0; s[i] != '\0'; ) {
+        int l = utf8_char_byte_len((unsigned char)s[i]);
+        if (l <= 0) break;
+        for (int k = 1; k < l; k++) {
+            if (s[i + k] == '\0') { l = k; break; }
+        }
+        i += (size_t)l;
+        cnt++;
+    }
+    return cnt;
+}
+
+static size_t utf8_common_prefix_bytes(const char *a, const char *b)
+{
+    size_t i = 0;
+    while (a[i] != '\0' && b[i] != '\0') {
+        int la = utf8_char_byte_len((unsigned char)a[i]);
+        int lb = utf8_char_byte_len((unsigned char)b[i]);
+        if (la != lb || la <= 0) break;
+        bool same = true;
+        for (int k = 0; k < la; k++) {
+            if (a[i + k] != b[i + k] || a[i + k] == '\0') { same = false; break; }
+        }
+        if (!same) break;
+        i += (size_t)la;
+    }
+    return i;
+}
+
+static void blue_caption_reset(void)
+{
+    s_blue_target[0] = '\0';
+    s_blue_shown[0] = '\0';
+    s_blue_last_drawn[0] = '\0';
+    s_blue_cur_x = 140.0f;
+    s_blue_x_inited = false;
+    s_blue_last_draw_x = -99999;
+    s_blue_last_step_ms = 0;
+    s_blue_pan_stage = 0;
+    s_blue_pause_until_ms = 0;
+}
+
+static void blue_caption_set_target(const char *txt, int64_t now_ms)
+{
+    if (!txt) txt = "";
+    if (strcmp(s_blue_target, txt) == 0) return;
+    strncpy(s_blue_target, txt, sizeof(s_blue_target) - 1);
+    s_blue_target[sizeof(s_blue_target) - 1] = '\0';
+    // すでに表示中のテキストが空なら最初の数文字をすぐ表示し、続きを滑らかにタイプ表示
+    if (s_blue_shown[0] == '\0' && s_blue_target[0] != '\0') {
+        int l = utf8_char_byte_len((unsigned char)s_blue_target[0]);
+        if (l > 0 && (size_t)l < sizeof(s_blue_shown)) {
+            memcpy(s_blue_shown, s_blue_target, (size_t)l);
+            s_blue_shown[l] = '\0';
+        }
+        s_blue_last_step_ms = now_ms;
+    }
+    s_blue_pan_stage = 0;
+    s_blue_pause_until_ms = now_ms + 450;
+}
+
+static void blue_caption_tick(spi_device_handle_t spi, int64_t now_ms, float dt, bool allow_full_scroll)
+{
+    if (s_blue_target[0] == '\0') return;
+
+    // 1. 共通プレフィックスを保ちながら、差分だけを1文字ずつ滑らかに書き換え・伸長する
+    size_t cp = utf8_common_prefix_bytes(s_blue_shown, s_blue_target);
+    size_t shown_len = strlen(s_blue_shown);
+    size_t target_len = strlen(s_blue_target);
+
+    if (shown_len > cp) {
+        // 後半に修正が入った場合: 22ms ごとに1文字ずつ後ろを縮めてから修正語を打ち直す
+        if ((now_ms - s_blue_last_step_ms) >= 22) {
+            s_blue_last_step_ms = now_ms;
+            // 末尾の1 UTF-8文字を削除
+            size_t cut = shown_len;
+            while (cut > cp) {
+                cut--;
+                if (((unsigned char)s_blue_shown[cut] & 0xC0u) != 0x80u) break;
+            }
+            s_blue_shown[cut] = '\0';
+            shown_len = cut;
+        }
+    } else if (shown_len < target_len) {
+        // 新しい文字が伸びていく場合: 34ms ごとに1文字ずつ滑らかに追加表示（空の瞬間は即1文字目表示）
+        if (shown_len == 0 || (now_ms - s_blue_last_step_ms) >= 34) {
+            s_blue_last_step_ms = now_ms;
+            int l = utf8_char_byte_len((unsigned char)s_blue_target[shown_len]);
+            if (l > 0 && shown_len + (size_t)l < sizeof(s_blue_shown)) {
+                memcpy(s_blue_shown + shown_len, s_blue_target + shown_len, (size_t)l);
+                shown_len += (size_t)l;
+                s_blue_shown[shown_len] = '\0';
+            }
+        }
+    }
+
+    // 2. 横位置のなめらか追従 & 12文字以上の長文は全文スクロール表示!
+    size_t shown_chars = utf8_count_chars(s_blue_shown);
+    int shown_w = (int)shown_chars * (8 * FONT_SCALE);
+    bool text_settled = (strcmp(s_blue_shown, s_blue_target) == 0);
+
+    if (shown_w <= 280) {
+        float target_x = (280.0f - (float)shown_w) * 0.5f;
+        if (!s_blue_x_inited) {
+            s_blue_cur_x = target_x;
+            s_blue_x_inited = true;
+        } else {
+            float diff = target_x - s_blue_cur_x;
+            float max_step = dt * 200.0f;
+            float step = diff * 0.22f;
+            if (step > max_step) step = max_step;
+            if (step < -max_step) step = -max_step;
+            if (fabsf(diff) < 0.8f) s_blue_cur_x = target_x;
+            else s_blue_cur_x += step;
+        }
+        s_blue_pan_stage = 0;
+    } else {
+        float min_x = 280.0f - (float)shown_w - 6.0f; // 末尾が右端に綺麗に収まる位置
+        float max_x = 6.0f;                           // 先頭が左端に綺麗に収まる位置
+        if (!s_blue_x_inited) {
+            s_blue_cur_x = max_x;
+            s_blue_x_inited = true;
+        }
+
+        if (!allow_full_scroll || !text_settled) {
+            // 聞き取り中・入力伸長中: 末尾の最新語をなめらかに右から左へ流し込む
+            float diff = min_x - s_blue_cur_x;
+            float max_step = dt * 185.0f;
+            float step = diff * 0.20f;
+            if (step > max_step) step = max_step;
+            if (step < -max_step) step = -max_step;
+            if (fabsf(diff) < 0.8f) s_blue_cur_x = min_x;
+            else s_blue_cur_x += step;
+            s_blue_pan_stage = 0;
+            s_blue_pause_until_ms = now_ms + 420;
+        } else {
+            // 発話確定後（考え中）: 先頭から末尾まで全文を読めるよう自動で滑らかスクロール!
+            if (s_blue_pan_stage == 0) {
+                if (now_ms >= s_blue_pause_until_ms) {
+                    s_blue_cur_x = max_x; // 先頭へ移動して全文スクロール開始
+                    s_blue_pan_stage = 1;
+                    s_blue_pause_until_ms = now_ms + 450;
+                }
+            } else if (s_blue_pan_stage == 1) {
+                if (now_ms >= s_blue_pause_until_ms) {
+                    s_blue_pan_stage = 2;
+                }
+            } else if (s_blue_pan_stage == 2) {
+                s_blue_cur_x -= dt * 95.0f; // 読みやすい一定速度で左へスクロール
+                if (s_blue_cur_x <= min_x) {
+                    s_blue_cur_x = min_x;
+                    s_blue_pan_stage = 3;
+                    s_blue_pause_until_ms = now_ms + 550;
+                }
+            } else {
+                if (now_ms >= s_blue_pause_until_ms) {
+                    s_blue_cur_x = max_x;
+                    s_blue_pan_stage = 1;
+                    s_blue_pause_until_ms = now_ms + 450;
+                }
+            }
+        }
+    }
+
+    int draw_x = (int)roundf(s_blue_cur_x);
+    if (draw_x != s_blue_last_draw_x || strcmp(s_blue_last_drawn, s_blue_shown) != 0) {
+        s_blue_last_draw_x = draw_x;
+        strncpy(s_blue_last_drawn, s_blue_shown, sizeof(s_blue_last_drawn) - 1);
+        s_blue_last_drawn[sizeof(s_blue_last_drawn) - 1] = '\0';
+        display_draw_balloon_text_at(spi, s_blue_shown, draw_x, COLOR_LISTEN_BLUE);
+    }
+}
+
 // 音声同期スクロール・口パク用のグローバル変数 (realtime.c と共有)
 char g_response_text[512] = "";
 volatile bool g_speaking = false;
@@ -119,6 +316,7 @@ static void start_listening(spi_device_handle_t lcd_spi, const char *trigger, in
     g_lip_sync_active = false;
     g_listening_has_text = false;
     g_status_is_blue = false;
+    blue_caption_reset();
     g_state = ROBOT_STATE_RECORDING;
 
     display_set_tilt(false);
@@ -324,29 +522,30 @@ static void robot_main_task(void *pvParameters)
         while (realtime_poll_event(&ev)) {
             if (ev.type == RT_EVENT_LISTENING) {
                 const char *ltxt = ev.text[0] ? ev.text : "きいてるよ...";
-                uint16_t lcol = ev.is_blue ? COLOR_LISTEN_BLUE : COLOR_BLACK;
                 if (g_state == ROBOT_STATE_IDLE && !settings_is_open()) {
                     g_state = ROBOT_STATE_LISTENING_AUTO;
+                    blue_caption_reset();
                     g_listening_has_text = ev.is_blue;
                     if (ev.is_blue) {
                         strncpy(g_status_msg, ltxt, sizeof(g_status_msg) - 1);
                         g_status_msg[sizeof(g_status_msg) - 1] = '\0';
                         g_status_is_blue = true;
+                        blue_caption_set_target(ltxt, now_ms);
                     } else {
                         g_status_is_blue = false;
+                        display_draw_balloon_colored(lcd_spi, ltxt, COLOR_BLACK);
                     }
                     display_set_tilt(false);
                     display_draw_rec_indicator(lcd_spi, true);
-                    display_draw_balloon_colored(lcd_spi, ltxt, lcol);
                     realtime_set_camera_enabled(false);
                 } else if ((g_state == ROBOT_STATE_LISTENING_AUTO || g_state == ROBOT_STATE_RECORDING) && !settings_is_open()) {
-                    // 聞き取り中のリアルタイム部分認識テキストを青字でちらつきゼロ更新!
+                    // 聞き取り中のリアルタイム部分認識テキストをなめらか青字スクロールへ供給!
                     if (ev.is_blue && ev.text[0]) {
                         g_listening_has_text = true;
                         strncpy(g_status_msg, ltxt, sizeof(g_status_msg) - 1);
                         g_status_msg[sizeof(g_status_msg) - 1] = '\0';
                         g_status_is_blue = true;
-                        display_draw_balloon_colored(lcd_spi, ltxt, COLOR_LISTEN_BLUE);
+                        blue_caption_set_target(ltxt, now_ms);
                     }
                 }
             } else if (ev.type == RT_EVENT_THINKING) {
@@ -355,11 +554,12 @@ static void robot_main_task(void *pvParameters)
                     g_state = ROBOT_STATE_THINKING_GEMINI;
                     thinking_start_ms = now_ms;
                     if (ev.is_blue && ev.text[0]) {
-                        // 最終認識テキスト到着 → 青字でそのまま表示!
+                        // 最終認識テキスト到着 → なめらか青字スクロールへ引き継ぎ!
                         g_listening_has_text = true;
                         strncpy(g_status_msg, ev.text, sizeof(g_status_msg) - 1);
                         g_status_msg[sizeof(g_status_msg) - 1] = '\0';
                         g_status_is_blue = true;
+                        blue_caption_set_target(ev.text, now_ms);
                     } else if (ev.text[0] && !g_listening_has_text) {
                         // まだ部分認識テキストが出ていない場合のみ「考え中...」を表示
                         strncpy(g_status_msg, ev.text, sizeof(g_status_msg) - 1);
@@ -759,6 +959,9 @@ static void robot_main_task(void *pvParameters)
                 last_status_is_blue = false;
             }
             if (g_state == ROBOT_STATE_IDLE || g_state == ROBOT_STATE_THINKING_VOICEVOX || g_state == ROBOT_STATE_ERROR) {
+                if (g_listening_has_text || g_status_is_blue) {
+                    blue_caption_reset();
+                }
                 g_listening_has_text = false;
                 g_status_is_blue = false;
             }
@@ -768,13 +971,14 @@ static void robot_main_task(void *pvParameters)
 
             // ── 状態別アニメーション ──
             if (g_state == ROBOT_STATE_THINKING_GEMINI) {
-                // 吹き出しはテキストまたは色変化時のみ 1 回描画 (ちらつきゼロ＋青字認識内容維持)
-                if (strcmp(last_status_shown, g_status_msg) != 0 || last_status_is_blue != g_status_is_blue) {
+                if (g_status_is_blue) {
+                    // 青字の認識内容: なめらかタイプ更新＋長文は先頭から末尾まで全文スクロール!
+                    blue_caption_tick(lcd_spi, now_ms, dt, true);
+                } else if (strcmp(last_status_shown, g_status_msg) != 0 || last_status_is_blue != g_status_is_blue) {
                     strncpy(last_status_shown, g_status_msg, sizeof(last_status_shown) - 1);
                     last_status_shown[sizeof(last_status_shown) - 1] = '\0';
                     last_status_is_blue = g_status_is_blue;
-                    display_draw_balloon_colored(lcd_spi, g_status_msg,
-                                                 g_status_is_blue ? COLOR_LISTEN_BLUE : COLOR_BLACK);
+                    display_draw_balloon_colored(lcd_spi, g_status_msg, COLOR_BLACK);
                 }
                 // 上目づかいのジト目(半目) + 連動ほっぺた + 「うーん…」波口 (ちらつきゼロ一括転送)
                 display_draw_thinking(lcd_spi, now_ms);
@@ -1031,16 +1235,23 @@ static void robot_main_task(void *pvParameters)
             }
             else if (g_state == ROBOT_STATE_LISTENING_AUTO) {
                 display_draw_listening(lcd_spi, now_ms, level);
+                if (g_status_is_blue) {
+                    blue_caption_tick(lcd_spi, now_ms, dt, false);
+                }
                 if (!realtime_is_connected()) {
                     display_draw_rec_indicator(lcd_spi, false);
                     display_clear_listening(lcd_spi);
                     display_draw_balloon(lcd_spi, NULL);
+                    blue_caption_reset();
                     g_state = ROBOT_STATE_IDLE;
                 }
             }
             else if (g_state == ROBOT_STATE_RECORDING) {
                 int elapsed_ms = (int)(now_ms - recording_start_ms);
                 display_draw_listening(lcd_spi, now_ms, level);
+                if (g_status_is_blue) {
+                    blue_caption_tick(lcd_spi, now_ms, dt, false);
+                }
 
                 // 無音検出による超高速発話終了 (650ms)
                 int rec_dyn_silence = (int)(ambient_avg + (float)VAD_SILENCE_MARGIN);

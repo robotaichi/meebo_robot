@@ -66,6 +66,8 @@ void display_draw_string(spi_device_handle_t spi, int x, int y, const char *str,
 void display_draw_balloon(spi_device_handle_t spi, const char *text);
 // 色指定・長文自動末尾追従（ちらつきゼロ）の吹き出し描画（聞き取り内容の青字表示など）
 void display_draw_balloon_colored(spi_device_handle_t spi, const char *text, uint16_t text_color);
+// 吹き出し内任意Xオフセット描画（聞き取り青字テキストのなめらかスクロール専用・はみ出し完全クリップ）
+void display_draw_balloon_text_at(spi_device_handle_t spi, const char *text, int start_x, uint16_t text_color);
 
 // ── リアルタイム日時・曜日表示 (画面左上 x=4..87, y=2..32 — 録音赤丸の左・目/アイコン非干渉) ──
 void display_draw_clock(spi_device_handle_t spi, int month, int day, int wday, int hour, int min, bool valid);
