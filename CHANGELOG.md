@@ -1085,6 +1085,16 @@ git checkout <タグ名>
   - v5.13 へ戻す: `git checkout release/v5.13-refined-settings-reconnect-and-disconnect-reset`
   - v5.12 へ戻す: `git checkout release/v5.12-instant-stt-7songs-websearch-jingle-fix`
 
+### [Release v5.13.1] 2026-12-06 20:19 — ジングルベルの休符（間）とテンポを軽快なバランスへ最適化
+- **Git タグ**: `release/v5.13.1-jingle-bells-crisp-pacing`
+- **変更ファイル**:
+  - `server/singer.py`:
+    - 「ジングルベル」を BPM 184（全 128.0 拍の 4/4 リズム厳密維持）へ調整し、各フレーズ末尾の伸ばし（約 0.83〜0.88 秒）と休符の間（約 0.42〜0.47 秒、サビ内 0.13〜0.24 秒）を無伴奏でも間延びしない軽快なテンポバランスへ最適化（総尺 41.41 秒・RMS 0.041・peak 0.429）
+- **ロールバック方法**:
+  - v5.13.1 へ戻す: `git checkout release/v5.13.1-jingle-bells-crisp-pacing`
+  - v5.13 へ戻す: `git checkout release/v5.13-refined-settings-reconnect-and-disconnect-reset`
+
+
 
 
 
