@@ -477,13 +477,17 @@ class MeeboHub:
                     return await asyncio.to_thread(tts.get_kana, word)
 
                 was_janken_ui = self.games.is_janken_ui_active()
+                was_ui_mode = self.games.get_ui_mode()
                 game_res = await self.games.handle_turn(transcript, user_name=active_user, reading_fn=_kana_lookup)
                 now_janken_ui = self.games.is_janken_ui_active()
-                if now_janken_ui != was_janken_ui or game_res.meebo_hand:
+                now_ui_mode = self.games.get_ui_mode()
+                if now_janken_ui != was_janken_ui or now_ui_mode != was_ui_mode or game_res.meebo_hand:
                     await self.send_json({
                         "type": "janken_ui",
                         "active": now_janken_ui,
+                        "ui_mode": now_ui_mode,
                         "meebo_hand": game_res.meebo_hand,
+                        "acchi_role": game_res.acchi_role,
                         "result": game_res.janken_result,
                     })
                 if game_res.handled:
@@ -509,7 +513,9 @@ class MeeboHub:
                             await self.send_json({
                                 "type": "janken_ui",
                                 "active": True,
+                                "ui_mode": now_ui_mode,
                                 "meebo_hand": game_res.meebo_hand,
+                                "acchi_role": "",
                                 "result": game_res.janken_result,
                             })
                         total_ms = int((time.perf_counter() - t_start) * 1000)
@@ -1298,14 +1304,27 @@ async def ws_meebo(websocket: WebSocket):
                     hand = str(data.get("hand") or "").strip().lower()
                     who = (voice_id.last_result or {}).get("speaker") or config.USER_NAME
                     gres = hub.games.handle_janken_choice(hand, user_name=who)
+                    now_janken_ui = hub.games.is_janken_ui_active()
+                    now_ui_mode = hub.games.get_ui_mode()
                     await hub.send_json({
                         "type": "janken_ui",
-                        "active": hub.games.is_janken_ui_active(),
+                        "active": now_janken_ui,
+                        "ui_mode": now_ui_mode,
                         "meebo_hand": gres.meebo_hand,
+                        "acchi_role": gres.acchi_role,
                         "result": gres.janken_result,
                     })
                     if gres.handled:
-                        label_map = {"rock": "グー(タッチ)", "scissors": "チョキ(タッチ)", "paper": "パー(タッチ)", "quit": "やめる(タッチ)"}
+                        label_map = {
+                            "rock": "グー(タッチ)",
+                            "scissors": "チョキ(タッチ)",
+                            "paper": "パー(タッチ)",
+                            "up": "上(タッチ)",
+                            "down": "下(タッチ)",
+                            "left": "左(タッチ)",
+                            "right": "右(タッチ)",
+                            "quit": "やめる(タッチ)",
+                        }
                         u_txt = label_map.get(hand, hand)
                         hub.add_log("user", u_txt, {"touch": True})
                         await hub.speak_text(
@@ -1315,6 +1334,15 @@ async def ws_meebo(websocket: WebSocket):
                             mood=gres.mood,
                             scene=gres.scene or None,
                         )
+                        if now_janken_ui:
+                            await hub.send_json({
+                                "type": "janken_ui",
+                                "active": True,
+                                "ui_mode": now_ui_mode,
+                                "meebo_hand": gres.meebo_hand,
+                                "acchi_role": "",
+                                "result": gres.janken_result,
+                            })
                         asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, u_txt, gres.reply, who))
 
                 elif mtype == "ping":

@@ -149,16 +149,25 @@ void display_clear_sleeping(spi_device_handle_t spi);
 void display_draw_petting(spi_device_handle_t spi, int tx, int ty, int64_t now_ms);
 void display_clear_petting(spi_device_handle_t spi);
 
-// じゃんけんタッチボタン UI (顔の下 y=176..235 に グー / チョキ / パー / やめる を表示)
-// pressed_idx: -1=通常, 0=グー, 1=チョキ, 2=パー, 3=やめる
+// じゃんけん / あっち向いてホイ タッチボタン UI (顔の下 y=176..235)
+// mode: 0=じゃんけん(グー/チョキ/パー/やめる), 1=あっち向いてホイ(↑上/↓下/←左/→右/やめる)
+void display_set_game_ui_mode(int mode);
+int  display_get_game_ui_mode(void);
 void display_draw_janken_ui(spi_device_handle_t spi, int pressed_idx);
 void display_clear_janken_ui(spi_device_handle_t spi);
 int  display_janken_hit_test(int tx, int ty);
 
-// ミーボが出したじゃんけんの手アイコン (顔右側 x=260..313, y=72..135 に大きく表示)
-// hand: 0=消去, 1=グー, 2=チョキ, 3=パー / result: 0=なし, 1=ユーザー勝ち, 2=ミーボ勝ち, 3=あいこ
+// ミーボが出した手 / あっち向いてホイ方向カード (顔右側 x=262..315, y=72..135)
+// hand: 0=消去, 1=グー, 2=チョキ, 3=パー, 4=上, 5=下, 6=左, 7=右
+// result: 0=なし, 1=ユーザー勝ち, 2=ミーボ勝ち, 3=あいこ/セーフ
 void display_draw_janken_meebo_hand(spi_device_handle_t spi, int hand, int result);
 void display_clear_janken_meebo_hand(spi_device_handle_t spi);
+
+// あっち向いてホイ: 顔を上下左右に向ける / 視線を向けるアニメーション
+// dir: 1=上, 2=下, 3=左, 4=右 / role: 1=顔を向ける(防御), 2=指差し視線(攻撃)
+// result: 1=ユーザー勝ち, 2=ミーボ勝ち, 3=セーフ / mouth_open_pct: -1=表情口, 0..100=口パク連動
+void display_draw_acchi_look(spi_device_handle_t spi, int dir, int role, int result, int64_t now_ms, int mouth_open_pct);
+void display_clear_acchi_look(spi_device_handle_t spi);
 
 // 拡大した UTF-8 文字列描画 (1バイト/3バイト日本語混在)
 void display_draw_string_utf8_scaled(spi_device_handle_t spi, int x, int y, const char *str, int scale, uint16_t color, uint16_t bg_color);

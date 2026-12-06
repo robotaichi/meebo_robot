@@ -1144,6 +1144,32 @@ git checkout <タグ名>
   - v5.15 へ戻す: `git checkout release/v5.15-news-anchor-mode-accurate-ikimono-and-smooth-start`
   - v5.14 へ戻す: `git checkout release/v5.14-singing-notes-websearch-anim-and-ikimono-fix`
 
+### [Release v5.16] 2026-12-06 — あっち向いてホイ完全対応（顔向きアニメーション＋方向タッチUI＋音声プレイ改善）
+- **Git タグ**: `release/v5.16-acchi-muite-hoi-ui-and-anim`
+- **背景・ユーザー要望**:
+  - 「あっちむいてほいができるようにして」
+- **主な変更内容**:
+  - `server/games.py`, `server/main.py`:
+    - **あっち向いてホイ完全フロー＆バグ修正**:
+      - じゃんけん勝敗決定後に `active_game="acchi"` 中に「あっち向いてホイ、上！」と発話すると、新規ゲーム開始判定に吸われてじゃんけんへリセットされてしまっていた致命的バグを修正（`active_game == "acchi"` の方向判定を最優先処理）。
+      - `is_janken_ui_active()` を `("janken", "acchi")` 両対応へ拡張し、`get_ui_mode()` (`"janken"` / `"acchi"`) および `acchi_role` (`"face"` / `"point"`)・勝敗スコア（`acchi_user_wins` / `acchi_meebo_wins`）を追加。
+      - `handle_janken_choice()` を `up / down / left / right / quit` に対応させ、画面下タッチボタンでも音声（「上・下・左・右」）でもシームレスに遊べるように改善。
+      - `parse_direction()` で「何を出した？」「やめて下さい」「上手」の誤反応を除外し、無関係な質問（天気・時間・歌・ニュース等）で自動終了して通常会話へ戻れるよう対応。
+  - `server/stt.py`, `server/stt_corrections.json`:
+    - `_DOMAIN_BOOST_WORDS` に `"あっち向いてホイ"` を追加し、「あっち向いてぽい / はい / 恋 / ほい」等の誤認識補正を追加。
+  - `firmware/main/realtime.c`, `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/main.c`:
+    - **あっち向いてホイ専用タッチUI (`y=176..234`)**: じゃんけん決着後に画面下のタッチボタンが `↑上 / ↓下 / ←左 / →右 / やめる` の 5 ボタンへ自動切替。
+    - **ミーボの顔向き＆方向カードアニメーション (追加 DRAM 0B)**:
+      - ミーボが防御（ユーザー攻撃）時は、目（視線瞳＋立体遠近感）・ほっぺ・口全体が `220ms` のキレのあるイージングで上下左右にクイッと顔を向け、当てられた時は驚き顔（`o` 口＋お祝い演出）、回避時は得意げ笑顔を表示。
+      - ミーボが攻撃時は視線を指差し方向へ向けて、右側カード（`x=262..315`）に勝敗別カラーの太矢印＋「上/下/左/右」を大きく表示。
+      - 切断・おやすみ・設定パネル開閉時のクリーンリセットを完備。
+- **検証結果**:
+  - サーバー単体テスト（STT 補正、`parse_direction` 境界値、じゃんけん→あっち向いてホイ音声/タッチ両対応、勝敗集計、自動終了）全件パス。
+  - ESP-IDF v5.2.3 クリーンビルド（`meebot-fw.bin` `0x16f8a0` bytes / `0x7760` = 30.6KB free、警告・エラー 0 件）、CoreS3 (`/dev/ttyACM0`) フラッシュ、ローカルサーバー再起動、`core_s3_connected: true` 確認。
+- **ロールバック方法**:
+  - v5.16 へ戻す: `git checkout release/v5.16-acchi-muite-hoi-ui-and-anim`
+  - v5.15 へ戻す: `git checkout release/v5.15-news-anchor-mode-accurate-ikimono-and-smooth-start`
+
 
 
 

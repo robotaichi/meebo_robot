@@ -463,24 +463,38 @@ static void handle_server_json(const char *json_str)
         ESP_LOGI(TAG, "Server sleep command -> %d", is_sl);
         push_event(RT_EVENT_SLEEP, "", is_sl);
     } else if (strcmp(t, "janken_ui") == 0) {
-        cJSON *act = cJSON_GetObjectItem(root, "active");
-        cJSON *mh  = cJSON_GetObjectItem(root, "meebo_hand");
-        cJSON *res = cJSON_GetObjectItem(root, "result");
+        cJSON *act  = cJSON_GetObjectItem(root, "active");
+        cJSON *mh   = cJSON_GetObjectItem(root, "meebo_hand");
+        cJSON *res  = cJSON_GetObjectItem(root, "result");
+        cJSON *um   = cJSON_GetObjectItem(root, "ui_mode");
+        cJSON *role = cJSON_GetObjectItem(root, "acchi_role");
         bool is_act = (act && cJSON_IsBool(act) && cJSON_IsTrue(act));
         int hand_v = 0;
         if (mh && cJSON_IsString(mh)) {
             if (strcmp(mh->valuestring, "rock") == 0)          hand_v = 1;
             else if (strcmp(mh->valuestring, "scissors") == 0) hand_v = 2;
             else if (strcmp(mh->valuestring, "paper") == 0)    hand_v = 3;
+            else if (strcmp(mh->valuestring, "up") == 0)       hand_v = 4;
+            else if (strcmp(mh->valuestring, "down") == 0)     hand_v = 5;
+            else if (strcmp(mh->valuestring, "left") == 0)     hand_v = 6;
+            else if (strcmp(mh->valuestring, "right") == 0)    hand_v = 7;
         }
         int res_v = 0;
         if (res && cJSON_IsString(res)) {
             if (strcmp(res->valuestring, "user_win") == 0)       res_v = 1;
             else if (strcmp(res->valuestring, "meebo_win") == 0) res_v = 2;
-            else if (strcmp(res->valuestring, "draw") == 0)      res_v = 3;
+            else if (strcmp(res->valuestring, "draw") == 0 ||
+                     strcmp(res->valuestring, "miss") == 0)      res_v = 3;
         }
-        ESP_LOGI(TAG, "Server janken_ui -> active=%d hand=%d res=%d", is_act, hand_v, res_v);
-        push_event_ex(RT_EVENT_JANKEN_UI, "", is_act, hand_v, res_v, 0, 0);
+        int ui_mode = (um && cJSON_IsString(um) && strcmp(um->valuestring, "acchi") == 0) ? 1 : 0;
+        int role_v = 0;
+        if (role && cJSON_IsString(role)) {
+            if (strcmp(role->valuestring, "face") == 0)       role_v = 1;
+            else if (strcmp(role->valuestring, "point") == 0) role_v = 2;
+        }
+        ESP_LOGI(TAG, "Server janken_ui -> active=%d mode=%d hand=%d role=%d res=%d",
+                 is_act, ui_mode, hand_v, role_v, res_v);
+        push_event_ex(RT_EVENT_JANKEN_UI, "", is_act, hand_v, res_v, ui_mode, role_v);
     } else if (strcmp(t, "speech_text") == 0) {
         cJSON *tx = cJSON_GetObjectItem(root, "text");
         cJSON *du = cJSON_GetObjectItem(root, "duration_ms");

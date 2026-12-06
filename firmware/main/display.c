@@ -448,6 +448,11 @@ static bool    s_singing_notes_drawn   = false;
 static int64_t s_singing_notes_last_ms = 0;
 static bool    s_web_search_active     = false;
 static int64_t s_web_search_last_ms    = 0;
+static bool    s_acchi_look_active     = false;
+static int64_t s_acchi_look_last_ms    = 0;
+static int64_t s_acchi_look_start_ms   = 0;
+static int     s_acchi_look_dir_cur    = 0;
+static int     s_game_ui_mode          = 0;
 
 void display_draw_face_full(spi_device_handle_t spi, int eye_open_pct)
 {
@@ -458,6 +463,8 @@ void display_draw_face_full(spi_device_handle_t spi, int eye_open_pct)
     s_singing_notes_active = false;
     s_singing_notes_drawn = false;
     s_web_search_active = false;
+    s_acchi_look_active = false;
+    s_acchi_look_dir_cur = 0;
     display_fill_rect_internal(spi, 0, 0, LCD_WIDTH, LCD_HEIGHT, COLOR_BLACK);
     draw_cheeks(spi);
     display_draw_eyes(spi, eye_open_pct);
@@ -4182,7 +4189,8 @@ void display_clear_petting(spi_device_handle_t spi)
 }
 
 // ══════════════════════════════════════════════════════════════
-//  じゃんけん タッチUI (顔の下エリア y=176..235 に グー / チョキ / パー / やめる)
+//  じゃんけん / あっち向いてホイ タッチUI & 顔向きアニメーション
+//  (顔の下エリア y=176..234, DRAM増加 0B — s_think_eye_canvas 再利用)
 // ══════════════════════════════════════════════════════════════
 
 typedef struct {
@@ -4201,6 +4209,62 @@ static const janken_btn_t s_janken_btns[4] = {
     { 166, 176, 76, 58, "パー",   0x01EE, 0x07FF }, // スカイシアン
     { 246, 176, 68, 58, "やめる", 0x2945, 0xAD55 }, // 落ち着いたグレー
 };
+
+static const janken_btn_t s_acchi_btns[5] = {
+    {   4, 176, 60, 58, "上",     0x01EE, 0x07FF }, // スカイシアン ↑
+    {  68, 176, 60, 58, "下",     0x39A0, 0xFFE0 }, // サニーゴールド ↓
+    { 132, 176, 60, 58, "左",     0x3882, 0xFB56 }, // コーラルピンク ←
+    { 196, 176, 60, 58, "右",     0x28D4, 0xC4DF }, // ラベンダー →
+    { 260, 176, 56, 58, "やめる", 0x2945, 0xAD55 }, // グレー ✕
+};
+
+void display_set_game_ui_mode(int mode)
+{
+    s_game_ui_mode = (mode == 1) ? 1 : 0;
+}
+
+int display_get_game_ui_mode(void)
+{
+    return s_game_ui_mode;
+}
+
+static void draw_acchi_arrow_in_canvas(int dir_idx, uint16_t bg_rgb565, uint16_t arrow_rgb565)
+{
+    // 32x30 矢印アイコンキャンバス (s_think_eye_canvas 再利用)
+    // dir_idx: 0=上(↑), 1=下(↓), 2=左(←), 3=右(→), 4=やめる(✕)
+    const int cw = 32, ch = 30;
+    uint16_t bg_be  = to_be565(bg_rgb565);
+    uint16_t col_be = to_be565(arrow_rgb565);
+    uint16_t red_be = to_be565(0xFB56);
+
+    for (int i = 0; i < cw * ch; i++) s_think_eye_canvas[i] = bg_be;
+
+    if (dir_idx == 0) {
+        // 上向き太矢印 ↑
+        canvas_line(s_think_eye_canvas, cw, ch, 16, 25, 16, 6, 5, col_be);
+        canvas_line(s_think_eye_canvas, cw, ch, 16, 5, 7, 14, 4, col_be);
+        canvas_line(s_think_eye_canvas, cw, ch, 16, 5, 25, 14, 4, col_be);
+    } else if (dir_idx == 1) {
+        // 下向き太矢印 ↓
+        canvas_line(s_think_eye_canvas, cw, ch, 16, 5, 16, 24, 5, col_be);
+        canvas_line(s_think_eye_canvas, cw, ch, 16, 25, 7, 16, 4, col_be);
+        canvas_line(s_think_eye_canvas, cw, ch, 16, 25, 25, 16, 4, col_be);
+    } else if (dir_idx == 2) {
+        // 左向き太矢印 ←
+        canvas_line(s_think_eye_canvas, cw, ch, 26, 15, 7, 15, 5, col_be);
+        canvas_line(s_think_eye_canvas, cw, ch, 6, 15, 15, 6, 4, col_be);
+        canvas_line(s_think_eye_canvas, cw, ch, 6, 15, 15, 24, 4, col_be);
+    } else if (dir_idx == 3) {
+        // 右向き太矢印 →
+        canvas_line(s_think_eye_canvas, cw, ch, 6, 15, 25, 15, 5, col_be);
+        canvas_line(s_think_eye_canvas, cw, ch, 26, 15, 17, 6, 4, col_be);
+        canvas_line(s_think_eye_canvas, cw, ch, 26, 15, 17, 24, 4, col_be);
+    } else {
+        // やめる (赤い ✕)
+        canvas_line(s_think_eye_canvas, cw, ch, 8, 7, 23, 22, 3, red_be);
+        canvas_line(s_think_eye_canvas, cw, ch, 23, 7, 8, 22, 3, red_be);
+    }
+}
 
 static void draw_janken_icon_in_canvas(int idx, uint16_t bg_rgb565)
 {
@@ -4260,21 +4324,29 @@ void display_draw_janken_ui(spi_device_handle_t spi, int pressed_idx)
 {
     lcd_lock();
     g_janken_ui_visible = true;
-    // 下部エリアをクリアして 4 つのタッチボタンを描画
+    // 下部エリアをクリアしてゲームモード別のタッチボタンを描画
     display_fill_rect_internal(spi, 0, 174, LCD_WIDTH, LCD_HEIGHT - 174, COLOR_BLACK);
 
-    for (int i = 0; i < 4; i++) {
-        const janken_btn_t *b = &s_janken_btns[i];
+    const bool is_acchi = (s_game_ui_mode == 1);
+    const janken_btn_t *btns = is_acchi ? s_acchi_btns : s_janken_btns;
+    const int count = is_acchi ? 5 : 4;
+
+    for (int i = 0; i < count; i++) {
+        const janken_btn_t *b = &btns[i];
         bool pressed = (i == pressed_idx);
         uint16_t fill = pressed ? b->border : b->bg;
         uint16_t bord = pressed ? COLOR_WHITE : b->border;
         uint16_t txtc = pressed ? COLOR_BLACK : COLOR_WHITE;
 
         draw_rounded_rect(spi, b->x, b->y, b->w, b->h, 10, fill, bord);
-        draw_janken_icon_in_canvas(i, fill);
+        if (is_acchi) {
+            draw_acchi_arrow_in_canvas(i, fill, pressed ? COLOR_BLACK : b->border);
+        } else {
+            draw_janken_icon_in_canvas(i, fill);
+        }
         spi_blit(spi, b->x + (b->w - 32) / 2, b->y + 5, 32, 30, s_think_eye_canvas);
 
-        // ラベル中央揃え (scale=2 -> 1文字16px)
+        // ラベル中央揃え (収まらなければ scale=1 へ自動調整)
         int chars = 0;
         for (int k = 0; b->label[k] != '\0'; ) {
             int rl = 0; uint32_t uc = 0;
@@ -4283,10 +4355,15 @@ void display_draw_janken_ui(spi_device_handle_t spi, int pressed_idx)
             chars++;
             k += rl;
         }
+        int scale = 2;
         int tw = chars * 16;
+        if (tw > b->w - 6) {
+            scale = 1;
+            tw = chars * 8;
+        }
         int tx = b->x + (b->w - tw) / 2;
-        int ty = b->y + 38;
-        display_draw_string_utf8_scaled_internal(spi, tx, ty, b->label, 2, txtc, fill);
+        int ty = b->y + 38 + (scale == 1 ? 4 : 0);
+        display_draw_string_utf8_scaled_internal(spi, tx, ty, b->label, scale, txtc, fill);
     }
     lcd_unlock();
 }
@@ -4306,8 +4383,10 @@ int display_janken_hit_test(int tx, int ty)
 {
     if (!g_janken_ui_visible) return -1;
     if (ty < 170) return -1;
-    for (int i = 0; i < 4; i++) {
-        const janken_btn_t *b = &s_janken_btns[i];
+    const janken_btn_t *btns = (s_game_ui_mode == 1) ? s_acchi_btns : s_janken_btns;
+    const int count = (s_game_ui_mode == 1) ? 5 : 4;
+    for (int i = 0; i < count; i++) {
+        const janken_btn_t *b = &btns[i];
         if (tx >= b->x - 2 && tx <= b->x + b->w + 2 && ty >= b->y - 4 && ty <= b->y + b->h + 4) {
             return i;
         }
@@ -4315,34 +4394,43 @@ int display_janken_hit_test(int tx, int ty)
     return -1;
 }
 
-// ── ミーボが出したじゃんけんの手アイコン (顔右側 x=262..315, y=72..135) ──
+// ── ミーボが出したじゃんけんの手 / あっち向いてホイ方向カード (顔右側 x=262..315, y=72..135) ──
 void display_draw_janken_meebo_hand(spi_device_handle_t spi, int hand, int result)
 {
-    if (hand < 1 || hand > 3) {
+    if (hand < 1 || hand > 7) {
         display_clear_janken_meebo_hand(spi);
         return;
     }
     lcd_lock();
     s_janken_hand_visible = true;
 
-    // 結果に応じた枠色: 1=ユーザー勝ち(ピンク金), 2=ミーボ勝ち(ゴールド), 3=あいこ(シアン), 0=白
+    // 結果に応じた枠色: 1=ユーザー勝ち(ピンク), 2=ミーボ勝ち(ゴールド), 3=あいこ/セーフ(シアン), 0=白
     uint16_t bg_col = (result == 1) ? 0x3882 : ((result == 2) ? 0x39A0 : ((result == 3) ? 0x01EE : 0x18E3));
     uint16_t bd_col = (result == 1) ? 0xFB56 : ((result == 2) ? 0xFFE0 : ((result == 3) ? 0x07FF : COLOR_WHITE));
 
     const int bx = 262, by = 72, bw = 54, bh = 64;
-    // 右マージン全体 (y=56..167) の前シーン残骸を完全掃除してから手カードを描画 (謎の線ゼロ!)
+    // 右マージン全体 (y=56..167) の前シーン残骸を完全掃除してからカードを描画
     display_fill_rect_internal(spi, 260, 56, 58, 112, COLOR_BLACK);
     draw_rounded_rect(spi, bx, by, bw, bh, 10, bg_col, bd_col);
 
-    // 32x30 手アイコン (hand: 1=rock->idx 0, 2=scissors->idx 1, 3=paper->idx 2)
-    draw_janken_icon_in_canvas(hand - 1, bg_col);
+    const char *lbl = "";
+    int chars = 2;
+    if (hand <= 3) {
+        // 32x30 手アイコン (hand: 1=rock->idx 0, 2=scissors->idx 1, 3=paper->idx 2)
+        draw_janken_icon_in_canvas(hand - 1, bg_col);
+        static const char *const k_lbls[3] = { "グー", "チョキ", "パー" };
+        lbl = k_lbls[hand - 1];
+        chars = (hand == 2) ? 3 : 2;
+    } else {
+        // 32x30 方向矢印アイコン (hand: 4=up->0, 5=down->1, 6=left->2, 7=right->3)
+        draw_acchi_arrow_in_canvas(hand - 4, bg_col, bd_col);
+        static const char *const k_dir_lbls[4] = { "上", "下", "左", "右" };
+        lbl = k_dir_lbls[hand - 4];
+        chars = 1;
+    }
     spi_blit(spi, bx + (bw - 32) / 2, by + 6, 32, 30, s_think_eye_canvas);
 
-    // 下に大きく手名ラベル (グー / チョキ / パー, scale=2 or 1)
-    static const char *const k_lbls[3] = { "グー", "チョキ", "パー" };
-    const char *lbl = k_lbls[hand - 1];
     int scale = 2;
-    int chars = (hand == 2) ? 3 : 2;
     int tw = chars * 8 * scale;
     if (tw > bw - 4) {
         scale = 1;
@@ -4361,6 +4449,174 @@ void display_clear_janken_meebo_hand(spi_device_handle_t spi)
     s_janken_hand_visible = false;
     lcd_lock();
     display_fill_rect_internal(spi, 260, 56, 58, 112, COLOR_BLACK);
+    lcd_unlock();
+}
+
+// ══════════════════════════════════════════════════════════════
+//  あっち向いてホイ 顔向きアニメーション (上下左右へ顔をクイッと向ける!)
+// ══════════════════════════════════════════════════════════════
+
+static void draw_acchi_eye_box(spi_device_handle_t spi, int box_cx, int box_cy,
+                               int gx, int gy, int rx, int ry, int pdx, int pdy, bool surprised)
+{
+    int x0 = box_cx - THINK_EYE_W / 2;
+    int y0 = box_cy - THINK_EYE_H / 2;
+    int cx = THINK_EYE_W / 2 + gx;
+    int cy = THINK_EYE_H / 2 + gy;
+
+    uint16_t fg_be    = to_be565(COLOR_WHITE);
+    uint16_t pupil_be = to_be565(0x0214); // 深いロイヤルブルーの瞳 (視線方向が一目でわかる!)
+    uint16_t glint_be = to_be565(0x07FF); // キラッとシアンハイライト
+    memset(s_think_eye_canvas, 0, sizeof(s_think_eye_canvas));
+
+    // 白目 (楕円)
+    for (int row = 0; row < THINK_EYE_H; row++) {
+        int dy = row - cy;
+        if (ry <= 0) continue;
+        float t = 1.0f - (float)(dy * dy) / (float)(ry * ry);
+        if (t <= 0.0f) continue;
+        int hw = (int)(rx * sqrtf(t));
+        int xl = cx - hw;
+        int xr = cx + hw;
+        if (xl < 0) xl = 0;
+        if (xr >= THINK_EYE_W) xr = THINK_EYE_W - 1;
+        for (int col = xl; col <= xr; col++) {
+            s_think_eye_canvas[row * THINK_EYE_W + col] = fg_be;
+        }
+    }
+
+    // 視線方向を示す可愛い瞳 + ハイライト
+    int pr = surprised ? 6 : 8;
+    int px = cx + pdx;
+    int py = cy + pdy;
+    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, px, py, pr, pupil_be);
+    canvas_circle(s_think_eye_canvas, THINK_EYE_W, THINK_EYE_H, px - 2, py - 2, 2, glint_be);
+
+    spi_blit(spi, x0, y0, THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
+}
+
+static void draw_acchi_mouth_box(spi_device_handle_t spi, int mx, int my,
+                                 bool surprised, bool happy_grin, int mouth_open_pct)
+{
+    int x0 = MOUTH_CX - THINK_MOUTH_W / 2;
+    int y0 = MOUTH_Y - THINK_MOUTH_H / 2;
+    int cx = THINK_MOUTH_W / 2 + mx;
+    int cy = THINK_MOUTH_H / 2 + my;
+
+    uint16_t fg_be = to_be565(COLOR_WHITE);
+    memset(s_think_mouth_canvas, 0, sizeof(s_think_mouth_canvas));
+
+    if (mouth_open_pct > 15) {
+        // 発話中は向いた方向のまま口パク連動!
+        int rx = 10 + (mouth_open_pct * 5) / 100;
+        int ry = 3 + (mouth_open_pct * 5) / 100;
+        if (ry > 8) ry = 8;
+        for (int row = 0; row < THINK_MOUTH_H; row++) {
+            int dy = row - cy;
+            float v = 1.0f - (float)(dy * dy) / (float)(ry * ry);
+            if (v > 0.0f) {
+                int hw = (int)(rx * sqrtf(v));
+                int xl = cx - hw, xr = cx + hw;
+                if (xl < 0) xl = 0;
+                if (xr >= THINK_MOUTH_W) xr = THINK_MOUTH_W - 1;
+                for (int col = xl; col <= xr; col++) {
+                    s_think_mouth_canvas[row * THINK_MOUTH_W + col] = fg_be;
+                }
+            }
+        }
+    } else if (surprised) {
+        // 当てられた! 「あっ！」と丸く驚いた口 (o)
+        canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx, cy, 7, fg_be);
+        canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx, cy, 4, 0x0000);
+    } else if (happy_grin) {
+        // セーフ / 勝ち! ニッコリ笑顔口 (◡)
+        for (int dx = -14; dx <= 14; dx++) {
+            float u = (float)dx / 14.0f;
+            int dy = (int)roundf(5.5f * (1.0f - u * u)) - 2;
+            canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx + dx, cy + dy, 2, fg_be);
+        }
+    } else {
+        // 通常の可愛いにっこり一文字
+        for (int dx = -12; dx <= 12; dx++) {
+            canvas_circle(s_think_mouth_canvas, THINK_MOUTH_W, THINK_MOUTH_H, cx + dx, cy, 2, fg_be);
+        }
+    }
+
+    spi_blit(spi, x0, y0, THINK_MOUTH_W, THINK_MOUTH_H, s_think_mouth_canvas);
+}
+
+void display_draw_acchi_look(spi_device_handle_t spi, int dir, int role, int result,
+                             int64_t now_ms, int mouth_open_pct)
+{
+    if (dir < 1 || dir > 4) return;
+    if (s_acchi_look_active && s_acchi_look_dir_cur == dir && (now_ms - s_acchi_look_last_ms) < 33) {
+        return;
+    }
+    s_acchi_look_last_ms = now_ms;
+
+    lcd_lock();
+    if (!s_acchi_look_active || s_acchi_look_dir_cur != dir) {
+        s_acchi_look_active = true;
+        s_acchi_look_dir_cur = dir;
+        s_acchi_look_start_ms = now_ms;
+        display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
+        display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+        display_fill_rect_internal(spi, CHEEK_R_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+        display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
+    }
+
+    // 220ms でクイッと勢いよく顔を向けるイージング (ease-out back 風)
+    float t = (float)(now_ms - s_acchi_look_start_ms) / 220.0f;
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    float inv = 1.0f - t;
+    float p = 1.0f - inv * inv * inv; // 滑らか＆キレのあるイーズアウト
+
+    // role==1(防御: 顔を大きく向ける) / role==2(攻撃: 指差し方向へ視線を向ける)
+    float scale = (role == 1) ? 1.0f : 0.62f;
+
+    int dx_sign = (dir == 3) ? -1 : ((dir == 4) ? 1 : 0); // 3=左, 4=右
+    int dy_sign = (dir == 1) ? -1 : ((dir == 2) ? 1 : 0); // 1=上, 2=下
+
+    int eye_dx   = (int)roundf(dx_sign * 13.0f * scale * p);
+    int eye_dy   = (int)roundf(dy_sign * 7.0f  * scale * p);
+    int pupil_dx = (int)roundf(dx_sign * 7.0f  * p);
+    int pupil_dy = (int)roundf(dy_sign * 6.0f  * p);
+    int cheek_dx = (int)roundf(dx_sign * 10.0f * scale * p);
+    int cheek_dy = (int)roundf(dy_sign * 5.0f  * scale * p);
+    int mouth_dx = (int)roundf(dx_sign * 13.0f * scale * p);
+    int mouth_dy = (int)roundf(dy_sign * 4.0f  * scale * p);
+
+    // 左右を向くときは奥側の目を少し細くして立体的な顔向きを演出!
+    int l_rx = (dir == 3 && role == 1) ? 16 : 20;
+    int r_rx = (dir == 4 && role == 1) ? 16 : 20;
+    int ry   = (dy_sign != 0 && role == 1) ? 17 : 20;
+
+    bool surprised  = (role == 1 && result == 1); // ユーザーに当てられた!
+    bool happy_grin = (result == 2 || (role == 1 && result == 3)); // 勝ち or 回避成功!
+
+    draw_acchi_eye_box(spi, EYE_L_X, EYE_Y, eye_dx, eye_dy, l_rx, ry, pupil_dx, pupil_dy, surprised);
+    draw_acchi_eye_box(spi, EYE_R_X, EYE_Y, eye_dx, eye_dy, r_rx, ry, pupil_dx, pupil_dy, surprised);
+    draw_anim_cheek_box(spi, CHEEK_L_X, cheek_dx, 3 + cheek_dy, CHEEK_R, CHEEK_R);
+    draw_anim_cheek_box(spi, CHEEK_R_X, cheek_dx, 3 + cheek_dy, CHEEK_R, CHEEK_R);
+    draw_acchi_mouth_box(spi, mouth_dx, mouth_dy, surprised, happy_grin, mouth_open_pct);
+
+    lcd_unlock();
+}
+
+void display_clear_acchi_look(spi_device_handle_t spi)
+{
+    if (!s_acchi_look_active) return;
+    s_acchi_look_active = false;
+    s_acchi_look_dir_cur = 0;
+    lcd_lock();
+    display_fill_rect_internal(spi, 58, 56, 200, 54, COLOR_BLACK);
+    display_fill_rect_internal(spi, CHEEK_L_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+    display_fill_rect_internal(spi, CHEEK_R_X - ANIM_CHEEK_W / 2, ANIM_CHEEK_Y0, ANIM_CHEEK_W, ANIM_CHEEK_H, COLOR_BLACK);
+    display_fill_rect_internal(spi, MOUTH_CX - 38, MOUTH_Y - 12, 76, 24, COLOR_BLACK);
+    draw_cheeks(spi);
+    display_draw_eyes(spi, 100);
+    display_draw_mouth(spi, false);
     lcd_unlock();
 }
 

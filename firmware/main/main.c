@@ -212,6 +212,10 @@ static int64_t         g_scene_until_ms = 0;
 static int64_t         g_mood_until_ms = 0;
 static bool            g_pending_sleep = false;
 static bool            g_janken_ui_active = false;
+static int             g_acchi_look_dir = 0;      // 0=なし, 1=上, 2=下, 3=左, 4=右
+static int             g_acchi_look_role = 0;     // 1=顔向き(防御), 2=指差し視線(攻撃)
+static int             g_acchi_look_res = 0;      // 1=ユーザー勝ち, 2=ミーボ勝ち, 3=セーフ
+static int64_t         g_acchi_look_until_ms = 0;
 static bool            g_petting_now = false;
 static int64_t         g_last_pet_notify_ms = 0;
 
@@ -624,14 +628,31 @@ static void robot_main_task(void *pvParameters)
                 }
             } else if (ev.type == RT_EVENT_JANKEN_UI) {
                 g_janken_ui_active = ev.happy;
+                int prev_mode = display_get_game_ui_mode();
+                display_set_game_ui_mode(ev.duration_ms);
                 if (!settings_is_open()) {
                     if (!g_janken_ui_active) {
+                        g_acchi_look_dir = 0;
+                        g_acchi_look_until_ms = 0;
+                        display_set_game_ui_mode(0);
                         display_clear_janken_ui(lcd_spi);
                         display_clear_janken_meebo_hand(lcd_spi);
-                    } else if (ev.mood >= 1 && ev.mood <= 3) {
-                        display_draw_janken_meebo_hand(lcd_spi, ev.mood, ev.scene);
+                        display_clear_acchi_look(lcd_spi);
                     } else {
-                        display_clear_janken_meebo_hand(lcd_spi);
+                        if (ev.mood >= 1 && ev.mood <= 7) {
+                            display_draw_janken_meebo_hand(lcd_spi, ev.mood, ev.scene);
+                        } else {
+                            display_clear_janken_meebo_hand(lcd_spi);
+                        }
+                        if (ev.mood >= 4 && ev.mood <= 7 && ev.audio_duration_ms > 0) {
+                            g_acchi_look_dir = ev.mood - 3;
+                            g_acchi_look_role = ev.audio_duration_ms;
+                            g_acchi_look_res = ev.scene;
+                            g_acchi_look_until_ms = now_ms + 3200;
+                        }
+                        if (g_janken_ui_visible && prev_mode != ev.duration_ms) {
+                            display_draw_janken_ui(lcd_spi, -1);
+                        }
                     }
                 }
             } else if (ev.type == RT_EVENT_SPEECH_TEXT) {
@@ -836,6 +857,9 @@ static void robot_main_task(void *pvParameters)
                     g_scene = DISPLAY_SCENE_NONE;
                     g_scene_until_ms = 0;
                     g_janken_ui_active = false;
+                    g_acchi_look_dir = 0;
+                    g_acchi_look_until_ms = 0;
+                    display_set_game_ui_mode(0);
                     g_response_text[0] = '\0';
                     g_status_msg[0] = '\0';
                     g_status_is_blue = false;
@@ -855,6 +879,7 @@ static void robot_main_task(void *pvParameters)
                     display_clear_scene(lcd_spi);
                     display_clear_janken_ui(lcd_spi);
                     display_clear_janken_meebo_hand(lcd_spi);
+                    display_clear_acchi_look(lcd_spi);
                     display_draw_rec_indicator(lcd_spi, false);
                     display_draw_face_full(lcd_spi, 100);
                     draw_current_clock(lcd_spi);
@@ -916,7 +941,11 @@ static void robot_main_task(void *pvParameters)
                 display_clear_petting(lcd_spi);
                 display_clear_janken_ui(lcd_spi);
                 display_clear_janken_meebo_hand(lcd_spi);
+                display_clear_acchi_look(lcd_spi);
                 g_janken_ui_active = false;
+                g_acchi_look_dir = 0;
+                g_acchi_look_until_ms = 0;
+                display_set_game_ui_mode(0);
                 g_mood = DISPLAY_MOOD_NORMAL;
                 g_scene = DISPLAY_SCENE_NONE;
                 display_draw_sleeping(lcd_spi, now_ms);
@@ -972,7 +1001,7 @@ static void robot_main_task(void *pvParameters)
             if (smooth_mouth < 3 && target_mouth == 0) smooth_mouth = 0;
 
             if ((g_state == ROBOT_STATE_THINKING_VOICEVOX || g_state == ROBOT_STATE_ERROR) &&
-                g_mood != DISPLAY_MOOD_WHISTLE &&
+                g_mood != DISPLAY_MOOD_WHISTLE && g_acchi_look_dir == 0 &&
                 happy_hold_until_ms == 0 && abs(smooth_mouth - last_mouth_open) >= 3) {
                 last_mouth_open = smooth_mouth;
                 display_draw_mouth_open(lcd_spi, smooth_mouth);
@@ -1004,6 +1033,13 @@ static void robot_main_task(void *pvParameters)
             }
             if (g_state != ROBOT_STATE_WEB_SEARCH) {
                 display_clear_web_search(lcd_spi);
+            }
+            if (g_acchi_look_dir > 0 &&
+                (now_ms >= g_acchi_look_until_ms ||
+                 (g_state != ROBOT_STATE_THINKING_VOICEVOX && g_state != ROBOT_STATE_IDLE))) {
+                g_acchi_look_dir = 0;
+                g_acchi_look_until_ms = 0;
+                display_clear_acchi_look(lcd_spi);
             }
 
             // ── 状態別アニメーション ──
@@ -1161,7 +1197,10 @@ static void robot_main_task(void *pvParameters)
                         // 通常曲の歌唱中: 左右サイドマージンにカラフルな音符 ♪/♫ をふわふわ描画!
                         display_draw_singing_notes(lcd_spi, now_ms);
                     }
-                    if (g_scene == DISPLAY_SCENE_TYPHOON) {
+                    if (g_acchi_look_dir > 0) {
+                        display_draw_acchi_look(lcd_spi, g_acchi_look_dir, g_acchi_look_role, g_acchi_look_res,
+                                                now_ms, g_lip_sync_active ? smooth_mouth : -1);
+                    } else if (g_scene == DISPLAY_SCENE_TYPHOON) {
                         // 台風シーンは渦巻き目を維持
                     } else if (g_mood != DISPLAY_MOOD_NORMAL) {
                         // 口笛中はすぼめ口優先、食事シーンの非発話時はもぐもぐ口優先！
@@ -1253,16 +1292,23 @@ static void robot_main_task(void *pvParameters)
                 }
             }
             else if (g_state == ROBOT_STATE_IDLE) {
-                // じゃんけん中かつ吹き出し非表示時: 顔の下に グー/チョキ/パー/やめる タッチボタンを表示！
+                // じゃんけん/あっち向いてホイ中かつ吹き出し非表示時: 顔の下にタッチボタンを表示！
                 if (!realtime_is_connected() && g_janken_ui_active) {
                     g_janken_ui_active = false;
+                    g_acchi_look_dir = 0;
+                    g_acchi_look_until_ms = 0;
+                    display_set_game_ui_mode(0);
                     display_clear_janken_ui(lcd_spi);
                     display_clear_janken_meebo_hand(lcd_spi);
+                    display_clear_acchi_look(lcd_spi);
                 } else if (g_janken_ui_active && !g_janken_ui_visible && !g_balloon_active && !is_sleeping) {
                     display_draw_janken_ui(lcd_spi, -1);
                 }
                 if (is_sleeping || g_petting_now) {
                     // おやすみ中・なでなで中はそれぞれの専用描画を維持
+                } else if (g_acchi_look_dir > 0) {
+                    // あっち向いてホイ: 顔向きアニメーションを維持
+                    display_draw_acchi_look(lcd_spi, g_acchi_look_dir, g_acchi_look_role, g_acchi_look_res, now_ms, -1);
                 } else if (g_scene == DISPLAY_SCENE_TYPHOON) {
                     // 台風シーン中はぐるぐる目を維持
                 } else if (g_scene == DISPLAY_SCENE_EATING) {
@@ -1444,6 +1490,9 @@ static void robot_main_task(void *pvParameters)
                 }
                 display_clear_janken_ui(lcd_spi);
                 display_clear_janken_meebo_hand(lcd_spi);
+                g_acchi_look_dir = 0;
+                g_acchi_look_until_ms = 0;
+                display_clear_acchi_look(lcd_spi);
                 settings_open(lcd_spi);
                 was_touched = touched;
                 vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
@@ -1479,19 +1528,29 @@ static void robot_main_task(void *pvParameters)
         if (!touched && was_touched) {
             int64_t hold_ms = now_ms - s_touch_start_ms;
             if (s_janken_pressed >= 0) {
-                static const char *const k_janken_hands[4] = { "rock", "scissors", "paper", "quit" };
+                static const char *const k_janken_hands[4]  = { "rock", "scissors", "paper", "quit" };
+                static const char *const k_acchi_choices[5] = { "up", "down", "left", "right", "quit" };
                 int chosen = s_janken_pressed;
                 s_janken_pressed = -1;
-                ESP_LOGI(TAG, "Janken touch button -> %s", k_janken_hands[chosen]);
-                if (chosen == 3) {
+                bool is_acchi_mode = (display_get_game_ui_mode() == 1);
+                int quit_idx = is_acchi_mode ? 4 : 3;
+                const char *choice_str = is_acchi_mode
+                    ? ((chosen >= 0 && chosen < 5) ? k_acchi_choices[chosen] : "quit")
+                    : ((chosen >= 0 && chosen < 4) ? k_janken_hands[chosen]  : "quit");
+                ESP_LOGI(TAG, "Game touch button (mode=%d) -> %s", is_acchi_mode ? 1 : 0, choice_str);
+                if (chosen == quit_idx) {
                     g_janken_ui_active = false;
+                    g_acchi_look_dir = 0;
+                    g_acchi_look_until_ms = 0;
+                    display_set_game_ui_mode(0);
                     display_clear_janken_ui(lcd_spi);
                     display_clear_janken_meebo_hand(lcd_spi);
+                    display_clear_acchi_look(lcd_spi);
                 } else {
                     display_draw_janken_ui(lcd_spi, -1);
                 }
                 if (realtime_is_connected()) {
-                    realtime_send_janken_choice(k_janken_hands[chosen]);
+                    realtime_send_janken_choice(choice_str);
                 }
             } else if (g_petting_now) {
                 g_petting_now = false;
