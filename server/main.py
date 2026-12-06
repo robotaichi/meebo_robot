@@ -79,44 +79,82 @@ def _parse_face_reg_trigger(text: str) -> Optional[str]:
     return config.USER_NAME
 
 
-def _parse_servo_command(text: str) -> Optional[tuple[str, str, float]]:
+def _parse_servo_command(text: str, is_locked: bool = False) -> Optional[tuple[str, str, float, bool]]:
     """
-    動き・首振りに関する自然発話コマンドを (action, reply_text, hold_sec) に変換する。
+    動き・首振りに関する自然発話コマンドを (action, reply_text, auto_return_sec, lock_pose) に変換する。
+    ・auto_return_sec > 0: 指定秒後に自動でデフォルト正面位置へ復帰
+    ・lock_pose == True: 解除・元に戻って指示までその姿勢を維持（自動復帰・顔追尾を停止）
+    ・action == "lock_current": 現在姿勢のまま固定
     """
     t = (text or "").strip()
-    if not t or len(t) > 36:
+    if not t or len(t) > 44:
         return None
-    # あたり見渡し / キョロキョロ
+
+    # 解除 / 元に戻って / 正面復帰
+    if any(k in t for k in (
+        "元に戻って", "もとに戻って", "もとにもどって", "元に戻して", "もとに戻して", "もとにもどして",
+        "元の位置", "もとの位置", "デフォルトの位置", "通常の位置", "通常に戻", "普通に戻",
+        "正面を向", "正面見", "正面む", "まっすぐ向", "真っ直ぐ向", "こっち向いて", "こっち見て",
+        "前を向いて", "前向いて", "真ん中に戻", "固定解除", "固定を解除", "解除して",
+    )):
+        msg = "はーい、解除して元の位置に戻ったよ！" if is_locked else "はーい、元の位置に戻ったよ！"
+        return ("center", msg, 0.0, False)
+
+    # 姿勢固定中のみ、短い「解除」「戻って」「戻して」「もういいよ」「やめて」でも安全に解除＆正面復帰
+    if is_locked and any(k in t for k in ("解除", "かいじょ", "戻って", "もどって", "戻して", "もどして", "もういい", "やめて", "終わり", "おわり")):
+        return ("center", "はーい、解除して元の位置に戻ったよ！", 0.0, False)
+
+    # 「戻って」「戻して」単体も正面復帰として受ける (他話題と誤爆しない短文)
+    if len(t) <= 10 and any(k in t for k in ("戻って", "もどって", "戻して", "もどして")):
+        return ("center", "はーい、元の位置に戻ったよ！", 0.0, False)
+
+    # あたり見渡し / キョロキョロ (シーケンス終了時に自動で正面へ戻る)
     if any(k in t for k in (
         "見渡して", "みわたして", "見回して", "みまわして", "あたりを見て", "あたり見て",
         "周りを見て", "まわりを見て", "周り見て", "キョロキョロ", "きょろきょろ", "辺りを見て", "辺り見て",
     )):
-        return ("look_around", "了解！あたりを見渡してみるね〜！", 8.0)
-    # うなずく
-    if any(k in t for k in ("うなずいて", "頷いて", "うなづいて", "首を縦に振")):
-        return ("nod", "うんうん！わかったよ！", 5.0)
-    # 首を横に振る
-    if any(k in t for k in ("首を横に振", "首を振って", "首振って", "いやいやして", "イヤイヤして")):
-        return ("shake", "ふるふる〜！首を振ってみたよ！", 5.0)
-    # 正面・元に戻す
-    if any(k in t for k in (
-        "正面を向", "正面見", "正面む", "まっすぐ向", "真っ直ぐ向", "こっち向いて", "こっち見て",
-        "前を向いて", "前向いて", "元に戻して", "真ん中に戻",
-    )):
-        return ("center", "はーい、正面を向いたよ！", 5.0)
+        return ("look_around", "了解！あたりを見渡してみるね〜！", 0.0, False)
 
-    # 上下左右の向き指示 (必ず動き・視線動詞を含む場合のみ発火させて誤爆を防ぐ)
-    has_move_verb = any(k in t for k in ("向いて", "むいて", "見て", "みて", "動いて", "うごいて", "動かして", "向けて", "見上げて", "うつむいて"))
+    # うなずく / 首を横に振る (モーション終了時に正面へ戻る)
+    if any(k in t for k in ("うなずいて", "頷いて", "うなづいて", "首を縦に振")):
+        return ("nod", "うんうん！わかったよ！", 0.0, False)
+    if any(k in t for k in ("首を横に振", "首を振って", "首振って", "いやいやして", "イヤイヤして")):
+        return ("shake", "ふるふる〜！首を振ってみたよ！", 0.0, False)
+
+    # 継続・固定キーワード判定 (「ずっと〜」「〜見続けて」「〜向いたまま」等)
+    want_lock = any(k in t for k in (
+        "ずっと", "見続け", "み続け", "見つづけ", "向き続け", "むき続け", "むきつづけ",
+        "向いたまま", "むいたまま", "見たまま", "みたまま", "そのまま", "固定", "キープ", "続けて", "つづけて", "いたまま",
+    ))
+
+    # 上下左右の向き指示 (動き・視線・継続動詞を含む場合のみ発火させて誤爆を防ぐ)
+    has_move_verb = want_lock or any(k in t for k in (
+        "向いて", "むいて", "見て", "みて", "動いて", "うごいて", "動かして", "向けて", "見上げて", "うつむいて",
+    ))
     if not has_move_verb:
         return None
-    if any(k in t for k in ("上", "うえ", "天井", "見上げて")):
-        return ("up", "はーい、上を向くよ！", 7.0)
-    if any(k in t for k in ("下", "した", "足元", "うつむいて")):
-        return ("down", "はーい、下を向くよ！", 7.0)
-    if any(k in t for k in ("左", "ひだり")):
-        return ("left", "はーい、左を向くよ！", 7.0)
-    if any(k in t for k in ("右", "みぎ")):
-        return ("right", "はーい、右を向くよ！", 7.0)
+
+    dir_map = [
+        (("上", "うえ", "天井", "見上げて"), "up", "上"),
+        (("下", "した", "足元", "うつむいて"), "down", "下"),
+        (("左", "ひだり"), "left", "左"),
+        (("右", "みぎ"), "right", "右"),
+    ]
+    for keys, act, label in dir_map:
+        if any(k in t for k in keys):
+            if want_lock:
+                return (
+                    act,
+                    f"わかったよ！ずっと{label}を向いてるね！元に戻したいときは「元に戻って」か「解除」って言ってね！",
+                    0.0,
+                    True,
+                )
+            return (act, f"はーい、{label}を向くよ！", 5.5, False)
+
+    # 方向指定なしの「そのままにして」「そこで止まって」→ 現在位置で固定
+    if any(k in t for k in ("そのままにして", "そのまま止まって", "動かさないで", "そこに固定")):
+        return ("lock_current", "わかったよ！このままの向きでじっとしてるね！戻したいときは「元に戻って」か「解除」って言ってね！", 0.0, True)
+
     return None
 
 
@@ -145,11 +183,47 @@ class MeeboHub:
         self.face_reg_name: str = config.USER_NAME
         self._face_reg_last_ui: tuple[bool, str] = (False, "")
         self._face_reg_last_ui_ts: float = 0.0
-        # サーボ手動指示ホールド＆自然な顔追尾状態
+        # サーボ手動指示ホールド・姿勢固定・自動復帰＆自然な顔追尾状態
         self._servo_manual_until: float = 0.0
+        self._servo_pose_locked: bool = False
+        self._servo_return_task: Optional[asyncio.Task] = None
         self._track_last_ts: float = 0.0
         self._last_face_seen_ts: float = 0.0
         self._track_centered: bool = True
+
+    def cancel_servo_auto_return(self):
+        if self._servo_return_task and not self._servo_return_task.done():
+            self._servo_return_task.cancel()
+        self._servo_return_task = None
+
+    def schedule_servo_auto_return(self, delay_sec: float):
+        """一時的な向き指示のあと、指定秒数キープしてから通常の正面位置へ滑らかに戻す。"""
+        self.cancel_servo_auto_return()
+        if delay_sec <= 0:
+            return
+
+        async def _worker():
+            try:
+                await asyncio.sleep(delay_sec)
+                # 返答の発話中なら話し終わってから少し余韻を置いて戻る
+                while self.is_busy:
+                    await asyncio.sleep(0.4)
+                if (
+                    self._servo_pose_locked
+                    or self.sleeping
+                    or self.games.is_active()
+                    or self.face_reg_active
+                    or self.ws is None
+                ):
+                    return
+                await self.send_json({"type": "servo_cmd", "action": "center", "ms": 480})
+                self._track_centered = True
+                self._servo_manual_until = time.time() + 1.5
+                log.info("Servo auto-returned to default CENTER after %.1fs", delay_sec)
+            except asyncio.CancelledError:
+                return
+
+        self._servo_return_task = asyncio.create_task(_worker())
 
     async def sync_camera_mode(self):
         """ゲーム状態・顔登録モードに応じて MediaPipe 解析モード & CoreS3 高速カメラストリームを切り替える。"""
@@ -570,13 +644,24 @@ class MeeboHub:
                     self.add_log("assistant", rmsg, {"stt_ms": stt_ms, "face_reg_mode": reg_target})
                     return
 
-                # 動き・首振りコマンド (「上に動いて」「あたり見渡して」「うなずいて」等 — あっち向いてホイ中以外)
-                servo_cmd = None if self.games.active_game == "acchi" else _parse_servo_command(transcript)
+                # 動き・首振りコマンド (「上に動いて」「上を見続けて」「元に戻って」「解除」「あたり見渡して」等)
+                servo_cmd = (
+                    None
+                    if self.games.active_game == "acchi"
+                    else _parse_servo_command(transcript, is_locked=self._servo_pose_locked)
+                )
                 if servo_cmd:
-                    s_act, s_reply, s_hold = servo_cmd
-                    self._servo_manual_until = time.time() + s_hold
-                    self._track_centered = (s_act == "center")
-                    await self.send_json({"type": "servo_cmd", "action": s_act})
+                    s_act, s_reply, s_auto_ret, s_lock = servo_cmd
+                    self.cancel_servo_auto_return()
+                    self._servo_pose_locked = s_lock
+                    if s_act == "lock_current":
+                        self._servo_manual_until = time.time() + 1.0
+                    else:
+                        self._servo_manual_until = time.time() + (s_auto_ret + 2.0 if s_auto_ret > 0 else 6.0)
+                        self._track_centered = (s_act == "center")
+                        await self.send_json({"type": "servo_cmd", "action": s_act})
+                    if s_auto_ret > 0 and not s_lock:
+                        self.schedule_servo_auto_return(s_auto_ret)
                     spcm = await asyncio.to_thread(tts.synthesize_pcm16, s_reply, False)
                     if spcm:
                         await self.send_json({
@@ -587,7 +672,11 @@ class MeeboHub:
                         await self.send_pcm_stream(spcm)
                         await self.send_json({"type": "speech_end"})
                     total_ms = int((time.perf_counter() - t_start) * 1000)
-                    self.add_log("assistant", s_reply, {"stt_ms": stt_ms, "total_ms": total_ms, "servo_action": s_act})
+                    self.add_log(
+                        "assistant",
+                        s_reply,
+                        {"stt_ms": stt_ms, "total_ms": total_ms, "servo_action": s_act, "servo_locked": s_lock},
+                    )
                     asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
                     asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", s_reply))
                     return
@@ -1709,13 +1798,14 @@ async def ws_meebo(websocket: WebSocket):
                             })
                         continue
 
-                    # 自然な人顔追尾 (通常待機時のみ: 大きな顔の中心へスムーズに追従、8.5秒不在で正面へ復帰)
+                    # 自然な人顔追尾 (通常待機時のみ: 姿勢固定中・手動ホールド中は一切動かさない)
                     now_ts = time.time()
                     if (
                         not hub.is_busy
                         and not receiving_audio
                         and not hub.games.is_active()
                         and not hub.face_reg_active
+                        and not hub._servo_pose_locked
                         and now_ts >= hub._servo_manual_until
                         and (now_ts - hub.last_speak_end_ts) >= 0.8
                     ):
@@ -1809,6 +1899,8 @@ async def ws_meebo(websocket: WebSocket):
             hub._cam_fast_sent = False
             hub._vision_mode_cur = "idle"
             hub.face_reg_active = False
+            hub._servo_pose_locked = False
+            hub.cancel_servo_auto_return()
             vision_engine.set_game_mode("idle")
             context_info.clear_telemetry()
         await hub.cancel_speaking()

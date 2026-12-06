@@ -1350,6 +1350,19 @@ git checkout <タグ名>
   - v6.5.2 へ戻す: `git checkout release/v6.5.2-scs0009-us-ack-delay-verified`
   - v6.5.1 へ戻す: `git checkout release/v6.5.1-scs0009-halfduplex-ack-collision-fix`
 
+### [Release v6.5.3] 2026-12-06 22:59 — サーボ自動正面復帰・姿勢固定（「ずっと上を向いて」等）・「元に戻って／解除」対応
+- **Git タグ**: `release/v6.5.3-servo-auto-return-and-pose-lock`
+- **変更内容**:
+  - `server/main.py`:
+    - **自動デフォルト位置復帰 (`schedule_servo_auto_return`)**: 「上を向いて」「左見て」など通常の単発向き指示のあと、約 5.5秒キープしてから自動で通常の正面位置 (`CENTER`) へ滑らかに戻るよう実装。
+    - **継続姿勢固定モード (`_servo_pose_locked`)**: 「上を見続けて」「ずっと上を向いて」「上を向いたままにして」「そのままにして」等の継続指示時は、自動復帰および人顔追尾を一時停止してその姿勢を維持。
+    - **自然な復帰・解除コマンド**: 「元に戻って」「戻って」「通常の位置に戻して」「解除して」「解除」等（固定中は「もういいよ」「やめて」にも対応）で固定を解除し正面へ復帰。
+- **検証結果**:
+  - 通常単発／継続固定／解除復帰・誤爆防止パーサー単体テスト全件パス、ローカルサーバー v6.5.3 再起動＆`core_s3_connected: true` 確認。
+- **ロールバック方法**:
+  - v6.5.3 へ戻す: `git checkout release/v6.5.3-servo-auto-return-and-pose-lock`
+  - v6.5.2 へ戻す: `git checkout release/v6.5.2-scs0009-us-ack-delay-verified`
+
 
 
 
