@@ -383,12 +383,14 @@ void servo_run_action(servo_action_t act)
             ESP_LOGI(TAG, "Servo action DOWN -> pan=%u tilt=%u", (unsigned)s_cur_pan, (unsigned)s_cur_tilt);
             return;
         case SERVO_ACT_LEFT:
-            servo_move_offset(+175, 0, 380);
-            ESP_LOGI(TAG, "Servo action LEFT -> pan=%u tilt=%u", (unsigned)s_cur_pan, (unsigned)s_cur_tilt);
+            // ミーボから見て左 (-pan)
+            servo_move_offset(-175, 0, 380);
+            ESP_LOGI(TAG, "Servo action LEFT (Meebo's left) -> pan=%u tilt=%u", (unsigned)s_cur_pan, (unsigned)s_cur_tilt);
             return;
         case SERVO_ACT_RIGHT:
-            servo_move_offset(-175, 0, 380);
-            ESP_LOGI(TAG, "Servo action RIGHT -> pan=%u tilt=%u", (unsigned)s_cur_pan, (unsigned)s_cur_tilt);
+            // ミーボから見て右 (+pan)
+            servo_move_offset(+175, 0, 380);
+            ESP_LOGI(TAG, "Servo action RIGHT (Meebo's right) -> pan=%u tilt=%u", (unsigned)s_cur_pan, (unsigned)s_cur_tilt);
             return;
         case SERVO_ACT_LOOK_AROUND:
             // 途切れゼロでゆっくり左→正面→右→正面へ連続スイープ (5.6秒)

@@ -1377,6 +1377,19 @@ git checkout <タグ名>
   - v6.5.4 へ戻す: `git checkout release/v6.5.4-smooth-continuous-look-around-sweep`
   - v6.5.3 へ戻す: `git checkout release/v6.5.3-servo-auto-return-and-pose-lock`
 
+### [Release v6.5.5] 2026-12-06 23:05 — 「左/右を向いて」をミーボ視点基準へ修正＆顔追尾パン極性を整合
+- **Git タグ**: `release/v6.5.5-meebo-perspective-left-right-and-tracking-sign`
+- **変更内容**:
+  - `firmware/main/servo.c`:
+    - `SERVO_ACT_LEFT` を `-175`（ミーボから見て左）、`SERVO_ACT_RIGHT` を `+175`（ミーボから見て右）へ修正。
+  - `server/main.py`:
+    - `GC0308` (`hmirror=0`) のカメラ視点と K151 の実機パン極性（`+pan`＝ミーボから見て右）を完全一致させ、人顔追尾の左右方向符号を `+ex` へ修正。
+- **検証結果**:
+  - ESP-IDF v5.2.3 ビルド＆CoreS3 (`/dev/ttyACM0`) フラッシュ、サーバー v6.5.5 再起動＆`core_s3_connected: true` 確認。
+- **ロールバック方法**:
+  - v6.5.5 へ戻す: `git checkout release/v6.5.5-meebo-perspective-left-right-and-tracking-sign`
+  - v6.5.4 へ戻す: `git checkout release/v6.5.4-smooth-continuous-look-around-sweep`
+
 
 
 

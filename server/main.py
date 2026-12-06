@@ -1824,7 +1824,8 @@ async def ws_meebo(websocket: WebSocket):
                                 dp = 0
                                 dt = 0
                                 if abs(ex) >= 0.085:
-                                    dp = max(-38, min(38, int(-ex * 105)))
+                                    # hmirror=0: 画像右(ex>0)=ミーボから見て右(+pan)、画像左(ex<0)=ミーボから見て左(-pan)
+                                    dp = max(-38, min(38, int(ex * 105)))
                                 if abs(ey) >= 0.095:
                                     dt = max(-28, min(28, int(-ey * 90)))
                                 if dp != 0 or dt != 0:
