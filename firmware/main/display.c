@@ -1988,9 +1988,21 @@ static void draw_typhoon_dizzy_eye(spi_device_handle_t spi, int box_cx, int box_
              THINK_EYE_W, THINK_EYE_H, s_think_eye_canvas);
 }
 
+static volatile int s_eating_food_id = 1; // 0:🍙 1:⚡ 2:🍔 3:🍰 4:🍣 5:🍜 6:🍩 7:🍕 8:🍛 9:🍎
+static bool         s_eating_mouth_active = false;
+static int64_t      s_eating_mouth_start_ms = 0;
+
+void display_set_eating_food(int food_id)
+{
+    if (food_id < 0 || food_id > 9) food_id = 1;
+    s_eating_food_id = food_id;
+    s_eating_mouth_active = false;
+}
+
 // ── 有名な食べ物アイコン＆電気スナック⚡ 共通ピクセルアート描画ヘルパー ──
 // food_id: 0=おにぎり🍙, 1=電気ボルト⚡(ミーボの本物の食べ物!), 2=ハンバーガー🍔,
-//          3=ショートケーキ🍰, 4=お寿司🍣, 5=ラーメン🍜, 6=ドーナツ🍩
+//          3=ショートケーキ🍰, 4=お寿司🍣, 5=ラーメン🍜, 6=ドーナツ🍩,
+//          7=ピザ🍕, 8=カレー🍛, 9=りんご🍎
 static void draw_food_icon_canvas(uint16_t *buf, int cw, int ch, int cx, int cy, int food_id, float t_sec)
 {
     uint16_t c_white  = to_be565(0xFFFF);
@@ -2007,9 +2019,9 @@ static void draw_food_icon_canvas(uint16_t *buf, int cw, int ch, int cx, int cy,
     uint16_t c_cream  = to_be565(0xFFF6);
     uint16_t c_orange = to_be565(0xFD20);
 
-    switch (food_id % 7) {
+    switch (food_id % 10) {
     case 0: {
-        // おにぎり 🍙 (ふっくら丸三角ごはん＋黒海苔＋梅干し/ごま)
+        // おにぎり 🍙 (ふっくら丸三角ごはん＋黒海苔＋梅干し)
         for (int dy = -8; dy <= 7; dy++) {
             int half = 2 + ((dy + 8) * 8) / 15;
             if (dy == -8) half = 2;
@@ -2029,7 +2041,6 @@ static void draw_food_icon_canvas(uint16_t *buf, int cw, int ch, int cx, int cy,
         canvas_line(buf, cw, ch, cx + 2, cy - 8, cx - 3, cy,     1, c_white);
         canvas_line(buf, cw, ch, cx - 3, cy,     cx + 2, cy,     1, c_white);
         canvas_line(buf, cw, ch, cx + 2, cy,     cx - 2, cy + 8, 1, c_white);
-        // きらめく電気スパーク
         int sp = (int)roundf(sinf(t_sec * 9.0f) * 2.0f);
         canvas_px(buf, cw, ch, cx - 7, cy - 5 + sp, c_cyan);
         canvas_px(buf, cw, ch, cx + 7, cy + 4 - sp, c_cyan);
@@ -2047,51 +2058,50 @@ static void draw_food_icon_canvas(uint16_t *buf, int cw, int ch, int cx, int cy,
         canvas_px(buf, cw, ch, cx - 4, cy - 5, c_cream);
         canvas_px(buf, cw, ch, cx + 1, cy - 6, c_cream);
         canvas_px(buf, cw, ch, cx + 5, cy - 4, c_cream);
-        canvas_rect(buf, cw, ch, cx - 9, cy - 1, 19, 2, c_green);  // レタス
-        canvas_rect(buf, cw, ch, cx - 8, cy + 1, 17, 2, c_gold);   // チーズ
-        canvas_rect(buf, cw, ch, cx - 9, cy + 2, 19, 3, c_patty);  // パティ
-        canvas_rect(buf, cw, ch, cx - 8, cy + 5, 17, 3, c_bun);    // 下バンズ
+        canvas_rect(buf, cw, ch, cx - 9, cy - 1, 19, 2, c_green);
+        canvas_rect(buf, cw, ch, cx - 8, cy + 1, 17, 2, c_gold);
+        canvas_rect(buf, cw, ch, cx - 9, cy + 2, 19, 3, c_patty);
+        canvas_rect(buf, cw, ch, cx - 8, cy + 5, 17, 3, c_bun);
         break;
     }
     case 3: {
         // ショートケーキ 🍰 (白クリーム＋黄スポンジ＋苺クリーム層＋真っ赤ないちご)
         canvas_rect(buf, cw, ch, cx - 8, cy - 2, 17, 10, c_cream);
-        canvas_rect(buf, cw, ch, cx - 7, cy + 1, 15, 2, c_pink);   // いちごクリーム層
-        canvas_rect(buf, cw, ch, cx - 7, cy + 4, 15, 2, c_gold);   // スポンジ層
-        canvas_rect(buf, cw, ch, cx - 8, cy - 3, 17, 2, c_white);  // 上のホイップ
-        canvas_circle(buf, cw, ch, cx, cy - 6, 3, c_red);          // いちご
-        canvas_px(buf, cw, ch, cx - 1, cy - 7, c_white);           // いちごツヤ
-        canvas_rect(buf, cw, ch, cx - 2, cy - 9, 5, 1, c_green);   // へた
+        canvas_rect(buf, cw, ch, cx - 7, cy + 1, 15, 2, c_pink);
+        canvas_rect(buf, cw, ch, cx - 7, cy + 4, 15, 2, c_gold);
+        canvas_rect(buf, cw, ch, cx - 8, cy - 3, 17, 2, c_white);
+        canvas_circle(buf, cw, ch, cx, cy - 6, 3, c_red);
+        canvas_px(buf, cw, ch, cx - 1, cy - 7, c_white);
+        canvas_rect(buf, cw, ch, cx - 2, cy - 9, 5, 1, c_green);
         break;
     }
     case 4: {
-        // お寿司 🍣 (まぐろ握り: シャリ＋鮮やかなまぐろネタ＋白ツヤ)
+        // お寿司 🍣 (まぐろ握り: シャリ＋鮮やかなまぐろネタ＋海苔帯)
         canvas_rect(buf, cw, ch, cx - 7, cy + 1, 15, 6, c_rice);
         canvas_rect(buf, cw, ch, cx - 9, cy - 4, 19, 6, c_tuna);
         canvas_rect(buf, cw, ch, cx - 8, cy - 5, 17, 2, c_red);
         canvas_line(buf, cw, ch, cx - 5, cy - 3, cx + 2, cy - 3, 1, c_white);
-        canvas_rect(buf, cw, ch, cx - 1, cy - 4, 3, 11, c_nori);   // 海苔帯
+        canvas_rect(buf, cw, ch, cx - 1, cy - 4, 3, 11, c_nori);
         break;
     }
     case 5: {
-        // ラーメン 🍜 (赤い丼＋金ライン＋黄金麺＋なると＋ネギ＋ゆらゆら湯気!)
+        // ラーメン 🍜 (赤い丼＋金ライン＋黄金麺＋なると＋ネギ＋湯気)
         for (int dy = 1; dy <= 8; dy++) {
             int half = 9 - (dy * dy) / 14;
             if (half < 4) half = 4;
             canvas_rect(buf, cw, ch, cx - half, cy + dy, half * 2 + 1, 1, c_red);
         }
         canvas_rect(buf, cw, ch, cx - 8, cy + 2, 17, 1, c_gold);
-        canvas_rect(buf, cw, ch, cx - 8, cy - 2, 17, 3, c_gold);   // 麺
-        canvas_circle(buf, cw, ch, cx + 4, cy - 2, 3, c_white);    // なると
+        canvas_rect(buf, cw, ch, cx - 8, cy - 2, 17, 3, c_gold);
+        canvas_circle(buf, cw, ch, cx + 4, cy - 2, 3, c_white);
         canvas_px(buf, cw, ch, cx + 4, cy - 2, c_pink);
-        canvas_rect(buf, cw, ch, cx - 5, cy - 3, 4, 2, c_green);   // ネギ
-        // ゆらゆら立ち上る湯気
+        canvas_rect(buf, cw, ch, cx - 5, cy - 3, 4, 2, c_green);
         int st = (int)roundf(sinf(t_sec * 5.0f) * 2.0f);
         canvas_line(buf, cw, ch, cx - 4, cy - 5, cx - 4 + st, cy - 10, 1, c_white);
         canvas_line(buf, cw, ch, cx + 2, cy - 6, cx + 2 - st, cy - 11, 1, c_cream);
         break;
     }
-    default: {
+    case 6: {
         // ドーナツ 🍩 (きつね色生地＋いちごチョコ＋カラフルスプレー)
         canvas_circle(buf, cw, ch, cx, cy, 8, c_bun);
         canvas_circle(buf, cw, ch, cx, cy - 1, 7, c_pink);
@@ -2101,6 +2111,42 @@ static void draw_food_icon_canvas(uint16_t *buf, int cw, int ch, int cx, int cy,
         canvas_px(buf, cw, ch, cx,     cy - 6, c_white);
         canvas_px(buf, cw, ch, cx - 5, cy + 1, c_orange);
         canvas_px(buf, cw, ch, cx + 4, cy + 2, c_gold);
+        break;
+    }
+    case 7: {
+        // ピザ 🍕 (こんがり耳＋とろけるチーズ三角＋サラミ＆バジル)
+        for (int dy = -6; dy <= 8; dy++) {
+            int half = ((8 - dy) * 9) / 14;
+            if (half < 1) half = 1;
+            uint16_t col = (dy <= -4) ? c_bun : c_gold;
+            canvas_rect(buf, cw, ch, cx - half, cy + dy, half * 2 + 1, 1, col);
+        }
+        canvas_circle(buf, cw, ch, cx - 3, cy - 1, 2, c_red);
+        canvas_circle(buf, cw, ch, cx + 3, cy,     2, c_red);
+        canvas_circle(buf, cw, ch, cx,     cy + 4, 2, c_red);
+        canvas_px(buf, cw, ch, cx + 1, cy - 2, c_green);
+        break;
+    }
+    case 8: {
+        // カレーライス 🍛 (白いお皿＋左ごはん＋右こく旨カレールー＋にんじん＆じゃがいも)
+        canvas_rect(buf, cw, ch, cx - 10, cy - 1, 21, 9, c_white);
+        canvas_rect(buf, cw, ch, cx - 9,  cy + 7, 19, 2, c_rice);
+        canvas_rect(buf, cw, ch, cx - 8,  cy - 4, 9,  9, c_rice);    // ごはん
+        canvas_rect(buf, cw, ch, cx,      cy - 2, 9,  8, c_patty);   // ルー
+        canvas_rect(buf, cw, ch, cx + 2,  cy,     3,  2, c_orange);  // にんじん
+        canvas_rect(buf, cw, ch, cx + 5,  cy + 2, 2,  2, c_gold);    // じゃがいも
+        int st = (int)roundf(sinf(t_sec * 4.5f) * 1.5f);
+        canvas_line(buf, cw, ch, cx + 3, cy - 4, cx + 3 + st, cy - 9, 1, c_cream);
+        break;
+    }
+    default: {
+        // りんご 🍎 (真っ赤なツヤりんご＋茎＋緑の葉っぱ)
+        canvas_circle(buf, cw, ch, cx - 3, cy + 1, 6, c_red);
+        canvas_circle(buf, cw, ch, cx + 3, cy + 1, 6, c_red);
+        canvas_px(buf, cw, ch, cx - 5, cy - 2, c_white);
+        canvas_px(buf, cw, ch, cx - 4, cy - 3, c_white);
+        canvas_rect(buf, cw, ch, cx - 1, cy - 8, 2, 4, c_patty);
+        canvas_line(buf, cw, ch, cx + 1, cy - 7, cx + 5, cy - 9, 2, c_green);
         break;
     }
     }
@@ -2504,26 +2550,7 @@ static void render_sky_strip(display_scene_t scene, int strip_y, int strip_h, in
             SKY_LINE(162, 15, 172, 28, 1, c_white);
         }
     } else if (scene == DISPLAY_SCENE_EATING) {
-        // 食事シーン上部: 湯気の立つラーメン🍜・おにぎり🍙・ショートケーキ🍰がふわふわ並んでワクワク！
-        // (左詰め時計 x=4..87 を避けて x=104..206 へ配置)
-        int bob0 = (int)roundf(sinf(t_sec * 3.0f) * 3.0f);
-        int bob1 = (int)roundf(sinf(t_sec * 3.0f + 2.1f) * 3.0f);
-        int bob2 = (int)roundf(sinf(t_sec * 3.0f + 4.2f) * 3.0f);
-        draw_food_icon_canvas(s_think_eye_canvas, cw, strip_h, 114, 30 - strip_y + bob0, 5, t_sec); // 🍜 ラーメン
-        draw_food_icon_canvas(s_think_eye_canvas, cw, strip_h, 154, 28 - strip_y + bob1, 0, t_sec); // 🍙 おにぎり
-        draw_food_icon_canvas(s_think_eye_canvas, cw, strip_h, 194, 30 - strip_y + bob2, 3, t_sec); // 🍰 ケーキ
-        // 時計の下にも小さくキラキラ＆ミニお寿司🍣
-        int bob3 = (int)roundf(sinf(t_sec * 2.8f + 1.1f) * 2.0f);
-        draw_food_icon_canvas(s_think_eye_canvas, cw, strip_h, 46, 40 - strip_y + bob3, 4, t_sec);  // 🍣 お寿司
-        // 美味しそうなキラキラ星 ✦
-        static const int estars[3][2] = { { 134, 14 }, { 174, 12 }, { 92, 42 } };
-        for (int i = 0; i < 3; i++) {
-            float tw = 0.5f + 0.5f * sinf(t_sec * 3.6f + (float)i * 1.9f);
-            int r = (tw > 0.65f) ? 3 : 1;
-            SKY_LINE(estars[i][0] - r, estars[i][1], estars[i][0] + r, estars[i][1], 1, c_gold);
-            SKY_LINE(estars[i][0], estars[i][1] - r, estars[i][0], estars[i][1] + r, 1, c_gold);
-            if (r >= 2) SKY_PX(estars[i][0], estars[i][1], c_white);
-        }
+        // 食事シーン上部はすっきりクリーンに保ち、複数の食べ物を並べない (主役は口元へ運ばれる1品だけ!)
     }
 
     #undef SKY_PX
@@ -2931,43 +2958,11 @@ static void render_side_margin(spi_device_handle_t spi, display_scene_t scene, b
                 draw_cracker_burst_upper(s_think_eye_canvas, cw, ch, is_left, now_ms);
             }
         } else if (scene == DISPLAY_SCENE_EATING) {
-            int bob = (int)roundf(sinf(t_sec * 3.2f + (float)part * 1.7f + (is_left ? 0.0f : 2.3f)) * 3.0f);
-            if (is_left) {
-                // 左マージン: 上段＝ハンバーガー🍔、下段＝ドーナツ🍩 (美味しそうな人間の定番フード!)
-                draw_food_icon_canvas(s_think_eye_canvas, cw, ch, 26, 28 + bob, (part == 0) ? 2 : 6, t_sec);
-                float tw = 0.5f + 0.5f * sinf(t_sec * 4.0f + (float)part * 2.0f);
-                if (tw > 0.55f) {
-                    canvas_px(s_think_eye_canvas, cw, ch, 10, 12, c_gold);
-                    canvas_px(s_think_eye_canvas, cw, ch, 42, 44, c_pink);
-                }
-            } else {
-                // 右マージン: ミーボの「ほんとのごはん」＝電気エネルギーバッテリー＆稲妻スナック ⚡🔋!
-                if (part == 0) {
-                    // 充電中のミニエナジーバッテリー (緑〜金ゲージがぐんぐんチャージ!)
-                    uint16_t c_frm = to_be565(0xCE79);
-                    uint16_t c_bar = to_be565(0x07E0);
-                    int bx = 14, by = 14 + bob;
-                    canvas_rect(s_think_eye_canvas, cw, ch, bx + 7, by - 3, 10, 3, c_frm); // 電池＋極
-                    canvas_rect(s_think_eye_canvas, cw, ch, bx, by, 24, 30, c_frm);
-                    canvas_rect(s_think_eye_canvas, cw, ch, bx + 2, by + 2, 20, 26, 0x0000);
-                    int lvl = (int)floorf(fmodf(t_sec * 2.2f, 4.0f)) + 1; // 1..4段チャージ
-                    for (int k = 0; k < lvl; k++) {
-                        uint16_t bc = (k == 3) ? c_cyan : ((k == 2) ? c_gold : c_bar);
-                        canvas_rect(s_think_eye_canvas, cw, ch, bx + 4, by + 22 - k * 6, 16, 4, bc);
-                    }
-                    // 電池中央に小さな白稲妻マーク
-                    canvas_line(s_think_eye_canvas, cw, ch, bx + 13, by + 6, bx + 9, by + 15, 2, c_white);
-                    canvas_line(s_think_eye_canvas, cw, ch, bx + 9, by + 15, bx + 15, by + 15, 2, c_white);
-                    canvas_line(s_think_eye_canvas, cw, ch, bx + 15, by + 15, bx + 11, by + 24, 2, c_white);
-                } else {
-                    // 下段: きらめく電気ボルトスナック ⚡ が口元方向（左）へワクワク待機!
-                    draw_food_icon_canvas(s_think_eye_canvas, cw, ch, 26, 28 + bob, 1, t_sec);
-                    float sp = 0.5f + 0.5f * sinf(t_sec * 6.0f);
-                    if (sp > 0.5f) {
-                        canvas_line(s_think_eye_canvas, cw, ch, 8, 22, 12, 26, 1, c_cyan);
-                        canvas_line(s_think_eye_canvas, cw, ch, 12, 26, 8, 30, 1, c_gold);
-                    }
-                }
+            // 他の食べ物は一切表示しない！
+            // 発話中（口元もぐもぐ開始前）のみ、食べる1品だけ右サイド下段に待機表示し、食べ始めたら口元へ移動
+            if (!is_left && part == 1 && !s_eating_mouth_active) {
+                int bob = (int)roundf(sinf(t_sec * 3.2f) * 2.5f);
+                draw_food_icon_canvas(s_think_eye_canvas, cw, ch, 26, 30 + bob, s_eating_food_id, t_sec);
             }
         }
 
@@ -3193,38 +3188,42 @@ void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t 
 
 void display_draw_eating_mouth(spi_device_handle_t spi, int64_t now_ms)
 {
-    // 食事シーン専用「あーん→ぱくっ→もぐもぐ」アニメーション (x=104..215, y=140..169, 112x30 <= 3600px)
-    // 目 (y<=110)・ほっぺ (x<=95, x>=225)・吹き出し (y>=174) と完全非干渉!
+    // 食事シーン専用「あーん→ぱくっ→もぐもぐ」アニメーション (x=104..215, y=140..169, 112x30)
+    // 話題の食べ物1種類 (s_eating_food_id) だけを2口食べて満足スマイルへ収束 (無限ループなし!)
     static int64_t s_eat_mouth_last_ms = 0;
-    if ((now_ms - s_eat_mouth_last_ms) < 32) return;
+    if (s_eating_mouth_active && (now_ms - s_eat_mouth_last_ms) < 32) return;
     s_eat_mouth_last_ms = now_ms;
 
+    if (!s_eating_mouth_active) {
+        s_eating_mouth_active = true;
+        s_eating_mouth_start_ms = now_ms;
+    }
+
     const int cw = 112, ch = 30;
-    const int cx = cw / 2;   // 画面中央 x=160 に対応
-    const int cy = ch / 2;   // MOUTH_Y=155 に対応
+    const int cx = cw / 2;   // 画面中央 x=160
+    const int cy = ch / 2;   // MOUTH_Y=155
     uint16_t fg_be   = to_be565(COLOR_WHITE);
     uint16_t c_pink  = to_be565(0xFB56);
     uint16_t c_gold  = to_be565(0xFFE0);
     uint16_t c_cyan  = to_be565(0x07FF);
 
-    float el_s = (float)(now_ms - s_scene_start_ms) * 0.001f;
+    int food_id = s_eating_food_id;
+    float el_s = (float)(now_ms - s_eating_mouth_start_ms) * 0.001f;
     if (el_s < 0.0f) el_s = 0.0f;
-    // 2.4秒ごとに 1 口分サイクル (おにぎり🍙 → 電気ボルト⚡ → ケーキ🍰 → ハンバーガー🍔 → お寿司🍣 → 電気ボルト⚡)
-    static const int k_menu[6] = { 0, 1, 3, 2, 4, 1 };
-    int bite_idx = (int)floorf(el_s / 2.4f);
-    int food_id  = k_menu[bite_idx % 6];
-    float phase  = fmodf(el_s, 2.4f); // 0.0 .. 2.4s
+
+    // 2口分 (0..2.2s, 2.2..4.4s) 食べたら、あとは満足スマイルで静止!
+    bool done_eating = (el_s >= 4.4f);
+    float phase = done_eating ? 2.2f : fmodf(el_s, 2.2f);
 
     lcd_lock();
     memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
 
-    if (phase < 0.72f) {
-        // Phase 1 (0.00..0.72s): 食べ物が右から口へスーッと運ばれ、口が「あーん！」と大きく開く
-        float u = phase / 0.72f;
+    if (!done_eating && phase < 0.68f) {
+        // Phase 1 (0.00..0.68s): 食べる1品だけが右から口へ運ばれ、口が「あーん！」と開く
+        float u = phase / 0.68f;
         float e = 1.0f - (1.0f - u) * (1.0f - u);
-        int open_rx = 7 + (int)roundf(e * 6.0f);  // 7..13
-        int open_ry = 4 + (int)roundf(e * 6.0f);  // 4..10
-        // 大きく開いた「あーん」口 (白いフチ＋ピンクの口の中)
+        int open_rx = 7 + (int)roundf(e * 6.0f);
+        int open_ry = 4 + (int)roundf(e * 6.0f);
         for (int dy = -open_ry; dy <= open_ry; dy++) {
             float fy = (float)dy / (float)open_ry;
             float s = 1.0f - fy * fy;
@@ -3242,33 +3241,29 @@ void display_draw_eating_mouth(spi_device_handle_t spi, int64_t now_ms)
                 canvas_rect(s_think_eye_canvas, cw, ch, cx - half, cy + dy, half * 2 + 1, 1, c_pink);
             }
         }
-        // 食べ物アイコンが右 (cx+42) から口元 (cx+6) へ放物線を描いて飛んでくる!
-        int fx = cx + 42 - (int)roundf(e * 36.0f);
+        int fx = cx + 44 - (int)roundf(e * 38.0f);
         int fy = cy - (int)roundf(sinf(u * (float)M_PI) * 5.0f);
         draw_food_icon_canvas(s_think_eye_canvas, cw, ch, fx, fy, food_id, el_s);
-    } else if (phase < 0.96f) {
-        // Phase 2 (0.72..0.96s): 「ぱくっ！」一口食べてキラキラ食べかす＆電気スパークが弾ける!
-        float u = (phase - 0.72f) / 0.24f;
-        // きゅっと閉じたぱくっ口
+    } else if (!done_eating && phase < 0.92f) {
+        // Phase 2 (0.68..0.92s): 「ぱくっ！」一口食べてキラキラ＆電気スパーク!
+        float u = (phase - 0.68f) / 0.24f;
         for (int dx = -14; dx <= 14; dx++) {
             float fx = (float)dx / 14.0f;
             int dy = (int)roundf(3.0f * (1.0f - fx * fx)) - 1;
             canvas_circle(s_think_eye_canvas, cw, ch, cx + dx, cy + dy, 2, fg_be);
         }
-        // ぱくっ！弾ける美味しさスパーク (電気ボルトのときはシアン放電!)
         uint16_t sp_col = (food_id == 1) ? c_cyan : c_gold;
         int dist = 10 + (int)roundf(u * 14.0f);
         canvas_circle(s_think_eye_canvas, cw, ch, cx - dist, cy - 5, 2, sp_col);
         canvas_circle(s_think_eye_canvas, cw, ch, cx + dist, cy - 4, 2, sp_col);
         canvas_px(s_think_eye_canvas, cw, ch, cx - dist + 3, cy + 5, fg_be);
         canvas_px(s_think_eye_canvas, cw, ch, cx + dist - 3, cy + 5, fg_be);
-    } else if (phase < 2.02f) {
-        // Phase 3 (0.96..2.02s): リズミカルで可愛い「もぐもぐ…」咀嚼アニメーション!
-        float m = (phase - 0.96f) * 3.8f * 2.0f * (float)M_PI; // 約4回もぐもぐ
+    } else if (!done_eating && phase < 1.88f) {
+        // Phase 3 (0.92..1.88s): 可愛い「もぐもぐ…」咀嚼アニメーション
+        float m = (phase - 0.92f) * 3.8f * 2.0f * (float)M_PI;
         float chew = 0.5f + 0.5f * sinf(m);
         int chew_w = 11 + (int)roundf((1.0f - chew) * 4.0f);
         int chew_h = 2 + (int)roundf(chew * 4.0f);
-        // ほっぺを動かすみたいにぷっくり動くかわいいもぐもぐ口
         for (int dx = -chew_w; dx <= chew_w; dx++) {
             float u = (float)dx / (float)chew_w;
             int dy = (int)roundf((float)chew_h * (1.0f - u * u)) - chew_h / 2;
@@ -3277,20 +3272,20 @@ void display_draw_eating_mouth(spi_device_handle_t spi, int64_t now_ms)
         if (chew > 0.55f) {
             canvas_circle(s_think_eye_canvas, cw, ch, cx, cy + 2, 3, c_pink);
         }
-        // 左右に小さくふわっと出る「もぐもぐ」幸せきらめき
         int sp_y = cy - 4 - (int)roundf(chew * 3.0f);
         uint16_t sc = (food_id == 1) ? c_cyan : c_gold;
         canvas_px(s_think_eye_canvas, cw, ch, cx - 24, sp_y, sc);
         canvas_px(s_think_eye_canvas, cw, ch, cx + 24, sp_y + 1, sc);
     } else {
-        // Phase 4 (2.02..2.40s): 「おいしい♪」満足スマイル口
+        // 食べ終わったあとの「ごちそうさま♪」満足スマイル口
         for (int dx = -18; dx <= 18; dx++) {
             float u = (float)dx / 18.0f;
             int dy = (int)roundf(7.0f * (1.0f - u * u)) - 3;
             canvas_circle(s_think_eye_canvas, cw, ch, cx + dx, cy + dy, 2, fg_be);
         }
-        canvas_line(s_think_eye_canvas, cw, ch, cx + 26, cy - 6, cx + 30, cy - 6, 1, c_gold);
-        canvas_line(s_think_eye_canvas, cw, ch, cx + 28, cy - 8, cx + 28, cy - 4, 1, c_gold);
+        uint16_t sc = (food_id == 1) ? c_cyan : c_gold;
+        canvas_line(s_think_eye_canvas, cw, ch, cx + 26, cy - 6, cx + 30, cy - 6, 1, sc);
+        canvas_line(s_think_eye_canvas, cw, ch, cx + 28, cy - 8, cx + 28, cy - 4, 1, sc);
     }
 
     spi_blit(spi, MOUTH_CX - cw / 2, MOUTH_Y - ch / 2, cw, ch, s_think_eye_canvas);
@@ -3306,6 +3301,7 @@ void display_clear_scene(spi_device_handle_t spi)
     s_scene_active = false;
     s_scene_last = DISPLAY_SCENE_NONE;
     s_scene_had_bottom = false;
+    s_eating_mouth_active = false;
     lcd_lock();
     display_fill_rect_internal(spi, 0, 0, 218, 56, COLOR_BLACK);
     display_fill_rect_internal(spi, 4, 56, 52, clr_bot ? 168 : 112, COLOR_BLACK);

@@ -4,6 +4,7 @@
 #include "meebo_config.h"
 #include "audio.h"
 #include "board.h"
+#include "display.h"
 #include "camera.h"
 #include "settings.h"
 #include "wifi.h"
@@ -259,7 +260,21 @@ static int parse_scene_str(const char *s)
     if (strcmp(s, "heavy_rain") == 0)   return 12;
     if (strcmp(s, "sunny_cloudy") == 0) return 13;
     if (strcmp(s, "cloudy") == 0)       return 14;
-    if (strcmp(s, "eating") == 0)       return 15;
+    if (strncmp(s, "eating", 6) == 0) {
+        int fid = 1; // デフォルトはミーボの本物のごはん「電気⚡」
+        if      (strcmp(s, "eating_onigiri") == 0)  fid = 0;
+        else if (strcmp(s, "eating_electric") == 0) fid = 1;
+        else if (strcmp(s, "eating_burger") == 0)   fid = 2;
+        else if (strcmp(s, "eating_cake") == 0)     fid = 3;
+        else if (strcmp(s, "eating_sushi") == 0)    fid = 4;
+        else if (strcmp(s, "eating_ramen") == 0)    fid = 5;
+        else if (strcmp(s, "eating_donut") == 0)    fid = 6;
+        else if (strcmp(s, "eating_pizza") == 0)    fid = 7;
+        else if (strcmp(s, "eating_curry") == 0)    fid = 8;
+        else if (strcmp(s, "eating_apple") == 0)    fid = 9;
+        display_set_eating_food(fid);
+        return 15;
+    }
     return 0;
 }
 

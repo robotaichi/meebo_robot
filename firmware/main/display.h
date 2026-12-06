@@ -120,7 +120,10 @@ void display_clear_mood(spi_device_handle_t spi);
 // 特別イベント・天気・時間帯シーンの背景＆演出アニメーション描画
 void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t now_ms);
 void display_clear_scene(spi_device_handle_t spi);
-// 食事シーン専用: 口元に食べ物が飛んでくる「あーん→ぱくっ→もぐもぐ」口アニメーション
+// 食事シーン専用: 食べるアイテム1種類だけを指定 & 口元「あーん→ぱくっ→もぐもぐ」アニメーション
+// food_id: 0=おにぎり🍙, 1=電気⚡, 2=ハンバーガー🍔, 3=ケーキ🍰, 4=お寿司🍣,
+//          5=ラーメン🍜, 6=ドーナツ🍩, 7=ピザ🍕, 8=カレー🍛, 9=りんご🍎
+void display_set_eating_food(int food_id);
 void display_draw_eating_mouth(spi_device_handle_t spi, int64_t now_ms);
 
 // おやすみモードアニメーション (すやすや閉じた目 + ゆったり呼吸口 + 浮かぶ Zzz)

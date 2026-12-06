@@ -1678,7 +1678,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
     <div class="btn-row">
       <button class="okbtn" onclick="sendExpr({mood:'happy',scene:'celebrate'})">🎉 お祝い</button>
-      <button class="sec" onclick="sendExpr({mood:'happy',scene:'eating'})">🍙 もぐもぐ</button>
+      <button class="sec" onclick="sendExpr({mood:'happy',scene:'eating_electric'})">⚡ 電気もぐもぐ</button>
+      <button class="sec" onclick="sendExpr({mood:'happy',scene:'eating_ramen'})">🍜 ラーメン</button>
+      <button class="sec" onclick="sendExpr({mood:'happy',scene:'eating_onigiri'})">🍙 おにぎり</button>
       <button class="sec" onclick="sendExpr({scene:'birthday'})">🎂 誕生日</button>
       <button class="sec" onclick="sendExpr({scene:'christmas'})">🎄 クリスマス</button>
       <button class="sec" onclick="sendExpr({scene:'tanabata'})">🎋 七夕</button>

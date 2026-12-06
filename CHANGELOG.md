@@ -930,6 +930,25 @@ git checkout <タグ名>
   - v5.7 へ戻す: `git checkout release/v5.7-eating-animation-and-food-icons`
   - v5.6.1 へ戻す: `git checkout release/v5.6.1-phantom-touch-guard`
 
+### [Release v5.7.1] 2026-12-06 14:02 — 食べるアニメーションを「話題に出たその 1 品だけ」表示＆ 2 口ワンショット食べきり仕様へ洗練
+- **Git タグ**: `release/v5.7.1-single-food-eating`
+- **変更ファイル**:
+  - `firmware/main/display.h`, `firmware/main/realtime.c`, `firmware/main/display.c`:
+    - `display_set_eating_food(int food_id)` を追加し、`eating_<food>` 文字列（10 種：`onigiri`🍙 / `electric`⚡ / `burger`🍔 / `cake`🍰 / `sushi`🍣 / `ramen`🍜 / `donut`🍩 / `pizza`🍕 / `curry`🍛 / `apple`🍎）をデコードして選択中の 1 品だけをセット
+    - ピクセルアートに **ピザ🍕・カレー🍛・りんご🍎** の 3 種を追加し全 10 種へ拡充
+    - 上部スカイおよび左マージンへの複数食べ物アイコン同時表示を廃止（画面をすっきり整理）
+    - 発話中は右端に「今から食べるその 1 品だけ」が待機し、口元のもぐもぐアニメ開始と同時に右端をクリアして **口へ運ばれるその 1 品だけ** を表示
+    - `display_draw_eating_mouth()` を **選択した 1 品を 2 口（0〜4.4 秒：`あーん！→ぱくっ！→もぐもぐ…`）で食べきり、満足スマイルで終わるワンショット仕様** に変更（別料理への切り替えループや無限ループを廃止）
+  - `server/mood_scene.py`, `server/main.py`:
+    - 話題に出た食べ物を 10 カテゴリ別に自動判定し、`eating_ramen` / `eating_sushi` / `eating_curry` / `eating_pizza` / `eating_burger` / `eating_cake` / `eating_donut` / `eating_apple` / `eating_onigiri` を送信（具体的な料理名がない「お腹すいた」「ごはん」等の話題ではミーボの本物のごはんである `eating_electric`⚡ を送信）
+    - 管理 Web UI のテストボタンを「⚡ 電気もぐもぐ」「🍜 ラーメン」「🍙 おにぎり」の 3 種へ更新
+- **検証結果**:
+  - Python 12 ケース（10 種＋クリスマス／誕生日優先判定）全通過
+  - ESP-IDF v5.2.3 クリーンビルド・CoreS3 (`/dev/ttyACM0`) フラッシュ・ローカルサーバー再起動・LAN 再接続 (`core_s3_connected: true`) 確認完了
+- **ロールバック方法**:
+  - v5.7.1 へ戻す: `git checkout release/v5.7.1-single-food-eating`
+  - v5.7 へ戻す: `git checkout release/v5.7-eating-animation-and-food-icons`
+
 
 
 
