@@ -160,7 +160,8 @@ static volatile bool     s_cam_snap_req = false;
 static volatile bool     s_face_reg_req = false;
 static volatile bool     s_on_battery = false;
 static volatile int64_t  s_cam_last_capture_ms = 0;
-static volatile bool     s_cam_last_capture_fast = false;
+static volatile bool     s_cam_capturing_now = false;
+static volatile int64_t  s_cam_snap_flash_until_ms = 0;
 
 // メインループ通知用イベントキュー
 static QueueHandle_t     s_ev_queue = NULL;
@@ -564,6 +565,8 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
             s_cam_fast_mode = false;
             s_cam_snap_req = false;
             s_cam_last_capture_ms = 0;
+            s_cam_capturing_now = false;
+            s_cam_snap_flash_until_ms = 0;
             if (s_stream_active && !s_stream_eos) {
                 s_stream_abort = true;
             }
@@ -1033,9 +1036,13 @@ static void realtime_cam_task(void *pv)
             s_face_reg_req = false;
             uint8_t *jpg = NULL;
             size_t jpg_len = 0;
-            if (camera_capture_jpeg(&jpg, &jpg_len, 80) == ESP_OK) {
-                s_cam_last_capture_ms = esp_timer_get_time() / 1000;
-                s_cam_last_capture_fast = true;
+            s_cam_capturing_now = true;
+            esp_err_t cap_err = camera_capture_jpeg(&jpg, &jpg_len, 80);
+            s_cam_capturing_now = false;
+            if (cap_err == ESP_OK) {
+                int64_t cap_ms = esp_timer_get_time() / 1000;
+                s_cam_last_capture_ms = cap_ms;
+                s_cam_snap_flash_until_ms = cap_ms + 500;
                 ESP_LOGI(TAG, "Sending face registration JPEG (%u bytes)", (unsigned)jpg_len);
                 ws_send_bin_safe(PKT_CAMERA_REG, jpg, jpg_len);
                 free(jpg);
@@ -1049,9 +1056,13 @@ static void realtime_cam_task(void *pv)
             s_cam_snap_req = false;
             uint8_t *jpg = NULL;
             size_t jpg_len = 0;
-            if (camera_capture_jpeg_ex(&jpg, &jpg_len, 82, true) == ESP_OK) {
-                s_cam_last_capture_ms = esp_timer_get_time() / 1000;
-                s_cam_last_capture_fast = true;
+            s_cam_capturing_now = true;
+            esp_err_t cap_err = camera_capture_jpeg_ex(&jpg, &jpg_len, 82, true);
+            s_cam_capturing_now = false;
+            if (cap_err == ESP_OK) {
+                int64_t cap_ms = esp_timer_get_time() / 1000;
+                s_cam_last_capture_ms = cap_ms;
+                s_cam_snap_flash_until_ms = cap_ms + 500;
                 ESP_LOGI(TAG, "Sending instant vision snap JPEG (%u bytes)", (unsigned)jpg_len);
                 ws_send_bin_safe(PKT_CAMERA_SNAP, jpg, jpg_len);
                 free(jpg);
@@ -1076,9 +1087,11 @@ static void realtime_cam_task(void *pv)
             size_t jpg_len = 0;
             uint8_t q = fast ? 66 : 72;
             bool drop_stale = !fast;
-            if (camera_capture_jpeg_ex(&jpg, &jpg_len, q, drop_stale) == ESP_OK) {
-                s_cam_last_capture_ms = now_ms;
-                s_cam_last_capture_fast = fast;
+            s_cam_capturing_now = true;
+            esp_err_t cap_err = camera_capture_jpeg_ex(&jpg, &jpg_len, q, drop_stale);
+            s_cam_capturing_now = false;
+            if (cap_err == ESP_OK) {
+                s_cam_last_capture_ms = esp_timer_get_time() / 1000;
                 ws_send_bin_safe(PKT_CAMERA_FRAME, jpg, jpg_len);
                 free(jpg);
             }
@@ -1249,17 +1262,32 @@ int realtime_get_camera_status(void)
     if (!s_ws_connected || !camera_module_is_ready() || s_using_cloud) {
         return 0;
     }
-    int64_t last_ms = s_cam_last_capture_ms;
-    if (last_ms <= 0) {
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    // 1) 即時視覚スナップ / 顔登録の撮影中およびシャッター直後 (500ms) のみ赤LIVE点灯
+    if (s_cam_snap_req || s_face_reg_req || now_ms < s_cam_snap_flash_until_ms) {
+        return 2;
+    }
+    // 2) カメラ撮影が無効または発話中は物理撮影が停止しているため即消灯
+    if (!s_cam_enabled || g_speaking) {
         return 0;
     }
-    int64_t now_ms = esp_timer_get_time() / 1000;
-    int64_t age_ms = now_ms - last_ms;
-    if (s_cam_last_capture_fast) {
-        return (age_ms <= 1600) ? 2 : 0;
+    // 3) カメラゲーム高速ビジョン (じゃんけん / あっち向いてホイ): 実際に連続撮影中のみ赤LIVE点灯
+    if (s_cam_fast_mode && !s_using_remote) {
+        if (s_cam_capturing_now ||
+            (s_cam_last_capture_ms > 0 && (now_ms - s_cam_last_capture_ms) <= 600)) {
+            return 2;
+        }
+        return 0;
     }
-    // 通常顔認識キャプチャ: 実際にカメラ撮影が走っている間 (~850ms 窓) のみ点灯!
-    return (s_cam_enabled && !g_speaking && age_ms <= 850) ? 1 : 0;
+    // 4) 通常顔認識: 連続撮影 (LAN 350ms) 中は緑点灯、間欠撮影 (電池5s/外出2.5s) は撮影中+450msのみ点灯
+    if (s_cam_capturing_now) {
+        return 1;
+    }
+    int64_t hold_ms = (!s_on_battery && !s_using_remote) ? 650 : 450;
+    if (s_cam_last_capture_ms > 0 && (now_ms - s_cam_last_capture_ms) <= hold_ms) {
+        return 1;
+    }
+    return 0;
 }
 
 void realtime_set_battery_mode(bool on_battery)

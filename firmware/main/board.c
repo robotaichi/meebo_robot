@@ -81,21 +81,58 @@ void board_power_on(void)
     }
     vTaskDelay(pdMS_TO_TICKS(10));
 
-    // AW9523: GPIO 拡張 — LCD/Touch reset, backlight
-    i2c_write_reg(AW9523_ADDR, 0x02, 0b00000101);  // P0 出力値
-    i2c_write_reg(AW9523_ADDR, 0x03, 0b00000011);  // P1 出力値
-    i2c_write_reg(AW9523_ADDR, 0x04, 0b00011000);  // P0 方向 (0=出力)
-    i2c_write_reg(AW9523_ADDR, 0x05, 0b00001100);  // P1 方向
+    // AW9523: GPIO 拡張 — LCD/Touch reset, backlight, M-Bus 5V 出力 (BUS_OUT_EN + BOOST_EN)
+    i2c_write_reg(AW9523_ADDR, 0x04, 0b00011000);  // P0 方向 (0=出力: P0.0=TOUCH_RST, P0.1=BUS_OUT_EN, P0.2=BL)
+    i2c_write_reg(AW9523_ADDR, 0x05, 0b00001100);  // P1 方向 (0=出力: P1.1=LCD_RST, P1.7=BOOST_EN)
     i2c_write_reg(AW9523_ADDR, 0x11, 0b00010000);  // GCR: P0 push-pull
     i2c_write_reg(AW9523_ADDR, 0x12, 0xFF);        // P0 LED→GPIO
     i2c_write_reg(AW9523_ADDR, 0x13, 0xFF);        // P1 LED→GPIO
+    i2c_write_reg(AW9523_ADDR, 0x02, 0b00000111);  // P0 出力値: P0.1(BUS_OUT_EN)=1, P0.2(BL)=1, P0.0=1
+    i2c_write_reg(AW9523_ADDR, 0x03, 0b10000011);  // P1 出力値: P1.7(BOOST_EN)=1, P1.1(LCD_RST)=1
     vTaskDelay(pdMS_TO_TICKS(10));
 
-    // LCD reset: P1 bit1 を Low→High
-    i2c_write_reg(AW9523_ADDR, 0x03, 0b00000001);
+    // LCD reset: P1 bit1 を Low→High (P1.7 BOOST_EN=1 は維持!)
+    i2c_write_reg(AW9523_ADDR, 0x03, 0b10000001);
     vTaskDelay(pdMS_TO_TICKS(20));
-    i2c_write_reg(AW9523_ADDR, 0x03, 0b00000011);
-    vTaskDelay(pdMS_TO_TICKS(50));
+    i2c_write_reg(AW9523_ADDR, 0x03, 0b10000011);
+    vTaskDelay(pdMS_TO_TICKS(120));
+
+    // Stack-chan K151 ベース内蔵 M5IOE1 (PY32L020, 0x6F / 0x71) のサーボ電源 VM_EN (Pin0=IO1) を有効化
+    // PY32 は起動に少し時間がかかるため公式 HAL 同様に最大 1200ms リトライする
+    uint8_t ina_reg = 0x02, ina_buf[2] = {0, 0};
+    if (i2c_master_write_read_device(I2C_PORT, 0x41, &ina_reg, 1, ina_buf, 2, pdMS_TO_TICKS(100)) == ESP_OK) {
+        int bus_mv = ((((int)ina_buf[0] << 8) | ina_buf[1]) * 125) / 100;
+        ESP_LOGI(TAG, "Stack-chan Base INA226 (0x41) bus voltage: %d mV", bus_mv);
+    }
+
+    static const uint8_t k_ioe_addrs[2] = { 0x6F, 0x71 };
+    bool ioe_ok = false;
+    for (int attempt = 0; attempt < 6 && !ioe_ok; attempt++) {
+        if (attempt > 0) vTaskDelay(pdMS_TO_TICKS(200));
+        for (int i = 0; i < 2; i++) {
+            uint8_t addr = k_ioe_addrs[i];
+            uint8_t uid_l = 0, uid_h = 0;
+            if (i2c_read_reg(addr, 0x00, &uid_l) && i2c_read_reg(addr, 0x01, &uid_h)) {
+                uint8_t m_l = 0, o_l = 0, pu_l = 0, drv_l = 0;
+                i2c_read_reg(addr, 0x03, &m_l);
+                i2c_read_reg(addr, 0x05, &o_l);
+                i2c_read_reg(addr, 0x09, &pu_l);
+                i2c_read_reg(addr, 0x13, &drv_l);
+                i2c_write_reg(addr, 0x13, (uint8_t)(drv_l & ~0x01)); // Pin0: push-pull
+                i2c_write_reg(addr, 0x09, (uint8_t)(pu_l  |  0x01)); // Pin0: pull-up
+                i2c_write_reg(addr, 0x03, (uint8_t)(m_l   |  0x01)); // Pin0: OUTPUT
+                i2c_write_reg(addr, 0x05, (uint8_t)(o_l   |  0x01)); // Pin0: HIGH (VM_EN ON!)
+                ESP_LOGI(TAG, "M5IOE1 (PY32) detected at 0x%02X (UID=0x%02X%02X, try=%d) -> servo VM_EN ON",
+                         addr, uid_h, uid_l, attempt + 1);
+                vTaskDelay(pdMS_TO_TICKS(220)); // SCS0009 起動待ち
+                ioe_ok = true;
+                break;
+            }
+        }
+    }
+    if (!ioe_ok) {
+        ESP_LOGW(TAG, "M5IOE1 (0x6F/0x71) not found on I2C_NUM_0");
+    }
 
     ESP_LOGI(TAG, "Power ON complete");
 }
@@ -274,9 +311,9 @@ void board_set_brightness(int pct)
 
     i2c_write_reg(AW9523_ADDR, 0x12, 0xFF);  // GPIO モード維持
     if (pct == 0) {
-        i2c_write_reg(AW9523_ADDR, 0x02, 0b00000001);  // P0.2=LOW (消灯)
+        i2c_write_reg(AW9523_ADDR, 0x02, 0b00000011);  // P0.2=LOW (消灯), P0.1(BUS_OUT_EN)=HIGH維持
     } else {
-        i2c_write_reg(AW9523_ADDR, 0x02, 0b00000101);  // P0.2=HIGH (全灯)
+        i2c_write_reg(AW9523_ADDR, 0x02, 0b00000111);  // P0.2=HIGH (全灯), P0.1(BUS_OUT_EN)=HIGH維持
     }
 }
 
@@ -402,8 +439,9 @@ int board_poll_power_key(void)
 
 void board_power_off(void)
 {
-    ESP_LOGI(TAG, "Power OFF: turning off backlight and AXP2101 rails...");
-    board_set_brightness(0);
+    ESP_LOGI(TAG, "Power OFF: turning off backlight, 5V bus, and AXP2101 rails...");
+    i2c_write_reg(AW9523_ADDR, 0x02, 0b00000001);  // P0.2(BL)=0, P0.1(BUS_OUT_EN)=0
+    i2c_write_reg(AW9523_ADDR, 0x03, 0b00000011);  // P1.7(BOOST_EN)=0
     vTaskDelay(pdMS_TO_TICKS(80));
 
     // AXP2101 Reg 0x10 (PMU Common Config) bit0 = SOFT_OFF

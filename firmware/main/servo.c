@@ -18,15 +18,18 @@ static const char *TAG = "servo";
 #define SCS_INST_WRITE    0x03
 
 // Feetech SCS0009 SRAM レジスタアドレス
-#define SCS_REG_TORQUE_EN 0x28
-#define SCS_REG_GOAL_POS  0x2A  // 6バイト連続: Position(2B) + Time(2B) + Speed(2B) [Big-Endian]
+#define SCS_REG_TORQUE_EN    0x28
+#define SCS_REG_GOAL_POS     0x2A  // 6バイト連続: Position(2B) + Time(2B) + Speed(2B) [Big-Endian]
+#define SCS_REG_PRESENT_POS  0x38  // 現在位置 (2B Big-Endian)
 
 static bool s_uart_ready = false;
 static bool s_pan_found  = false;
 static bool s_tilt_found = false;
-static int  s_tx_pin     = 2;   // デフォルト: CoreS3 Port A (G2=TX, G1=RX)
-static int  s_rx_pin     = 1;
+static int  s_tx_pin     = 6;   // デフォルト: Stack-chan K151 内部 UART (G6=TX, G7=RX)
+static int  s_rx_pin     = 7;
 static bool s_sleep_posed = false;
+static uint16_t s_pan_center  = SERVO_CENTER_POS;
+static uint16_t s_tilt_center = SERVO_CENTER_POS;
 
 static uint8_t scs_checksum(const uint8_t *pkt, size_t len)
 {
@@ -51,17 +54,44 @@ static bool scs_ping(uint8_t id)
     pkt[5] = scs_checksum(pkt, sizeof(pkt));
     scs_send_packet(pkt, sizeof(pkt));
 
-    // 半二重バスでは自身の送信エコー(6B)が返ることがあるため、少し余裕を持って最大32B受信し
-    // 応答ステータスフレーム (FF FF ID 02 ERR CHK) を探索する
+    // 半二重バスでは自身の送信エコー(6B)が先頭に返ることがあるため、
+    // エコーをスキップしつつ応答ステータスフレーム (FF FF ID 02 ERR CHK) を探索する
     uint8_t rx[32];
-    int n = uart_read_bytes(SERVO_UART_PORT, rx, sizeof(rx), pdMS_TO_TICKS(10));
+    int n = uart_read_bytes(SERVO_UART_PORT, rx, sizeof(rx), pdMS_TO_TICKS(12));
     if (n < 6) return false;
 
-    for (int i = 0; i <= n - 6; i++) {
+    int start = 0;
+    if (n >= 6 && memcmp(rx, pkt, 6) == 0) {
+        start = 6;
+    }
+    for (int i = start; i <= n - 6; i++) {
         if (rx[i] == 0xFF && rx[i + 1] == 0xFF && rx[i + 2] == id && rx[i + 3] == 0x02) {
-            // 送信エコー (rx[i+4] == SCS_INST_PING == 0x01 かつエラーなしではない PING 命令そのまま) を除外
-            // サーボからの応答は rx[i+4] = error byte (正常時は 0x00)
-            if (rx[i + 4] == 0x00 && scs_checksum(&rx[i], 6) == rx[i + 5]) {
+            if (scs_checksum(&rx[i], 6) == rx[i + 5]) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool scs_read_pos(uint8_t id, uint16_t *out_pos)
+{
+    uint8_t pkt[8] = { 0xFF, 0xFF, id, 0x04, SCS_INST_READ, SCS_REG_PRESENT_POS, 0x02, 0x00 };
+    pkt[7] = scs_checksum(pkt, sizeof(pkt));
+    scs_send_packet(pkt, sizeof(pkt));
+
+    uint8_t rx[32];
+    int n = uart_read_bytes(SERVO_UART_PORT, rx, sizeof(rx), pdMS_TO_TICKS(12));
+    if (n < 8) return false;
+
+    int start = 0;
+    if (n >= 8 && memcmp(rx, pkt, 8) == 0) {
+        start = 8;
+    }
+    for (int i = start; i <= n - 8; i++) {
+        if (rx[i] == 0xFF && rx[i + 1] == 0xFF && rx[i + 2] == id && rx[i + 3] == 0x04) {
+            if (scs_checksum(&rx[i], 8) == rx[i + 7]) {
+                *out_pos = (uint16_t)(((uint16_t)rx[i + 5] << 8) | rx[i + 6]);
                 return true;
             }
         }
@@ -141,14 +171,17 @@ void servo_init(void)
     }
     s_uart_ready = true;
 
-    // Port A (G2/G1 → G1/G2) を最優先で自動検出し、公式 Stack-chan 内部バス (G6/G7) もフォールバック検出
-    static const int k_pairs[3][2] = {
-        { 2, 1 }, // CoreS3 Port A 標準 (TX=G2, RX=G1)
-        { 1, 2 }, // CoreS3 Port A 逆配線 (TX=G1, RX=G2)
-        { 6, 7 }, // M5Stack 公式 Stack-chan 内部 M-Bus (TX=G6, RX=G7)
+    // 公式 Stack-chan K151 内部 UART (G6/G7) → Port A (G2/G1, G1/G2) → Port C (G17/G18) の順に自動検出
+    static const int k_pairs[6][2] = {
+        { 6,  7 }, // M5Stack 公式 Stack-chan K151 内部バス (TX=G6, RX=G7)
+        { 7,  6 }, // 内部バス逆配線 (TX=G7, RX=G6)
+        { 2,  1 }, // CoreS3 Port A 標準 (TX=G2, RX=G1)
+        { 1,  2 }, // CoreS3 Port A 逆配線 (TX=G1, RX=G2)
+        { 17, 18 }, // CoreS3 Port C 標準 (TX=G17, RX=G18)
+        { 18, 17 }, // CoreS3 Port C 逆配線 (TX=G18, RX=G17)
     };
     bool found = false;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 6; i++) {
         if (probe_pin_pair(k_pairs[i][0], k_pairs[i][1])) {
             found = true;
             break;
@@ -156,19 +189,29 @@ void servo_init(void)
     }
 
     if (found) {
-        ESP_LOGI(TAG, "SCS0009 detected on TX=GPIO%d RX=GPIO%d (Pan ID1=%s, Tilt ID2=%s)",
-                 s_tx_pin, s_rx_pin, s_pan_found ? "OK" : "NO", s_tilt_found ? "OK" : "NO");
+        uint16_t cur_pan = 0, cur_tilt = 0;
+        bool rp = s_pan_found  && scs_read_pos(SERVO_ID_PAN,  &cur_pan);
+        bool rt = s_tilt_found && scs_read_pos(SERVO_ID_TILT, &cur_tilt);
+        ESP_LOGI(TAG, "SCS0009 detected on TX=GPIO%d RX=GPIO%d (Pan ID1=%s pos=%u, Tilt ID2=%s pos=%u)",
+                 s_tx_pin, s_rx_pin,
+                 s_pan_found ? "OK" : "NO", rp ? (unsigned)cur_pan : 0,
+                 s_tilt_found ? "OK" : "NO", rt ? (unsigned)cur_tilt : 0);
+        // K151 内部バス (G6/G7) 検出時は公式 zero_pos (Pan=460, Tilt=620) に寄せるか起動位置を基準化
+        if (s_tx_pin == 6 && s_rx_pin == 7) {
+            s_pan_center  = 460;
+            s_tilt_center = 620;
+        }
         scs_set_torque(SERVO_ID_PAN, true);
         vTaskDelay(pdMS_TO_TICKS(2));
         scs_set_torque(SERVO_ID_TILT, true);
         vTaskDelay(pdMS_TO_TICKS(2));
-        servo_center(400);
+        servo_center(450);
     } else {
-        // 未接続/電源OFF時は Port A (TX=G2, RX=G1) を標準セットしておく（後から通電しても即駆動可能）
-        s_tx_pin = 2;
-        s_rx_pin = 1;
+        // 未検出時は Stack-chan K151 標準 (TX=G6, RX=G7) をセット
+        s_tx_pin = 6;
+        s_rx_pin = 7;
         uart_set_pin(SERVO_UART_PORT, s_tx_pin, s_rx_pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-        ESP_LOGI(TAG, "SCS0009 not detected at boot (defaulting to Port A TX=GPIO%d RX=GPIO%d)",
+        ESP_LOGW(TAG, "SCS0009 not detected on G6/7, G2/1, G17/18 (defaulting to TX=GPIO%d RX=GPIO%d)",
                  s_tx_pin, s_rx_pin);
     }
 }
@@ -183,11 +226,11 @@ void servo_center(uint16_t time_ms)
     if (!s_uart_ready) return;
     if (time_ms < 120) time_ms = 120;
     scs_set_torque(SERVO_ID_PAN, true);
-    scs_write_pos(SERVO_ID_PAN, SERVO_CENTER_POS, time_ms, 0);
+    scs_write_pos(SERVO_ID_PAN, s_pan_center, time_ms, 0);
     vTaskDelay(pdMS_TO_TICKS(2));
     scs_set_torque(SERVO_ID_TILT, true);
-    scs_write_pos(SERVO_ID_TILT, SERVO_CENTER_POS, time_ms, 0);
-    ESP_LOGI(TAG, "Servo -> CENTER (512, 512) in %ums", (unsigned)time_ms);
+    scs_write_pos(SERVO_ID_TILT, s_tilt_center, time_ms, 0);
+    ESP_LOGI(TAG, "Servo -> CENTER (%u, %u) in %ums", (unsigned)s_pan_center, (unsigned)s_tilt_center, (unsigned)time_ms);
 }
 
 void servo_look_dir(int dir, int role)
@@ -200,7 +243,7 @@ void servo_look_dir(int dir, int role)
 
     // role==1 (防御: 顔を大きくクイッと向ける) / role==2 (攻撃: 指差し方向へさりげなく頭を向ける)
     const int pan_amp  = (role == 1) ? 150 : 88;  // 約 44度 / 約 26度
-    const int tilt_amp = (role == 1) ? 96  : 58;  // 約 28度 / 約 17度
+    const int tilt_amp = (role == 1) ? 90  : 55;  // 約 28度 / 約 17度
     const uint16_t move_ms = (role == 1) ? 240 : 260;
 
     int pan_delta  = 0;
@@ -217,8 +260,8 @@ void servo_look_dir(int dir, int role)
     tilt_delta = -tilt_delta;
 #endif
 
-    uint16_t pan_pos  = clamp_u16(SERVO_CENTER_POS + pan_delta,  SERVO_PAN_MIN,  SERVO_PAN_MAX);
-    uint16_t tilt_pos = clamp_u16(SERVO_CENTER_POS + tilt_delta, SERVO_TILT_MIN, SERVO_TILT_MAX);
+    uint16_t pan_pos  = clamp_u16((int)s_pan_center  + pan_delta,  SERVO_PAN_MIN,  SERVO_PAN_MAX);
+    uint16_t tilt_pos = clamp_u16((int)s_tilt_center + tilt_delta, SERVO_TILT_MIN, SERVO_TILT_MAX);
 
     scs_set_torque(SERVO_ID_PAN, true);
     scs_write_pos(SERVO_ID_PAN, pan_pos, move_ms, 0);
@@ -237,8 +280,8 @@ void servo_set_sleep_pose(bool sleeping)
     s_sleep_posed = sleeping;
     if (sleeping) {
         int tilt_d = SERVO_TILT_INVERT ? -55 : +55;
-        uint16_t tilt_pos = clamp_u16(SERVO_CENTER_POS + tilt_d, SERVO_TILT_MIN, SERVO_TILT_MAX);
-        scs_write_pos(SERVO_ID_PAN, SERVO_CENTER_POS, 500, 0);
+        uint16_t tilt_pos = clamp_u16((int)s_tilt_center + tilt_d, SERVO_TILT_MIN, SERVO_TILT_MAX);
+        scs_write_pos(SERVO_ID_PAN, s_pan_center, 500, 0);
         vTaskDelay(pdMS_TO_TICKS(2));
         scs_write_pos(SERVO_ID_TILT, tilt_pos, 500, 0);
         vTaskDelay(pdMS_TO_TICKS(520));

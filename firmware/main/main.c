@@ -536,8 +536,10 @@ static void robot_main_task(void *pvParameters)
                         g_status_msg[sizeof(g_status_msg) - 1] = '\0';
                         g_status_is_blue = true;
                         blue_caption_set_target(ev.text, now_ms);
-                    } else if (ev.text[0] && !g_listening_has_text) {
-                        // まだ部分認識テキストが出ていない場合のみ「考え中...」を表示
+                    } else if (ev.text[0] &&
+                               (!g_listening_has_text || strcmp(ev.text, "考え中...") != 0)) {
+                        // 「カメラで見てるよ...」「うたうよ!」等の明示ステータス、または未表示時の「考え中...」を表示
+                        g_listening_has_text = false;
                         strncpy(g_status_msg, ev.text, sizeof(g_status_msg) - 1);
                         g_status_msg[sizeof(g_status_msg) - 1] = '\0';
                         g_status_is_blue = false;
@@ -659,9 +661,12 @@ static void robot_main_task(void *pvParameters)
                         display_clear_janken_meebo_hand(lcd_spi);
                         display_clear_acchi_look(lcd_spi);
                     } else {
-                        if (ev.mood >= 1 && ev.mood <= 7) {
+                        if ((ev.mood >= 1 && ev.mood <= 3) ||
+                            (ev.mood >= 4 && ev.mood <= 7 && ev.audio_duration_ms == 2)) {
+                            // じゃんけんの手(1..3)、またはあっち向いてホイでミーボが指差す(role==2)瞬間のみ右側カードを表示
                             display_draw_janken_meebo_hand(lcd_spi, ev.mood, ev.scene);
                         } else {
+                            // あっち向いてホイ待機中やミーボが顔を向けるターン(role==1)は右側カードを完全消去
                             display_clear_janken_meebo_hand(lcd_spi);
                         }
                         if (ev.mood >= 4 && ev.mood <= 7 && ev.audio_duration_ms > 0) {
@@ -1100,6 +1105,7 @@ static void robot_main_task(void *pvParameters)
                 g_acchi_look_dir = 0;
                 g_acchi_look_until_ms = 0;
                 display_clear_acchi_look(lcd_spi);
+                display_clear_janken_meebo_hand(lcd_spi);
                 // 次のカメラ対戦に向けてサーボを正面へ滑らかに戻す!
                 servo_center(360);
             }
@@ -1118,8 +1124,8 @@ static void robot_main_task(void *pvParameters)
                 // 上目づかいのジト目(半目) + 連動ほっぺた + 「うーん…」波口 (ちらつきゼロ一括転送)
                 display_draw_thinking(lcd_spi, now_ms);
 
-                // サーバー応答タイムアウト保護 (15秒) -> サーバーエラーとして内蔵音声でお知らせ
-                if ((now_ms - thinking_start_ms) > 15000) {
+                // サーバー応答タイムアウト保護 (35秒・keepalive受信で自動延長) -> サーバーエラーとして内蔵音声でお知らせ
+                if ((now_ms - thinking_start_ms) > 35000) {
                     ESP_LOGW(TAG, "Thinking timeout -> ERROR (playing embedded error voice)");
                     display_clear_thinking(lcd_spi);
                     strncpy(g_error_msg, ERROR_VOICE_FALLBACK_TEXT, sizeof(g_error_msg) - 1);

@@ -1277,6 +1277,32 @@ git checkout <タグ名>
   - v6.3 へ戻す: `git checkout release/v6.3-live-camera-preview-pointing-boost-and-cheek-fix`
   - v6.2 へ戻す: `git checkout release/v6.2-camera-active-status-icon`
 
+### [Release v6.4] 2026-12-06 22:18 — K151 サーボ電源(M5IOE1 VM_EN)実機駆動・あっち向いてホイ手カード非表示・視覚質問キープアライブ・カメラアイコン厳密化
+- **Git タグ**: `release/v6.4-k151-servo-power-acchi-hand-vision-keepalive-and-cam-icon`
+- **変更内容**:
+  - `firmware/main/board.h`, `firmware/main/board.c`, `firmware/main/servo.h`, `firmware/main/servo.c`:
+    - **M5Stack Stack-chan (K151) サーボ電源＆実機駆動の完全修正**:
+      - CoreS3 `AW9523 (0x58)` の `BUS_OUT_EN (P0_1)` と `BOOST_EN (P1_7)` を起動時に有効化（`board_set_brightness()` でも `BUS_OUT_EN` を維持し、電源OFF時のみ切断）。
+      - 内部 I2C バス (`I2C_NUM_0`) を `PY32L020 (M5IOE1)` 公式仕様の `100 kHz` に調整し、起動待ちリトライ（最大 1200ms）で `0x6F` (`UID=0x5CCC`) を検出してサーボ電源 `VM_EN (Pin 0)` を ON にするよう実装。
+      - `servo.c` で K151 内部 UART (`TX=GPIO6 / RX=GPIO7`, 1Mbps) を最優先に Port A/C まで自動検出し、現在位置読み取り＆K151 公式ゼロ点 `(Pan=460, Tilt=620)` 基準で `SCS0009 (ID1/ID2)` を安全駆動。
+  - `firmware/main/main.c`, `server/main.py`:
+    - **あっち向いてホイでミーボの手・矢印カードが見え続ける問題を修正**:
+      - 発話終了後の `janken_ui` 再送で前ラウンドの `meebo_hand` / `result` を空文字クリアし、次ラウンド待機中に前ラウンドの矢印カードが残らないよう修正。
+      - CoreS3 側でも、あっち向いてホイ待機中やミーボが顔を向けるターン (`acchi_role="face"`) は右側カードを描画せず即消去し、`g_acchi_look_until_ms` 終了時にも `display_clear_janken_meebo_hand()` を実行。
+    - **視覚質問（「今何が見えますか？」等）でノーマル顔へ戻ってから急に返答が返る問題を根絶**:
+      - `is_vision_question()` を `mood_scene.analyze_user_turn()` (`gemma3:12b`) より前に実行し、VRAM 追い出しによる 34秒コールドロード遅延を回避。
+      - さらに VLM 推論中は 4秒間隔で `{"type":"status","state":"thinking","text":"カメラで見てるよ..."}` のキープアライブを送信し、CoreS3 の思考タイムアウト延長（`15s → 35s`＋キープアライブ更新）および「カメラで見てるよ...」表示の確実化で、回答が返るまでノーマル顔へ戻らず途切れなく応答。
+  - `firmware/main/realtime.c`:
+    - **カメラステータスアイコンを物理撮影状態と 100% 同期**:
+      - すべての `camera_capture_jpeg*()` 実行を `s_cam_capturing_now` で厳密計測し、発話中や待機中・ゲーム結果読み上げ中に赤 LIVE アイコンが 1.6秒残り続ける誤点灯を解消。
+      - 即時スナップ／顔登録は撮影中＋500ms シャッター表示、ゲーム高速ビジョンは実際に連続撮影中のみ赤 LIVE 点灯、通常顔認識は LAN 連続撮影中のみ緑点灯・電池/外出間欠撮影時は撮影瞬間のみ点灯と厳密化。
+- **検証結果**:
+  - CoreS3 実機起動ログにて `INA226 (0x41) bus voltage: 4123 mV`、`M5IOE1 (PY32) detected at 0x6F (UID=0x5CCC, try=2) -> servo VM_EN ON`、`SCS0009 detected on TX=GPIO6 RX=GPIO7 (Pan ID1=OK pos=465, Tilt ID2=OK pos=642)`、`Servo -> CENTER (460, 620)` を実機確認。
+  - ESP-IDF v5.2.3 クリーンビルド (`0x174290` / 空き `11.6 KB`)、CoreS3 (`/dev/ttyACM0`) フラッシュ、Python 構文検証、ローカルサーバー v6.4 再起動＆`core_s3_connected: true` を確認。
+- **ロールバック方法**:
+  - v6.4 へ戻す: `git checkout release/v6.4-k151-servo-power-acchi-hand-vision-keepalive-and-cam-icon`
+  - v6.3 へ戻す: `git checkout release/v6.3-live-camera-preview-pointing-boost-and-cheek-fix`
+
 
 
 

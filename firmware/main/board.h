@@ -15,7 +15,7 @@
 // ── I2C ピン (CoreS3 内部バス) ──
 #define I2C_SDA_PIN    12
 #define I2C_SCL_PIN    11
-#define I2C_FREQ_HZ    400000
+#define I2C_FREQ_HZ    100000
 #define I2C_PORT       I2C_NUM_0
 
 // ── LCD SPI ピン ──

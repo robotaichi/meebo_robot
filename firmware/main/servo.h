@@ -17,11 +17,11 @@
 #define SERVO_PAN_INVERT   0
 #define SERVO_TILT_INVERT  0
 
-// 安全可動リミット (筐体・ケーブル保護)
-#define SERVO_PAN_MIN   260
-#define SERVO_PAN_MAX   764
-#define SERVO_TILT_MIN  370
-#define SERVO_TILT_MAX  654
+// 安全可動リミット (筐体・ケーブル保護、K151 460/620 および 512/512 両対応)
+#define SERVO_PAN_MIN   200
+#define SERVO_PAN_MAX   820
+#define SERVO_TILT_MIN  340
+#define SERVO_TILT_MAX  760
 
 // UART1 初期化 + Port A (G2/G1, G1/G2) / 内部 M-Bus (G6/G7) 自動検出 + 正面センター復帰
 void servo_init(void);

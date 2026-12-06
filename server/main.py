@@ -449,6 +449,54 @@ class MeeboHub:
                     self.add_log("assistant", msg, {"stt_ms": stt_ms, "total_ms": int((time.perf_counter() - t_start) * 1000)})
                     return
 
+                # リアルタイム視覚質問 (「これ何？」「今何が見える？」「見て見て」等)
+                # mood_scene (gemma3:12b) より先に実行して VRAM 追い出しによる 34秒遅延を完全回避!
+                # さらに VLM 推論中は 4秒おきに thinking キープアライブを送り、ノーマル顔へ戻ってから急に喋り出す現象を根絶!
+                if is_vision_question(transcript):
+                    if self.games.is_active():
+                        self.games.reset()
+                        await self.sync_camera_mode()
+                        await self.send_json({"type": "janken_ui", "active": False, "ui_mode": "none", "meebo_hand": "", "acchi_role": "", "result": ""})
+                    await self.send_json({"type": "status", "state": "thinking", "text": "カメラで見てるよ..."})
+                    snap_jpg = await self.request_fresh_camera_jpeg(timeout=0.95)
+                    face_sum = self.face_rec.get_visual_face_summary()
+                    vis_task = asyncio.create_task(asyncio.to_thread(
+                        vision_engine.describe_camera_view,
+                        snap_jpg or b"",
+                        transcript,
+                        active_user,
+                        face_sum,
+                    ))
+                    try:
+                        while not vis_task.done():
+                            done, _ = await asyncio.wait({vis_task}, timeout=4.0)
+                            if not done:
+                                await self.send_json({"type": "status", "state": "thinking", "text": "カメラで見てるよ..."})
+                        vis_reply = vis_task.result()
+                    except asyncio.CancelledError:
+                        vis_task.cancel()
+                        raise
+                    vpcm = await asyncio.to_thread(tts.synthesize_pcm16, vis_reply, False)
+                    if vpcm:
+                        vdur_ms = int(len(vpcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
+                        await self.send_json({
+                            "type": "speech_start",
+                            "text": vis_reply,
+                            "emotion": "happy",
+                            "mood": "happy",
+                            "scene": "none",
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": vdur_ms,
+                        })
+                        await self.send_pcm_stream(vpcm)
+                        await self.send_json({"type": "speech_end"})
+                        total_ms = int((time.perf_counter() - t_start) * 1000)
+                        self.add_log("assistant", vis_reply, {"stt_ms": stt_ms, "total_ms": total_ms, "vision": True})
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
+                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", vis_reply))
+                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, vis_reply, active_user))
+                        return
+
                 # 会話内容から気分(Mood)を更新し、文脈に応じたイベント・天気・時間帯演出(Scene)を判定
                 # (明日・明後日や特定都市の天気を聞かれた場合も、その予報天気のアニメーションを正確に連動!)
                 query_weather = await asyncio.to_thread(context_info.get_weather_for_query, transcript)
@@ -552,9 +600,9 @@ class MeeboHub:
                                 "type": "janken_ui",
                                 "active": True,
                                 "ui_mode": now_ui_mode,
-                                "meebo_hand": game_res.meebo_hand,
+                                "meebo_hand": "",
                                 "acchi_role": "",
-                                "result": game_res.janken_result,
+                                "result": "",
                             })
                         total_ms = int((time.perf_counter() - t_start) * 1000)
                         self.add_log("assistant", game_res.reply, {"stt_ms": stt_ms, "total_ms": total_ms, "game": self.games.active_game or "done"})
@@ -664,39 +712,6 @@ class MeeboHub:
                         asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
                         asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", direct_weather))
                         asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, direct_weather, active_user))
-                        return
-
-                # リアルタイム視覚質問 (「これ何？」「今何が見える？」「見て見て」等 → CoreS3 カメラ撮影＋VLM解析)
-                if is_vision_question(transcript):
-                    await self.send_json({"type": "status", "state": "thinking", "text": "カメラで見てるよ..."})
-                    snap_jpg = await self.request_fresh_camera_jpeg(timeout=0.95)
-                    face_sum = self.face_rec.get_visual_face_summary()
-                    vis_reply = await asyncio.to_thread(
-                        vision_engine.describe_camera_view,
-                        snap_jpg or b"",
-                        transcript,
-                        active_user,
-                        face_sum,
-                    )
-                    vpcm = await asyncio.to_thread(tts.synthesize_pcm16, vis_reply, False)
-                    if vpcm:
-                        vdur_ms = int(len(vpcm) / (config.TTS_SAMPLE_RATE * 2) * 1000)
-                        await self.send_json({
-                            "type": "speech_start",
-                            "text": vis_reply,
-                            "emotion": "happy",
-                            "mood": "happy",
-                            "scene": cur_scene,
-                            "sample_rate": config.TTS_SAMPLE_RATE,
-                            "duration_ms": vdur_ms,
-                        })
-                        await self.send_pcm_stream(vpcm)
-                        await self.send_json({"type": "speech_end"})
-                        total_ms = int((time.perf_counter() - t_start) * 1000)
-                        self.add_log("assistant", vis_reply, {"stt_ms": stt_ms, "total_ms": total_ms, "vision": True})
-                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
-                        asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", vis_reply))
-                        asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, transcript, vis_reply, active_user))
                         return
 
                 await self.send_json({"type": "status", "state": "thinking", "text": "考え中..."})
@@ -1413,9 +1428,9 @@ async def ws_meebo(websocket: WebSocket):
                                 "type": "janken_ui",
                                 "active": True,
                                 "ui_mode": now_ui_mode,
-                                "meebo_hand": gres.meebo_hand,
+                                "meebo_hand": "",
                                 "acchi_role": "",
-                                "result": gres.janken_result,
+                                "result": "",
                             })
                         asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, u_txt, gres.reply, who))
 
@@ -1519,9 +1534,9 @@ async def ws_meebo(websocket: WebSocket):
                                     "type": "janken_ui",
                                     "active": True,
                                     "ui_mode": now_ui_mode,
-                                    "meebo_hand": gres.meebo_hand,
+                                    "meebo_hand": "",
                                     "acchi_role": "",
-                                    "result": gres.janken_result,
+                                    "result": "",
                                 })
                             asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, u_txt, gres.reply, who))
                             continue
