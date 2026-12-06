@@ -1094,6 +1094,16 @@ git checkout <タグ名>
   - v5.13.1 へ戻す: `git checkout release/v5.13.1-jingle-bells-crisp-pacing`
   - v5.13 へ戻す: `git checkout release/v5.13-refined-settings-reconnect-and-disconnect-reset`
 
+### [Release v5.13.2] 2026-12-06 20:21 — サーバー切断時（および全画面再描画直後）の吹き出し枠欠落を修正
+- **Git タグ**: `release/v5.13.2-disconnect-balloon-fix`
+- **変更ファイル**:
+  - `firmware/main/display.c`:
+    - `display_draw_face_full()` で画面全体を黒クリアした際に `g_balloon_active = false`・`g_last_balloon_text[0] = '\0'`・`g_janken_ui_visible = false` を確実にリセットするよう修正し、歌唱中断後の「サーバー切断」や設定画面クローズ直後の通知でも角丸吹き出し＆しっぽが常に正しく描画されるように改善
+- **ロールバック方法**:
+  - v5.13.2 へ戻す: `git checkout release/v5.13.2-disconnect-balloon-fix`
+  - v5.13.1 へ戻す: `git checkout release/v5.13.1-jingle-bells-crisp-pacing`
+
+
 
 
 

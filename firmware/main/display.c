@@ -446,6 +446,9 @@ static char g_last_balloon_text[512] = "";
 void display_draw_face_full(spi_device_handle_t spi, int eye_open_pct)
 {
     lcd_lock();
+    g_balloon_active = false;
+    g_last_balloon_text[0] = '\0';
+    g_janken_ui_visible = false;
     display_fill_rect_internal(spi, 0, 0, LCD_WIDTH, LCD_HEIGHT, COLOR_BLACK);
     draw_cheeks(spi);
     display_draw_eyes(spi, eye_open_pct);
