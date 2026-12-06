@@ -1863,6 +1863,23 @@ class FaceRegisterReq(BaseModel):
     name: str = config.USER_NAME
 
 
+class ServoCmdReq(BaseModel):
+    action: str = "center"
+    dp: int = 0
+    dt: int = 0
+    ms: int = 360
+
+
+@app.post("/api/servo")
+async def api_servo_cmd(req: ServoCmdReq):
+    if hub.ws is None:
+        raise HTTPException(status_code=503, detail="CoreS3 not connected")
+    act = (req.action or "center").strip().lower()
+    hub._servo_manual_until = time.time() + 8.0
+    await hub.send_json({"type": "servo_cmd", "action": act, "dp": req.dp, "dt": req.dt, "ms": req.ms})
+    return {"ok": True, "action": act}
+
+
 @app.post("/api/face/register")
 async def api_face_register(req: FaceRegisterReq = FaceRegisterReq()):
     res = await asyncio.to_thread(hub.face_rec.register_face, None, req.name)

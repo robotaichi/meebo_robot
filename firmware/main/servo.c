@@ -3,6 +3,7 @@
 #include "driver/uart.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <string.h>
@@ -61,7 +62,7 @@ static void scs_send_packet(const uint8_t *pkt, size_t len)
     if (!s_uart_ready) return;
     uart_flush_input(SERVO_UART_PORT);
     uart_write_bytes(SERVO_UART_PORT, (const char *)pkt, len);
-    uart_wait_tx_done(SERVO_UART_PORT, pdMS_TO_TICKS(10));
+    uart_wait_tx_done(SERVO_UART_PORT, pdMS_TO_TICKS(20));
 }
 
 static bool scs_ping(uint8_t id)
@@ -115,17 +116,39 @@ static bool scs_read_word(uint8_t id, uint8_t reg, uint16_t *out_val)
     return false;
 }
 
+static bool scs_read_byte(uint8_t id, uint8_t reg, uint8_t *out_val)
+{
+    uint8_t pkt[8] = { 0xFF, 0xFF, id, 0x04, SCS_INST_READ, reg, 0x01, 0x00 };
+    pkt[7] = scs_checksum(pkt, sizeof(pkt));
+    scs_send_packet(pkt, sizeof(pkt));
+
+    uint8_t rx[32];
+    int n = uart_read_bytes(SERVO_UART_PORT, rx, sizeof(rx), pdMS_TO_TICKS(12));
+    if (n < 7) return false;
+    int start = (n >= 8 && memcmp(rx, pkt, 8) == 0) ? 8 : 0;
+    for (int i = start; i <= n - 7; i++) {
+        if (rx[i] == 0xFF && rx[i + 1] == 0xFF && rx[i + 2] == id && rx[i + 3] == 0x03) {
+            if (scs_checksum(&rx[i], 7) == rx[i + 6]) {
+                *out_val = rx[i + 5];
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static bool scs_read_pos(uint8_t id, uint16_t *out_pos)
 {
     return scs_read_word(id, SCS_REG_PRESENT_POS, out_pos);
 }
 
-// 半二重バス衝突防止: WRITE 応答 (6B ACK) を受信・排出してから次パケットへ進む
+// 半二重バス衝突防止: WRITE 応答 (6B ACK @ 1Mbps ≈ 210us) の完了をマイクロ秒単位で確実に待ってから排出
+// (CONFIG_FREERTOS_HZ=100 環境では pdMS_TO_TICKS(4)==0 になるため esp_rom_delay_us を使用!)
 static void scs_wait_ack(uint8_t id)
 {
-    uint8_t rx[24];
     (void)id;
-    uart_read_bytes(SERVO_UART_PORT, rx, sizeof(rx), pdMS_TO_TICKS(4));
+    esp_rom_delay_us(1200);
+    uart_flush_input(SERVO_UART_PORT);
 }
 
 static void scs_set_torque(uint8_t id, bool enable)
@@ -164,7 +187,7 @@ static void scs_write_pos(uint8_t id, uint16_t pos, uint16_t time_ms, uint16_t s
 static bool probe_pin_pair(int tx_pin, int rx_pin)
 {
     uart_set_pin(SERVO_UART_PORT, tx_pin, rx_pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-    vTaskDelay(pdMS_TO_TICKS(5));
+    vTaskDelay(pdMS_TO_TICKS(10));
     bool p1 = scs_ping(SERVO_ID_PAN);
     bool p2 = scs_ping(SERVO_ID_TILT);
     if (p1 || p2) {

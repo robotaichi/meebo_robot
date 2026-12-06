@@ -1336,6 +1336,20 @@ git checkout <タグ名>
   - v6.5.1 へ戻す: `git checkout release/v6.5.1-scs0009-halfduplex-ack-collision-fix`
   - v6.5 へ戻す: `git checkout release/v6.5-voice-servo-motions-face-tracking-and-face-reg-mode`
 
+### [Release v6.5.2] 2026-12-06 22:49 — FreeRTOS 100Hz 環境での ACK 待ち 0tick 切捨て修正（チルト実機移動を完全検証）
+- **Git タグ**: `release/v6.5.2-scs0009-us-ack-delay-verified`
+- **変更内容**:
+  - `firmware/main/servo.c`:
+    - `CONFIG_FREERTOS_HZ=100` (1 tick = 10ms) 環境で `pdMS_TO_TICKS(4)` が `0` に切り捨てられ、Pan (ID=1) 送信直後の ACK 応答と Tilt (ID=2) 位置指令が衝突し続けていたバグを根治。
+    - `scs_wait_ack()` を `esp_rom_delay_us(1200)` + `uart_flush_input()` によるマイクロ秒精度の確実な半二重バス空け待ちへ変更し、`uart_wait_tx_done()` / `probe_pin_pair()` のタイムアウトも 100Hz 環境で切り捨てられない値 (`20ms` / `10ms`) へ修正。
+  - `firmware/main/realtime.c`, `server/main.py`:
+    - `servo_cmd` 受信ログおよび管理用 `POST /api/servo` API を追加。
+- **検証結果**:
+  - 実機へ `POST /api/servo {"action":"up"}` を送信し、CoreS3 ログ上で `t_goal=795`・`pos(464,784)`（`659 → 784`、+125 ステップ / 約40度の上向き物理移動）および `CENTER (460, 660)` 復帰を確認済み。
+- **ロールバック方法**:
+  - v6.5.2 へ戻す: `git checkout release/v6.5.2-scs0009-us-ack-delay-verified`
+  - v6.5.1 へ戻す: `git checkout release/v6.5.1-scs0009-halfduplex-ack-collision-fix`
+
 
 
 

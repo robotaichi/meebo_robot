@@ -537,6 +537,9 @@ static void handle_server_json(const char *json_str)
         int dp_v = (dp && cJSON_IsNumber(dp)) ? dp->valueint : 0;
         int dt_v = (dt && cJSON_IsNumber(dt)) ? dt->valueint : 0;
         int ms_v = (ms && cJSON_IsNumber(ms)) ? ms->valueint : 340;
+        if (act_v != 8) {
+            ESP_LOGI(TAG, "Server servo_cmd -> act=%d dp=%d dt=%d ms=%d", act_v, dp_v, dt_v, ms_v);
+        }
         push_event_ex(RT_EVENT_SERVO, "", false, act_v, dp_v, dt_v, ms_v);
     } else if (strcmp(t, "face_reg_ui") == 0) {
         cJSON *act = cJSON_GetObjectItem(root, "active");
