@@ -1323,6 +1323,19 @@ git checkout <タグ名>
   - v6.5 へ戻す: `git checkout release/v6.5-voice-servo-motions-face-tracking-and-face-reg-mode`
   - v6.4 へ戻す: `git checkout release/v6.4-k151-servo-power-acchi-hand-vision-keepalive-and-cam-icon`
 
+### [Release v6.5.1] 2026-12-06 22:38 — SCS0009 半二重バス ACK 衝突の修正・実機チルト駆動検証
+- **Git タグ**: `release/v6.5.1-scs0009-halfduplex-ack-collision-fix`
+- **変更内容**:
+  - `firmware/main/servo.c`:
+    - 半二重シリアルバス上で `scs_set_torque()` 直後に待機なしで `scs_write_pos()` を連続送信していたため、サーボからの 6バイト ACK 応答と位置指令パケットが衝突してコマンドが破棄されていたバグを修正。
+    - `scs_wait_ack()` で各 WRITE コマンドの ACK 受信完了を確実に排出してから次パケットを送信するよう変更し、毎回の冗長な `scs_set_torque` 連打を廃止（起動時・起床時のみトルク ON）。
+    - 起動時に軽いチルト動作確認＆実測位置ログ (`Servo wake verify`) を追加。
+- **検証結果**:
+  - CoreS3 実機ログにて `SCS0009 detected on TX=GPIO6 RX=GPIO7 (Pan ID1=OK pos=464 [20..1003], Tilt ID2=OK pos=659 [20..1003])` → `Servo wake verify -> tilt_up=709, center pan=464 tilt=659`（実機物理移動を数値確認）および `core_s3_connected: true` を確認。
+- **ロールバック方法**:
+  - v6.5.1 へ戻す: `git checkout release/v6.5.1-scs0009-halfduplex-ack-collision-fix`
+  - v6.5 へ戻す: `git checkout release/v6.5-voice-servo-motions-face-tracking-and-face-reg-mode`
+
 
 
 

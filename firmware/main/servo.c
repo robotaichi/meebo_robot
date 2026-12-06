@@ -90,9 +90,9 @@ static bool scs_ping(uint8_t id)
     return false;
 }
 
-static bool scs_read_pos(uint8_t id, uint16_t *out_pos)
+static bool scs_read_word(uint8_t id, uint8_t reg, uint16_t *out_val)
 {
-    uint8_t pkt[8] = { 0xFF, 0xFF, id, 0x04, SCS_INST_READ, SCS_REG_PRESENT_POS, 0x02, 0x00 };
+    uint8_t pkt[8] = { 0xFF, 0xFF, id, 0x04, SCS_INST_READ, reg, 0x02, 0x00 };
     pkt[7] = scs_checksum(pkt, sizeof(pkt));
     scs_send_packet(pkt, sizeof(pkt));
 
@@ -107,12 +107,25 @@ static bool scs_read_pos(uint8_t id, uint16_t *out_pos)
     for (int i = start; i <= n - 8; i++) {
         if (rx[i] == 0xFF && rx[i + 1] == 0xFF && rx[i + 2] == id && rx[i + 3] == 0x04) {
             if (scs_checksum(&rx[i], 8) == rx[i + 7]) {
-                *out_pos = (uint16_t)(((uint16_t)rx[i + 5] << 8) | rx[i + 6]);
+                *out_val = (uint16_t)(((uint16_t)rx[i + 5] << 8) | rx[i + 6]);
                 return true;
             }
         }
     }
     return false;
+}
+
+static bool scs_read_pos(uint8_t id, uint16_t *out_pos)
+{
+    return scs_read_word(id, SCS_REG_PRESENT_POS, out_pos);
+}
+
+// 半二重バス衝突防止: WRITE 応答 (6B ACK) を受信・排出してから次パケットへ進む
+static void scs_wait_ack(uint8_t id)
+{
+    uint8_t rx[24];
+    (void)id;
+    uart_read_bytes(SERVO_UART_PORT, rx, sizeof(rx), pdMS_TO_TICKS(4));
 }
 
 static void scs_set_torque(uint8_t id, bool enable)
@@ -123,6 +136,7 @@ static void scs_set_torque(uint8_t id, bool enable)
     };
     pkt[7] = scs_checksum(pkt, sizeof(pkt));
     scs_send_packet(pkt, sizeof(pkt));
+    scs_wait_ack(id);
 }
 
 static uint16_t clamp_u16(int v, int lo, int hi)
@@ -144,6 +158,7 @@ static void scs_write_pos(uint8_t id, uint16_t pos, uint16_t time_ms, uint16_t s
     };
     pkt[12] = scs_checksum(pkt, sizeof(pkt));
     scs_send_packet(pkt, sizeof(pkt));
+    scs_wait_ack(id);
 }
 
 static bool probe_pin_pair(int tx_pin, int rx_pin)
@@ -172,10 +187,7 @@ static void servo_move_abs_clamped(int pan_raw, int tilt_raw, uint16_t time_ms)
     uint16_t t = clamp_u16(tilt_raw, tilt_lo,       tilt_hi);
     s_cur_pan  = p;
     s_cur_tilt = t;
-    scs_set_torque(SERVO_ID_PAN, true);
     scs_write_pos(SERVO_ID_PAN, p, time_ms, 0);
-    vTaskDelay(pdMS_TO_TICKS(2));
-    scs_set_torque(SERVO_ID_TILT, true);
     scs_write_pos(SERVO_ID_TILT, t, time_ms, 0);
 }
 
@@ -237,12 +249,17 @@ void servo_init(void)
 
     if (found) {
         uint16_t cur_pan = 0, cur_tilt = 0;
+        uint16_t pmin = 0, pmax = 0, tmin = 0, tmax = 0;
         bool rp = s_pan_found  && scs_read_pos(SERVO_ID_PAN,  &cur_pan);
         bool rt = s_tilt_found && scs_read_pos(SERVO_ID_TILT, &cur_tilt);
-        ESP_LOGI(TAG, "SCS0009 detected on TX=GPIO%d RX=GPIO%d (Pan ID1=%s pos=%u, Tilt ID2=%s pos=%u)",
+        scs_read_word(SERVO_ID_PAN,  9,  &pmin);
+        scs_read_word(SERVO_ID_PAN,  11, &pmax);
+        scs_read_word(SERVO_ID_TILT, 9,  &tmin);
+        scs_read_word(SERVO_ID_TILT, 11, &tmax);
+        ESP_LOGI(TAG, "SCS0009 detected on TX=GPIO%d RX=GPIO%d (Pan ID1=%s pos=%u [%u..%u], Tilt ID2=%s pos=%u [%u..%u])",
                  s_tx_pin, s_rx_pin,
-                 s_pan_found ? "OK" : "NO", rp ? (unsigned)cur_pan : 0,
-                 s_tilt_found ? "OK" : "NO", rt ? (unsigned)cur_tilt : 0);
+                 s_pan_found ? "OK" : "NO", rp ? (unsigned)cur_pan : 0, (unsigned)pmin, (unsigned)pmax,
+                 s_tilt_found ? "OK" : "NO", rt ? (unsigned)cur_tilt : 0, (unsigned)tmin, (unsigned)tmax);
         // K151 内部バス (G6/G7) 検出時は公式 zero_pos 基準 (Pan=460, Tilt=660: 下向き顎ストッパ余裕＋上向き可動域確保)
         s_is_k151 = (s_tx_pin == 6 && s_rx_pin == 7);
         if (s_is_k151) {
@@ -255,10 +272,18 @@ void servo_init(void)
         s_cur_pan  = s_pan_center;
         s_cur_tilt = s_tilt_center;
         scs_set_torque(SERVO_ID_PAN, true);
-        vTaskDelay(pdMS_TO_TICKS(2));
         scs_set_torque(SERVO_ID_TILT, true);
-        vTaskDelay(pdMS_TO_TICKS(2));
-        servo_center(450);
+        servo_move_offset(0, +55, 260);
+        vTaskDelay(pdMS_TO_TICKS(320));
+        uint16_t peak_t = 0;
+        scs_read_pos(SERVO_ID_TILT, &peak_t);
+        servo_center(280);
+        vTaskDelay(pdMS_TO_TICKS(340));
+        uint16_t after_p = 0, after_t = 0;
+        scs_read_pos(SERVO_ID_PAN, &after_p);
+        scs_read_pos(SERVO_ID_TILT, &after_t);
+        ESP_LOGI(TAG, "Servo wake verify -> tilt_up=%u, center pan=%u tilt=%u",
+                 (unsigned)peak_t, (unsigned)after_p, (unsigned)after_t);
     } else {
         // 未検出時は Stack-chan K151 標準 (TX=G6, RX=G7) をセット
         s_tx_pin = 6;
@@ -438,6 +463,8 @@ void servo_set_sleep_pose(bool sleeping)
         vTaskDelay(pdMS_TO_TICKS(2));
         scs_set_torque(SERVO_ID_TILT, false);
     } else {
+        scs_set_torque(SERVO_ID_PAN, true);
+        scs_set_torque(SERVO_ID_TILT, true);
         servo_center(450);
     }
 }
