@@ -220,6 +220,9 @@ static int             g_acchi_look_dir = 0;      // 0=なし, 1=上, 2=下, 3=�
 static int             g_acchi_look_role = 0;     // 1=顔向き(防御), 2=指差し視線(攻撃)
 static int             g_acchi_look_res = 0;      // 1=ユーザー勝ち, 2=ミーボ勝ち, 3=セーフ
 static int64_t         g_acchi_look_until_ms = 0;
+static bool            g_face_reg_ui_active = false;
+static bool            g_face_reg_face_ok = false;
+static char            g_face_reg_hint[96] = "";
 static bool            g_petting_now = false;
 static int64_t         g_last_pet_notify_ms = 0;
 
@@ -587,7 +590,7 @@ static void robot_main_task(void *pvParameters)
                 if (ev.mood >= 0 && ev.mood <= DISPLAY_MOOD_WHISTLE) {
                     g_mood = (display_mood_t)ev.mood;
                     g_mood_until_ms = (g_mood == DISPLAY_MOOD_NORMAL) ? 0 : (now_ms + 12000);
-                    if (g_mood == DISPLAY_MOOD_NORMAL && !settings_is_open()) {
+                    if (g_mood == DISPLAY_MOOD_NORMAL && !settings_is_open() && !g_face_reg_ui_active) {
                         display_clear_mood(lcd_spi);
                     }
                 }
@@ -603,7 +606,7 @@ static void robot_main_task(void *pvParameters)
                 } else if (ev.scene == DISPLAY_SCENE_NONE && g_scene != DISPLAY_SCENE_NONE) {
                     g_scene = DISPLAY_SCENE_NONE;
                     g_scene_until_ms = 0;
-                    if (!settings_is_open()) {
+                    if (!settings_is_open() && !g_face_reg_ui_active) {
                         display_clear_scene(lcd_spi);
                     }
                 }
@@ -682,6 +685,51 @@ static void robot_main_task(void *pvParameters)
                         }
                     }
                 }
+            } else if (ev.type == RT_EVENT_SERVO) {
+                if (!settings_get_sleep()) {
+                    if (ev.mood == 8) {
+                        // 自然な顔追尾 (ゲーム・顔登録・おやすみ中は動かさない)
+                        if (!g_janken_ui_active && g_acchi_look_dir == 0 && !g_face_reg_ui_active) {
+                            servo_track_delta(ev.scene, ev.duration_ms, (uint16_t)ev.audio_duration_ms);
+                        }
+                    } else if (ev.mood >= 0 && ev.mood <= 7) {
+                        servo_run_action((servo_action_t)ev.mood);
+                    }
+                }
+            } else if (ev.type == RT_EVENT_FACE_REG_UI) {
+                if (!settings_is_open()) {
+                    if (ev.happy) {
+                        bool first_open = !g_face_reg_ui_active;
+                        g_face_reg_ui_active = true;
+                        g_face_reg_face_ok = (ev.mood != 0);
+                        strncpy(g_face_reg_hint, ev.text, sizeof(g_face_reg_hint) - 1);
+                        g_face_reg_hint[sizeof(g_face_reg_hint) - 1] = '\0';
+                        if (first_open) {
+                            g_janken_ui_active = false;
+                            g_acchi_look_dir = 0;
+                            g_acchi_look_until_ms = 0;
+                            display_set_game_ui_mode(0);
+                            display_clear_janken_ui(lcd_spi);
+                            display_clear_janken_meebo_hand(lcd_spi);
+                            display_clear_acchi_look(lcd_spi);
+                            display_clear_thinking_ex(lcd_spi, false);
+                            display_clear_listening_ex(lcd_spi, false);
+                            display_clear_mood_ex(lcd_spi, false);
+                            display_clear_scene(lcd_spi);
+                            display_draw_balloon(lcd_spi, NULL);
+                        }
+                        display_draw_face_reg_ui(lcd_spi, g_face_reg_face_ok, g_face_reg_hint, first_open);
+                    } else if (g_face_reg_ui_active) {
+                        g_face_reg_ui_active = false;
+                        g_face_reg_face_ok = false;
+                        g_face_reg_hint[0] = '\0';
+                        camera_set_preview_enabled(false);
+                        display_draw_face_full(lcd_spi, 100);
+                        draw_current_clock(lcd_spi);
+                        last_srv_mode = -1;
+                        last_cam_status = -1;
+                    }
+                }
             } else if (ev.type == RT_EVENT_SPEECH_TEXT) {
                 strncpy(g_response_text, ev.text, sizeof(g_response_text) - 1);
                 g_response_text[sizeof(g_response_text) - 1] = '\0';
@@ -719,11 +767,15 @@ static void robot_main_task(void *pvParameters)
         bool is_sleeping = settings_get_sleep();
         bool on_battery = last_bat_pres && !last_bat_vbus && !last_bat_chg;
         realtime_set_battery_mode(on_battery);
+        servo_tick(now_ms);
 
-        // カメラ顔認識の有効/無効制御 (おやすみ中は完全OFF、IDLE かつ設定閉時のみ)
-        bool cam_active_ok = (!is_sleeping && g_state == ROBOT_STATE_IDLE && !settings_is_open() && !realtime_is_speaking());
+        // カメラ顔認識の有効/無効制御 (おやすみ中は完全OFF、IDLE または顔登録モードかつ非発話時のみ)
+        bool cam_active_ok = (!is_sleeping && !settings_is_open() && !realtime_is_speaking() &&
+                              (g_state == ROBOT_STATE_IDLE || g_face_reg_ui_active));
         realtime_set_camera_enabled(cam_active_ok);
-        bool want_preview = (cam_active_ok && g_janken_ui_visible && !g_balloon_active && display_get_game_ui_mode() >= 2);
+        bool want_preview = (cam_active_ok &&
+                             (g_face_reg_ui_active ||
+                              (g_janken_ui_visible && !g_balloon_active && display_get_game_ui_mode() >= 2)));
         camera_set_preview_enabled(want_preview);
         if (want_preview) {
             static uint16_t *s_pv_tmp = NULL;
@@ -731,7 +783,11 @@ static void robot_main_task(void *pvParameters)
                 s_pv_tmp = (uint16_t *)heap_caps_malloc(CAM_PREVIEW_W * CAM_PREVIEW_H * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
             }
             if (s_pv_tmp && camera_take_preview_frame(s_pv_tmp)) {
-                display_draw_camera_preview(lcd_spi, s_pv_tmp);
+                if (g_face_reg_ui_active) {
+                    display_draw_face_reg_preview(lcd_spi, s_pv_tmp, g_face_reg_face_ok);
+                } else {
+                    display_draw_camera_preview(lcd_spi, s_pv_tmp);
+                }
             }
         }
 
@@ -891,7 +947,7 @@ static void robot_main_task(void *pvParameters)
                 }
             } else {
                 // 歌唱・発話・聞き取り・考え中などサーバー依存タスク実行中に切断されたら即中止してノーマル顔(待機)へ戻す!
-                if (!offline_chime_active && g_state != ROBOT_STATE_IDLE && g_state != ROBOT_STATE_ERROR) {
+                if (!offline_chime_active && (g_state != ROBOT_STATE_IDLE || g_face_reg_ui_active) && g_state != ROBOT_STATE_ERROR) {
                     ESP_LOGW(TAG, "Server disconnected during task (state=%d) -> resetting to normal IDLE face", (int)g_state);
                     realtime_abort_playback();
                     g_state = ROBOT_STATE_IDLE;
@@ -906,6 +962,7 @@ static void robot_main_task(void *pvParameters)
                         servo_center(360);
                     }
                     g_janken_ui_active = false;
+                    g_face_reg_ui_active = false;
                     g_acchi_look_dir = 0;
                     g_acchi_look_until_ms = 0;
                     display_set_game_ui_mode(0);
@@ -982,6 +1039,13 @@ static void robot_main_task(void *pvParameters)
                 }
             }
 
+            // 対話型「顔登録モード」中は通常顔・吹き出し描画を止め、ライブプレビュー＆ボタンを維持
+            if (g_face_reg_ui_active) {
+                if (g_state == ROBOT_STATE_THINKING_VOICEVOX && !realtime_is_speaking() &&
+                    (now_ms - g_speaking_start_ms) > 400) {
+                    g_state = ROBOT_STATE_IDLE;
+                }
+            } else {
             // おやすみモード中: すやすや寝顔＋Zzz を描画（通常アニメ・気分・シーンはすべて一時停止）
             if (is_sleeping && g_state == ROBOT_STATE_IDLE) {
                 servo_set_sleep_pose(true);
@@ -1481,6 +1545,7 @@ static void robot_main_task(void *pvParameters)
                 }
             }
 
+            } // end !g_face_reg_ui_active
         } // end !settings_is_open()
 
         // ── タッチ処理 (2フレーム連続デバウンスで単発EMI/静電スパイクを完全除去) ──
@@ -1516,6 +1581,32 @@ static void robot_main_task(void *pvParameters)
         if (settings_is_open()) {
             last_cam_status = 0;
             settings_handle_touch(lcd_spi, tx, ty, touched, was_touched);
+            was_touched = touched;
+            vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
+            continue;
+        }
+
+        // 顔登録モード中のタッチ操作: [とうろく] / [やめる]
+        if (g_face_reg_ui_active) {
+            if (touched && !was_touched) {
+                int fhit = display_face_reg_hit_test(tx, ty);
+                if (fhit == 1) {
+                    ESP_LOGI(TAG, "Face reg UI: [とうろく] tapped");
+                    display_draw_face_reg_ui(lcd_spi, g_face_reg_face_ok, "チェック中...", false);
+                    realtime_request_face_register();
+                } else if (fhit == 2) {
+                    ESP_LOGI(TAG, "Face reg UI: [やめる] tapped");
+                    g_face_reg_ui_active = false;
+                    g_face_reg_face_ok = false;
+                    g_face_reg_hint[0] = '\0';
+                    camera_set_preview_enabled(false);
+                    display_draw_face_full(lcd_spi, 100);
+                    draw_current_clock(lcd_spi);
+                    last_srv_mode = -1;
+                    last_cam_status = -1;
+                    realtime_send_face_reg_action("cancel");
+                }
+            }
             was_touched = touched;
             vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
             continue;

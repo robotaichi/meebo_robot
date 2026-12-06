@@ -177,6 +177,11 @@ void display_clear_janken_meebo_hand(spi_device_handle_t spi);
 void display_draw_acchi_look(spi_device_handle_t spi, int dir, int role, int result, int64_t now_ms, int mouth_open_pct);
 void display_clear_acchi_look(spi_device_handle_t spi);
 
+// 対話型「顔登録モード」UI (128x96 ライブミラーカメラ + [とうろく]/[やめる] ボタン, 追加DRAM 0B)
+void display_draw_face_reg_ui(spi_device_handle_t spi, bool face_ok, const char *hint, bool full_redraw);
+void display_draw_face_reg_preview(spi_device_handle_t spi, const uint16_t *rgb565_64x48, bool face_ok);
+int  display_face_reg_hit_test(int tx, int ty); // 1=とうろく, 2=やめる, -1=なし
+
 // 拡大した UTF-8 文字列描画 (1バイト/3バイト日本語混在)
 void display_draw_string_utf8_scaled(spi_device_handle_t spi, int x, int y, const char *str, int scale, uint16_t color, uint16_t bg_color);
 

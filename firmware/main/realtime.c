@@ -517,6 +517,36 @@ static void handle_server_json(const char *json_str)
     } else if (strcmp(t, "camera_snap") == 0) {
         s_cam_snap_req = true;
         ESP_LOGI(TAG, "Server camera_snap requested");
+    } else if (strcmp(t, "servo_cmd") == 0) {
+        cJSON *ac = cJSON_GetObjectItem(root, "action");
+        cJSON *dp = cJSON_GetObjectItem(root, "dp");
+        cJSON *dt = cJSON_GetObjectItem(root, "dt");
+        cJSON *ms = cJSON_GetObjectItem(root, "ms");
+        int act_v = 0;
+        if (ac && cJSON_IsString(ac)) {
+            const char *s = ac->valuestring;
+            if      (strcmp(s, "up") == 0)          act_v = 1;
+            else if (strcmp(s, "down") == 0)        act_v = 2;
+            else if (strcmp(s, "left") == 0)        act_v = 3;
+            else if (strcmp(s, "right") == 0)       act_v = 4;
+            else if (strcmp(s, "look_around") == 0) act_v = 5;
+            else if (strcmp(s, "nod") == 0)         act_v = 6;
+            else if (strcmp(s, "shake") == 0)       act_v = 7;
+            else if (strcmp(s, "track") == 0)       act_v = 8;
+        }
+        int dp_v = (dp && cJSON_IsNumber(dp)) ? dp->valueint : 0;
+        int dt_v = (dt && cJSON_IsNumber(dt)) ? dt->valueint : 0;
+        int ms_v = (ms && cJSON_IsNumber(ms)) ? ms->valueint : 340;
+        push_event_ex(RT_EVENT_SERVO, "", false, act_v, dp_v, dt_v, ms_v);
+    } else if (strcmp(t, "face_reg_ui") == 0) {
+        cJSON *act = cJSON_GetObjectItem(root, "active");
+        cJSON *fok = cJSON_GetObjectItem(root, "face_ok");
+        cJSON *tx  = cJSON_GetObjectItem(root, "text");
+        bool is_act = (act && cJSON_IsBool(act) && cJSON_IsTrue(act));
+        bool is_ok  = (fok && cJSON_IsBool(fok) && cJSON_IsTrue(fok));
+        const char *ht = (tx && cJSON_IsString(tx)) ? tx->valuestring : "";
+        ESP_LOGI(TAG, "Server face_reg_ui -> active=%d face_ok=%d text=%s", is_act, is_ok, ht);
+        push_event_ex(RT_EVENT_FACE_REG_UI, ht, is_act, is_ok ? 1 : 0, 0, 0, 0);
     } else if (strcmp(t, "speech_text") == 0) {
         cJSON *tx = cJSON_GetObjectItem(root, "text");
         cJSON *du = cJSON_GetObjectItem(root, "duration_ms");
@@ -1337,6 +1367,14 @@ void realtime_send_janken_choice(const char *hand)
     if (!hand || !hand[0]) return;
     char msg[64];
     snprintf(msg, sizeof(msg), "{\"type\":\"janken_choice\",\"hand\":\"%s\"}", hand);
+    ws_send_text_safe(msg);
+}
+
+void realtime_send_face_reg_action(const char *action)
+{
+    if (!action || !action[0]) return;
+    char msg[64];
+    snprintf(msg, sizeof(msg), "{\"type\":\"face_reg_action\",\"action\":\"%s\"}", action);
     ws_send_text_safe(msg);
 }
 

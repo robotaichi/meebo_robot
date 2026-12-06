@@ -27,9 +27,25 @@ static bool s_pan_found  = false;
 static bool s_tilt_found = false;
 static int  s_tx_pin     = 6;   // デフォルト: Stack-chan K151 内部 UART (G6=TX, G7=RX)
 static int  s_rx_pin     = 7;
+static bool s_is_k151    = true;
 static bool s_sleep_posed = false;
-static uint16_t s_pan_center  = SERVO_CENTER_POS;
-static uint16_t s_tilt_center = SERVO_CENTER_POS;
+static uint16_t s_pan_center  = 460;
+static uint16_t s_tilt_center = 660;
+static uint16_t s_cur_pan     = 460;
+static uint16_t s_cur_tilt    = 660;
+
+// 非ブロッキング・モーションシーケンサ (あたり見渡し / うなずき / 首振り)
+typedef struct {
+    int16_t  d_pan;
+    int16_t  d_tilt; // 正=+上, 負=-下
+    uint16_t move_ms;
+    uint16_t hold_ms;
+} servo_step_t;
+
+static const servo_step_t *s_seq = NULL;
+static int     s_seq_len = 0;
+static int     s_seq_idx = 0;
+static int64_t s_seq_next_ms = 0;
 
 static uint8_t scs_checksum(const uint8_t *pkt, size_t len)
 {
@@ -146,6 +162,37 @@ static bool probe_pin_pair(int tx_pin, int rx_pin)
     return false;
 }
 
+static void servo_move_abs_clamped(int pan_raw, int tilt_raw, uint16_t time_ms)
+{
+    if (!s_uart_ready) return;
+    if (time_ms < 120) time_ms = 120;
+    int tilt_lo = s_is_k151 ? 620 : SERVO_TILT_MIN;
+    int tilt_hi = s_is_k151 ? 875 : SERVO_TILT_MAX;
+    uint16_t p = clamp_u16(pan_raw,  SERVO_PAN_MIN, SERVO_PAN_MAX);
+    uint16_t t = clamp_u16(tilt_raw, tilt_lo,       tilt_hi);
+    s_cur_pan  = p;
+    s_cur_tilt = t;
+    scs_set_torque(SERVO_ID_PAN, true);
+    scs_write_pos(SERVO_ID_PAN, p, time_ms, 0);
+    vTaskDelay(pdMS_TO_TICKS(2));
+    scs_set_torque(SERVO_ID_TILT, true);
+    scs_write_pos(SERVO_ID_TILT, t, time_ms, 0);
+}
+
+// d_pan (+=左/プレイヤーから見て左), d_tilt (+=上, -=下) を物理向きへ変換して移動
+static void servo_move_offset(int d_pan, int d_tilt, uint16_t time_ms)
+{
+#if SERVO_PAN_INVERT
+    d_pan = -d_pan;
+#endif
+    // K151 は raw 増加=上向き (angleLimit 30..870)、外部標準サーボは raw 減少=上向き
+    int raw_dt = s_is_k151 ? d_tilt : -d_tilt;
+#if SERVO_TILT_INVERT
+    raw_dt = -raw_dt;
+#endif
+    servo_move_abs_clamped((int)s_pan_center + d_pan, (int)s_tilt_center + raw_dt, time_ms);
+}
+
 void servo_init(void)
 {
     if (s_uart_ready) return;
@@ -196,11 +243,17 @@ void servo_init(void)
                  s_tx_pin, s_rx_pin,
                  s_pan_found ? "OK" : "NO", rp ? (unsigned)cur_pan : 0,
                  s_tilt_found ? "OK" : "NO", rt ? (unsigned)cur_tilt : 0);
-        // K151 内部バス (G6/G7) 検出時は公式 zero_pos (Pan=460, Tilt=620) に寄せるか起動位置を基準化
-        if (s_tx_pin == 6 && s_rx_pin == 7) {
+        // K151 内部バス (G6/G7) 検出時は公式 zero_pos 基準 (Pan=460, Tilt=660: 下向き顎ストッパ余裕＋上向き可動域確保)
+        s_is_k151 = (s_tx_pin == 6 && s_rx_pin == 7);
+        if (s_is_k151) {
             s_pan_center  = 460;
-            s_tilt_center = 620;
+            s_tilt_center = 660;
+        } else {
+            s_pan_center  = SERVO_CENTER_POS;
+            s_tilt_center = SERVO_CENTER_POS;
         }
+        s_cur_pan  = s_pan_center;
+        s_cur_tilt = s_tilt_center;
         scs_set_torque(SERVO_ID_PAN, true);
         vTaskDelay(pdMS_TO_TICKS(2));
         scs_set_torque(SERVO_ID_TILT, true);
@@ -210,6 +263,7 @@ void servo_init(void)
         // 未検出時は Stack-chan K151 標準 (TX=G6, RX=G7) をセット
         s_tx_pin = 6;
         s_rx_pin = 7;
+        s_is_k151 = true;
         uart_set_pin(SERVO_UART_PORT, s_tx_pin, s_rx_pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
         ESP_LOGW(TAG, "SCS0009 not detected on G6/7, G2/1, G17/18 (defaulting to TX=GPIO%d RX=GPIO%d)",
                  s_tx_pin, s_rx_pin);
@@ -224,66 +278,160 @@ bool servo_is_detected(void)
 void servo_center(uint16_t time_ms)
 {
     if (!s_uart_ready) return;
-    if (time_ms < 120) time_ms = 120;
-    scs_set_torque(SERVO_ID_PAN, true);
-    scs_write_pos(SERVO_ID_PAN, s_pan_center, time_ms, 0);
-    vTaskDelay(pdMS_TO_TICKS(2));
-    scs_set_torque(SERVO_ID_TILT, true);
-    scs_write_pos(SERVO_ID_TILT, s_tilt_center, time_ms, 0);
+    s_seq = NULL;
+    s_seq_len = 0;
+    servo_move_abs_clamped(s_pan_center, s_tilt_center, time_ms);
     ESP_LOGI(TAG, "Servo -> CENTER (%u, %u) in %ums", (unsigned)s_pan_center, (unsigned)s_tilt_center, (unsigned)time_ms);
 }
 
 void servo_look_dir(int dir, int role)
 {
     if (!s_uart_ready) return;
+    s_seq = NULL;
+    s_seq_len = 0;
     if (dir < 1 || dir > 4) {
         servo_center(320);
         return;
     }
 
     // role==1 (防御: 顔を大きくクイッと向ける) / role==2 (攻撃: 指差し方向へさりげなく頭を向ける)
-    const int pan_amp  = (role == 1) ? 150 : 88;  // 約 44度 / 約 26度
-    const int tilt_amp = (role == 1) ? 90  : 55;  // 約 28度 / 約 17度
+    const int pan_amp   = (role == 1) ? 150 : 90;  // 約 47度 / 約 28度
+    const int up_amp    = (role == 1) ? 125 : 75;  // 上向き
+    const int down_amp  = (role == 1) ? 40  : 30;  // 下向き (K151 下限 620 保護)
     const uint16_t move_ms = (role == 1) ? 240 : 260;
 
-    int pan_delta  = 0;
-    int tilt_delta = 0;
-    if (dir == 1)      tilt_delta = -tilt_amp; // 上 (UP)
-    else if (dir == 2) tilt_delta = +tilt_amp; // 下 (DOWN)
-    else if (dir == 3) pan_delta  = +pan_amp;  // 左 (LEFT: プレイヤーから見て左)
-    else if (dir == 4) pan_delta  = -pan_amp;  // 右 (RIGHT: プレイヤーから見て右)
+    int d_pan  = 0;
+    int d_tilt = 0;
+    if (dir == 1)      d_tilt = +up_amp;   // 上 (UP)
+    else if (dir == 2) d_tilt = -down_amp; // 下 (DOWN)
+    else if (dir == 3) d_pan  = +pan_amp;  // 左 (LEFT: プレイヤーから見て左)
+    else if (dir == 4) d_pan  = -pan_amp;  // 右 (RIGHT: プレイヤーから見て右)
 
-#if SERVO_PAN_INVERT
-    pan_delta = -pan_delta;
-#endif
-#if SERVO_TILT_INVERT
-    tilt_delta = -tilt_delta;
-#endif
-
-    uint16_t pan_pos  = clamp_u16((int)s_pan_center  + pan_delta,  SERVO_PAN_MIN,  SERVO_PAN_MAX);
-    uint16_t tilt_pos = clamp_u16((int)s_tilt_center + tilt_delta, SERVO_TILT_MIN, SERVO_TILT_MAX);
-
-    scs_set_torque(SERVO_ID_PAN, true);
-    scs_write_pos(SERVO_ID_PAN, pan_pos, move_ms, 0);
-    vTaskDelay(pdMS_TO_TICKS(2));
-    scs_set_torque(SERVO_ID_TILT, true);
-    scs_write_pos(SERVO_ID_TILT, tilt_pos, move_ms, 0);
-
+    servo_move_offset(d_pan, d_tilt, move_ms);
     static const char *const k_dir_names[5] = { "CENTER", "UP", "DOWN", "LEFT", "RIGHT" };
     ESP_LOGI(TAG, "Servo look %s (role=%d) -> pan=%u tilt=%u (%ums)",
-             k_dir_names[dir], role, (unsigned)pan_pos, (unsigned)tilt_pos, (unsigned)move_ms);
+             k_dir_names[dir], role, (unsigned)s_cur_pan, (unsigned)s_cur_tilt, (unsigned)move_ms);
+}
+
+void servo_run_action(servo_action_t act)
+{
+    if (!s_uart_ready || s_sleep_posed) return;
+    s_seq = NULL;
+    s_seq_len = 0;
+
+    static const servo_step_t k_look_around[] = {
+        { +195,  +20, 520, 680 }, // 左を見る
+        { +110, +105, 480, 620 }, // 左上を見上げる
+        { -195,  +20, 720, 680 }, // 右へぐるっと見渡す
+        { -110, +105, 480, 620 }, // 右上を見上げる
+        {    0,    0, 520, 200 }, // 正面へ戻る
+    };
+    static const servo_step_t k_nod[] = {
+        { 0, -38, 190, 220 },
+        { 0, +42, 190, 220 },
+        { 0, -38, 190, 220 },
+        { 0,   0, 220, 120 },
+    };
+    static const servo_step_t k_shake[] = {
+        { +105, 0, 210, 240 },
+        { -105, 0, 260, 240 },
+        {  +90, 0, 240, 220 },
+        {    0, 0, 240, 120 },
+    };
+
+    switch (act) {
+        case SERVO_ACT_CENTER:
+            servo_center(380);
+            return;
+        case SERVO_ACT_UP:
+            servo_move_offset(0, +135, 360);
+            ESP_LOGI(TAG, "Servo action UP -> pan=%u tilt=%u", (unsigned)s_cur_pan, (unsigned)s_cur_tilt);
+            return;
+        case SERVO_ACT_DOWN:
+            servo_move_offset(0, -40, 340);
+            ESP_LOGI(TAG, "Servo action DOWN -> pan=%u tilt=%u", (unsigned)s_cur_pan, (unsigned)s_cur_tilt);
+            return;
+        case SERVO_ACT_LEFT:
+            servo_move_offset(+175, 0, 380);
+            ESP_LOGI(TAG, "Servo action LEFT -> pan=%u tilt=%u", (unsigned)s_cur_pan, (unsigned)s_cur_tilt);
+            return;
+        case SERVO_ACT_RIGHT:
+            servo_move_offset(-175, 0, 380);
+            ESP_LOGI(TAG, "Servo action RIGHT -> pan=%u tilt=%u", (unsigned)s_cur_pan, (unsigned)s_cur_tilt);
+            return;
+        case SERVO_ACT_LOOK_AROUND:
+            s_seq = k_look_around;
+            s_seq_len = (int)(sizeof(k_look_around) / sizeof(k_look_around[0]));
+            break;
+        case SERVO_ACT_NOD:
+            s_seq = k_nod;
+            s_seq_len = (int)(sizeof(k_nod) / sizeof(k_nod[0]));
+            break;
+        case SERVO_ACT_SHAKE:
+            s_seq = k_shake;
+            s_seq_len = (int)(sizeof(k_shake) / sizeof(k_shake[0]));
+            break;
+        default:
+            return;
+    }
+    s_seq_idx = 0;
+    s_seq_next_ms = 0; // 即時 1 ステップ目を開始
+    ESP_LOGI(TAG, "Servo action seq=%d (%d steps)", (int)act, s_seq_len);
+}
+
+void servo_track_delta(int dp, int dt, uint16_t time_ms)
+{
+    if (!s_uart_ready || s_sleep_posed || s_seq != NULL) return;
+    if (dp > -4 && dp < 4 && dt > -4 && dt < 4) return;
+#if SERVO_PAN_INVERT
+    dp = -dp;
+#endif
+    int raw_dt = s_is_k151 ? dt : -dt;
+#if SERVO_TILT_INVERT
+    raw_dt = -raw_dt;
+#endif
+    int p_lo = (int)s_pan_center - 210;
+    int p_hi = (int)s_pan_center + 210;
+    if (p_lo < SERVO_PAN_MIN) p_lo = SERVO_PAN_MIN;
+    if (p_hi > SERVO_PAN_MAX) p_hi = SERVO_PAN_MAX;
+    int t_lo = s_is_k151 ? 625 : SERVO_TILT_MIN;
+    int t_hi = s_is_k151 ? 810 : SERVO_TILT_MAX;
+
+    int np = (int)s_cur_pan + dp;
+    int nt = (int)s_cur_tilt + raw_dt;
+    if (np < p_lo) np = p_lo;
+    if (np > p_hi) np = p_hi;
+    if (nt < t_lo) nt = t_lo;
+    if (nt > t_hi) nt = t_hi;
+    if (np == (int)s_cur_pan && nt == (int)s_cur_tilt) return;
+
+    servo_move_abs_clamped(np, nt, time_ms < 200 ? 320 : time_ms);
+}
+
+void servo_tick(int64_t now_ms)
+{
+    if (!s_seq || s_seq_idx >= s_seq_len) {
+        s_seq = NULL;
+        return;
+    }
+    if (s_seq_next_ms == 0 || now_ms >= s_seq_next_ms) {
+        const servo_step_t *st = &s_seq[s_seq_idx++];
+        servo_move_offset(st->d_pan, st->d_tilt, st->move_ms);
+        s_seq_next_ms = now_ms + st->hold_ms;
+        if (s_seq_idx >= s_seq_len) {
+            s_seq = NULL;
+        }
+    }
 }
 
 void servo_set_sleep_pose(bool sleeping)
 {
     if (!s_uart_ready || sleeping == s_sleep_posed) return;
     s_sleep_posed = sleeping;
+    s_seq = NULL;
+    s_seq_len = 0;
     if (sleeping) {
-        int tilt_d = SERVO_TILT_INVERT ? -55 : +55;
-        uint16_t tilt_pos = clamp_u16((int)s_tilt_center + tilt_d, SERVO_TILT_MIN, SERVO_TILT_MAX);
-        scs_write_pos(SERVO_ID_PAN, s_pan_center, 500, 0);
-        vTaskDelay(pdMS_TO_TICKS(2));
-        scs_write_pos(SERVO_ID_TILT, tilt_pos, 500, 0);
+        servo_move_offset(0, -40, 500);
         vTaskDelay(pdMS_TO_TICKS(520));
         // 睡眠中は静かに脱力して発熱・消費電力をゼロにする
         scs_set_torque(SERVO_ID_PAN, false);

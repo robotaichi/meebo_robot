@@ -222,23 +222,126 @@ class FaceRecognizer:
             return best_name, best_score
         return None, best_score
 
-    def register_face(self, jpeg_bytes: bytes | None = None, name: str = USER_NAME) -> dict:
-        """JPEG 画像（省略時は最新カメラフレーム）から最も大きい顔を登録する。"""
+    def _evaluate_face_quality(self, img: np.ndarray, faces: np.ndarray | None) -> dict:
+        """
+        登録に十分な品質で顔がはっきり写っているかを判定する。
+        返り値: {"ok": bool, "hint": CoreS3短縮ヒント, "voice": 音声案内, "best_face": row|None}
+        """
+        if faces is None or len(faces) == 0:
+            return {
+                "ok": False,
+                "hint": "顔を枠にうつしてね",
+                "voice": "顔が見つからなかったよ！画面の枠の中に正面の顔を映して、もう一度「とうろく」ボタンを押してね！",
+                "best_face": None,
+            }
+
+        best = max(faces, key=lambda f: float(f[2] * f[3]))
+        ih, iw = img.shape[:2]
+        x, y, bw, bh = int(best[0]), int(best[1]), int(best[2]), int(best[3])
+        conf = float(best[14])
+
+        if conf < 0.72:
+            return {
+                "ok": False,
+                "hint": "正面をむいてね",
+                "voice": "顔が少しはっきり見えなかったよ！正面を向いて、もう一度「とうろく」ボタンを押してね！",
+                "best_face": best,
+            }
+        if bw < 44 or bh < 44:
+            return {
+                "ok": False,
+                "hint": "もうすこし近づいてね",
+                "voice": "ちょっと遠いみたい！もう少しカメラに近づいて、もう一度「とうろく」ボタンを押してね！",
+                "best_face": best,
+            }
+        if x < -10 or y < -10 or (x + bw) > (iw + 10) or (y + bh) > (ih + 10):
+            return {
+                "ok": False,
+                "hint": "まん中にうつしてね",
+                "voice": "顔が画面の端で切れちゃってるよ！真ん中に映して、もう一度「とうろく」ボタンを押してね！",
+                "best_face": best,
+            }
+
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(iw, x + bw), min(ih, y + bh)
+        roi = img[y0:y1, x0:x1]
+        if roi.size > 0:
+            gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+            bright = float(gray.mean())
+            if bright < 30.0:
+                return {
+                    "ok": False,
+                    "hint": "明るい場所でうつして",
+                    "voice": "ちょっと暗くて顔が見えにくいよ！もう少し明るいところで正面を見て、もう一度「とうろく」ボタンを押してね！",
+                    "best_face": best,
+                }
+            lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            if lap_var < 12.0:
+                return {
+                    "ok": False,
+                    "hint": "うごかずピタッとね",
+                    "voice": "少しブレちゃったみたい！一瞬だけ動かずに正面を見て、もう一度「とうろく」ボタンを押してね！",
+                    "best_face": best,
+                }
+
+        return {
+            "ok": True,
+            "hint": "OK! とうろくしてね",
+            "voice": "",
+            "best_face": best,
+        }
+
+    def register_face(
+        self,
+        jpeg_bytes: bytes | None = None,
+        name: str = USER_NAME,
+        strict_quality: bool = False,
+    ) -> dict:
+        """JPEG 画像（省略時は最新カメラフレーム）から識別可能な品質の顔を登録する。"""
         with self._lock:
             raw = jpeg_bytes if jpeg_bytes is not None else self.latest_raw_jpeg
             if not raw:
-                return {"ok": False, "error": "カメラ画像がまだ届いていません"}
+                return {
+                    "ok": False,
+                    "retry": True,
+                    "hint": "カメラじゅんび中...",
+                    "error": "カメラの画像がまだ届いてないみたい！少し待ってからもう一度「とうろく」ボタンを押してね！",
+                }
 
             img = self._decode_image(raw)
             if img is None:
-                return {"ok": False, "error": "画像のデコードに失敗しました"}
+                return {
+                    "ok": False,
+                    "retry": True,
+                    "hint": "もういちどおしてね",
+                    "error": "画像をうまく読み込めなかったよ！もう一度「とうろく」ボタンを押してね！",
+                }
 
             faces = self._detect_faces(img)
-            if faces is None or len(faces) == 0:
-                return {"ok": False, "error": "顔が見つかりませんでした。カメラ正面を見て試してください"}
+            if strict_quality:
+                q = self._evaluate_face_quality(img, faces)
+                if not q["ok"]:
+                    return {
+                        "ok": False,
+                        "retry": True,
+                        "hint": q["hint"],
+                        "error": q["voice"],
+                    }
+                best_face = q["best_face"]
+            else:
+                if faces is None or len(faces) == 0:
+                    return {"ok": False, "retry": True, "hint": "顔をうつしてね", "error": "顔が見つかりませんでした。カメラ正面を見て試してください"}
+                best_face = max(faces, key=lambda f: float(f[2] * f[3]))
 
-            best_face = max(faces, key=lambda f: float(f[2] * f[3]))
             feat = self._extract_feature(img, best_face)
+            if feat is None or float(np.linalg.norm(feat)) < 1e-4:
+                return {
+                    "ok": False,
+                    "retry": True,
+                    "hint": "もういちど正面をみて",
+                    "error": "顔の特徴をうまく取れなかったよ！正面を向いて、もう一度「とうろく」ボタンを押してね！",
+                }
+
             self._db.setdefault(name, []).append(feat)
             if len(self._db[name]) > 15:
                 self._db[name] = self._db[name][-15:]
@@ -246,7 +349,7 @@ class FaceRecognizer:
             count = len(self._db[name])
             self._present_map[name] = True
             self._last_seen_map[name] = time.time()
-            log.info(f"Registered face for {name!r} (total templates: {count})")
+            log.info(f"Registered face for {name!r} (total templates: {count}, strict={strict_quality})")
             return {"ok": True, "name": name, "count": count}
 
     def process_frame(
@@ -290,9 +393,11 @@ class FaceRecognizer:
             should_greet = False
             greet_name = None
             last_seen_ago = None
+            reg_q = {"ok": False, "hint": "顔を枠にうつしてね", "voice": ""}
 
             if run_face_id:
                 faces = self._detect_faces(img)
+                reg_q = self._evaluate_face_quality(img, faces)
                 seen_names: set[str] = set()
                 if faces is not None:
                     for row in faces:
@@ -371,6 +476,9 @@ class FaceRecognizer:
                 "last_seen_ago": last_seen_ago,
                 "fps": round(self._fps_ema, 1),
                 "vision": vision_res,
+                "reg_quality": {"ok": bool(reg_q.get("ok")), "hint": str(reg_q.get("hint") or "")},
+                "frame_w": int(img.shape[1]),
+                "frame_h": int(img.shape[0]),
                 "timestamp": now,
             }
             self.latest_result = result

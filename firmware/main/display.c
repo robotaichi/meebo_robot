@@ -4525,6 +4525,83 @@ void display_draw_camera_preview(spi_device_handle_t spi, const uint16_t *rgb565
     lcd_unlock();
 }
 
+// ── 対話型「顔登録モード」UI (プレビューを見ながらワンタップ登録 & 撮り直し対応) ──
+void display_draw_face_reg_ui(spi_device_handle_t spi, bool face_ok, const char *hint, bool full_redraw)
+{
+    lcd_lock();
+    if (full_redraw) {
+        display_fill_rect_internal(spi, 0, 24, LCD_WIDTH, LCD_HEIGHT - 24, COLOR_BLACK);
+        display_fill_rect_internal(spi, 0, 0, 194, 24, COLOR_BLACK);
+        display_draw_string_utf8_scaled_internal(spi, 10, 4, "かおとうろく", 2, 0x07FF, COLOR_BLACK);
+    }
+
+    // プレビュー枠ボーダー (x=93..226, y=31..132): 顔OK=鮮やか緑, 探索/調整中=黄
+    uint16_t bd = face_ok ? 0x07E0 : 0xFFE0;
+    display_fill_rect_internal(spi, 93,  31, 134, 3, bd);
+    display_fill_rect_internal(spi, 93, 130, 134, 3, bd);
+    display_fill_rect_internal(spi, 93,  31,   3, 102, bd);
+    display_fill_rect_internal(spi, 224, 31,   3, 102, bd);
+
+    // ガイドヒント帯 (y=138..164)
+    display_fill_rect_internal(spi, 0, 138, LCD_WIDTH, 26, COLOR_BLACK);
+    const char *msg = (hint && hint[0]) ? hint : (face_ok ? "OK! とうろくしてね" : "顔を枠にうつしてね");
+    int chars = 0;
+    for (const char *p = msg; *p; p++) {
+        if (((unsigned char)*p & 0xC0) != 0x80) chars++;
+    }
+    int scale = (chars * 16 <= 300) ? 2 : 1;
+    int tw = chars * 8 * scale;
+    int tx = (LCD_WIDTH - tw) / 2;
+    if (tx < 4) tx = 4;
+    display_draw_string_utf8_scaled_internal(spi, tx, 142 + (scale == 1 ? 4 : 0),
+                                             msg, scale, face_ok ? 0x07E0 : COLOR_WHITE, COLOR_BLACK);
+
+    // ボタン: [とうろく] (x=16..196, y=176..226) / [やめる] (x=208..304, y=176..226)
+    uint16_t reg_bg = face_ok ? 0x04A2 : 0x02B3;
+    uint16_t reg_bd = face_ok ? 0x07E0 : 0x07FF;
+    draw_rounded_rect(spi, 16, 176, 180, 50, 10, reg_bg, reg_bd);
+    display_draw_string_utf8_scaled_internal(spi, 16 + (180 - 4 * 16) / 2, 193, "とうろく", 2, COLOR_WHITE, reg_bg);
+
+    draw_rounded_rect(spi, 208, 176, 96, 50, 10, 0x30A2, 0xFB56);
+    display_draw_string_utf8_scaled_internal(spi, 208 + (96 - 3 * 16) / 2, 193, "やめる", 2, COLOR_WHITE, 0x30A2);
+    lcd_unlock();
+}
+
+void display_draw_face_reg_preview(spi_device_handle_t spi, const uint16_t *rgb565_64x48, bool face_ok)
+{
+    if (!rgb565_64x48) return;
+    lcd_lock();
+    // 既存の 64x48 プレビューを 2倍拡大 (128x96) して 16行ストリップ×6回で一括転送 (追加DRAM 0B!)
+    for (int sy = 0; sy < 48; sy += 8) {
+        for (int dy = 0; dy < 8; dy++) {
+            const uint16_t *src = rgb565_64x48 + (sy + dy) * 64;
+            uint16_t *dst0 = s_think_eye_canvas + (dy * 2) * 128;
+            uint16_t *dst1 = dst0 + 128;
+            for (int x = 0; x < 64; x++) {
+                uint16_t px = src[x];
+                dst0[x * 2]     = px;
+                dst0[x * 2 + 1] = px;
+                dst1[x * 2]     = px;
+                dst1[x * 2 + 1] = px;
+            }
+        }
+        spi_blit(spi, 96, 34 + sy * 2, 128, 16, s_think_eye_canvas);
+    }
+    // 顔OK/探索中の枠色を軽く維持
+    uint16_t bd = face_ok ? 0x07E0 : 0xFFE0;
+    display_fill_rect_internal(spi, 93,  31, 134, 2, bd);
+    display_fill_rect_internal(spi, 93, 131, 134, 2, bd);
+    lcd_unlock();
+}
+
+int display_face_reg_hit_test(int tx, int ty)
+{
+    if (ty < 170 || ty > 236) return -1;
+    if (tx >= 12 && tx <= 200) return 1; // とうろく
+    if (tx >= 204 && tx <= 310) return 2; // やめる
+    return -1;
+}
+
 void display_clear_janken_ui(spi_device_handle_t spi)
 {
     if (!g_janken_ui_visible) return;

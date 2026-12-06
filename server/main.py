@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import random
+import re
 import struct
 import time
 import wave
@@ -56,6 +57,69 @@ def _make_silent_pcm(duration_sec: float = 0.5, rate: int = 16000) -> bytes:
     return b"\x00\x00" * n
 
 
+def _parse_face_reg_trigger(text: str) -> Optional[str]:
+    """
+    「顔を登録したい」「〇〇の顔を覚えて」などの顔登録開始コマンドを検出し、登録対象名を返す。
+    該当しなければ None。
+    """
+    t = (text or "").strip()
+    if not t:
+        return None
+    if not any(k in t for k in (
+        "顔を登録", "顔登録", "かおをとうろく", "かおとうろく",
+        "顔を覚え", "顔覚え", "顔を記憶", "顔認識登録", "顔を再登録",
+    )):
+        return None
+    # 「〇〇の顔を登録したい」「〇〇さんの顔を覚えて」から名前を抽出 (該当なければデフォルト USER_NAME)
+    m = re.search(r"([^\s、。！？!?「」『』]{1,10}?)(?:さん|くん|ちゃん)?の(?:顔|かお)", t)
+    if m:
+        cand = m.group(1).strip()
+        if cand and cand not in ("私", "わたし", "僕", "ぼく", "俺", "おれ", "自分", "じぶん", "ぼく", "うち", "いま", "今", "この", "その"):
+            return cand
+    return config.USER_NAME
+
+
+def _parse_servo_command(text: str) -> Optional[tuple[str, str, float]]:
+    """
+    動き・首振りに関する自然発話コマンドを (action, reply_text, hold_sec) に変換する。
+    """
+    t = (text or "").strip()
+    if not t or len(t) > 36:
+        return None
+    # あたり見渡し / キョロキョロ
+    if any(k in t for k in (
+        "見渡して", "みわたして", "見回して", "みまわして", "あたりを見て", "あたり見て",
+        "周りを見て", "まわりを見て", "周り見て", "キョロキョロ", "きょろきょろ", "辺りを見て", "辺り見て",
+    )):
+        return ("look_around", "了解！あたりを見渡してみるね〜！", 8.0)
+    # うなずく
+    if any(k in t for k in ("うなずいて", "頷いて", "うなづいて", "首を縦に振")):
+        return ("nod", "うんうん！わかったよ！", 5.0)
+    # 首を横に振る
+    if any(k in t for k in ("首を横に振", "首を振って", "首振って", "いやいやして", "イヤイヤして")):
+        return ("shake", "ふるふる〜！首を振ってみたよ！", 5.0)
+    # 正面・元に戻す
+    if any(k in t for k in (
+        "正面を向", "正面見", "正面む", "まっすぐ向", "真っ直ぐ向", "こっち向いて", "こっち見て",
+        "前を向いて", "前向いて", "元に戻して", "真ん中に戻",
+    )):
+        return ("center", "はーい、正面を向いたよ！", 5.0)
+
+    # 上下左右の向き指示 (必ず動き・視線動詞を含む場合のみ発火させて誤爆を防ぐ)
+    has_move_verb = any(k in t for k in ("向いて", "むいて", "見て", "みて", "動いて", "うごいて", "動かして", "向けて", "見上げて", "うつむいて"))
+    if not has_move_verb:
+        return None
+    if any(k in t for k in ("上", "うえ", "天井", "見上げて")):
+        return ("up", "はーい、上を向くよ！", 7.0)
+    if any(k in t for k in ("下", "した", "足元", "うつむいて")):
+        return ("down", "はーい、下を向くよ！", 7.0)
+    if any(k in t for k in ("左", "ひだり")):
+        return ("left", "はーい、左を向くよ！", 7.0)
+    if any(k in t for k in ("右", "みぎ")):
+        return ("right", "はーい、右を向くよ！", 7.0)
+    return None
+
+
 class MeeboHub:
     """現在接続中の CoreS3 と会話ログ・応答タスクを管理するハブ。"""
 
@@ -76,14 +140,24 @@ class MeeboHub:
         self._cam_fast_sent: bool = False
         self._snap_event: Optional[asyncio.Event] = None
         self._snap_jpeg: Optional[bytes] = None
+        # 対話型「顔登録モード」状態
+        self.face_reg_active: bool = False
+        self.face_reg_name: str = config.USER_NAME
+        self._face_reg_last_ui: tuple[bool, str] = (False, "")
+        self._face_reg_last_ui_ts: float = 0.0
+        # サーボ手動指示ホールド＆自然な顔追尾状態
+        self._servo_manual_until: float = 0.0
+        self._track_last_ts: float = 0.0
+        self._last_face_seen_ts: float = 0.0
+        self._track_centered: bool = True
 
     async def sync_camera_mode(self):
-        """ゲーム状態に応じて MediaPipe 解析モード & CoreS3 高速カメラストリームを切り替える。"""
+        """ゲーム状態・顔登録モードに応じて MediaPipe 解析モード & CoreS3 高速カメラストリームを切り替える。"""
         vmode = self.games.get_vision_mode()
         if vmode != self._vision_mode_cur:
             self._vision_mode_cur = vmode
             vision_engine.set_game_mode(vmode)
-        want_fast = (vmode != "idle")
+        want_fast = (vmode != "idle") or self.face_reg_active
         if want_fast != self._cam_fast_sent:
             self._cam_fast_sent = want_fast
             await self.send_json({"type": "camera_mode", "mode": "fast" if want_fast else "idle"})
@@ -447,6 +521,75 @@ class MeeboHub:
                     await self.send_pcm_stream(pcm)
                     await self.send_json({"type": "speech_end"})
                     self.add_log("assistant", msg, {"stt_ms": stt_ms, "total_ms": int((time.perf_counter() - t_start) * 1000)})
+                    return
+
+                # 対話型「顔登録モード」中の音声キャンセル / 新規開始トリガー
+                if self.face_reg_active and any(k in transcript for k in ("やめ", "キャンセル", "中止", "おわり", "終了", "閉じる")):
+                    self.face_reg_active = False
+                    await self.sync_camera_mode()
+                    await self.send_json({"type": "face_reg_ui", "active": False, "face_ok": False, "text": ""})
+                    cmsg = "顔登録をやめたよ！またいつでも言ってね！"
+                    cpcm = await asyncio.to_thread(tts.synthesize_pcm16, cmsg, False)
+                    if cpcm:
+                        await self.send_json({
+                            "type": "speech_start", "text": cmsg, "emotion": "normal", "mood": "normal",
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": int(len(cpcm) / (config.TTS_SAMPLE_RATE * 2) * 1000),
+                        })
+                        await self.send_pcm_stream(cpcm)
+                        await self.send_json({"type": "speech_end"})
+                    return
+
+                reg_target = _parse_face_reg_trigger(transcript)
+                if reg_target:
+                    if self.games.is_active():
+                        self.games.reset()
+                        await self.send_json({"type": "janken_ui", "active": False, "ui_mode": "none", "meebo_hand": "", "acchi_role": "", "result": ""})
+                    self.face_reg_active = True
+                    self.face_reg_name = reg_target
+                    self._face_reg_last_ui = (False, "顔を枠にうつしてね")
+                    self._face_reg_last_ui_ts = time.time()
+                    await self.send_json({"type": "servo_cmd", "action": "center", "ms": 380})
+                    await self.sync_camera_mode()
+                    await self.send_json({
+                        "type": "face_reg_ui",
+                        "active": True,
+                        "face_ok": False,
+                        "text": f"{reg_target}の顔登録",
+                    })
+                    rmsg = f"いいよ！{reg_target}の顔を登録するね。画面のプレビューを見ながら、顔が映ったら「とうろく」ボタンを押してね！"
+                    rpcm = await asyncio.to_thread(tts.synthesize_pcm16, rmsg, False)
+                    if rpcm:
+                        await self.send_json({
+                            "type": "speech_start", "text": rmsg, "emotion": "happy", "mood": "happy",
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": int(len(rpcm) / (config.TTS_SAMPLE_RATE * 2) * 1000),
+                        })
+                        await self.send_pcm_stream(rpcm)
+                        await self.send_json({"type": "speech_end"})
+                    self.add_log("assistant", rmsg, {"stt_ms": stt_ms, "face_reg_mode": reg_target})
+                    return
+
+                # 動き・首振りコマンド (「上に動いて」「あたり見渡して」「うなずいて」等 — あっち向いてホイ中以外)
+                servo_cmd = None if self.games.active_game == "acchi" else _parse_servo_command(transcript)
+                if servo_cmd:
+                    s_act, s_reply, s_hold = servo_cmd
+                    self._servo_manual_until = time.time() + s_hold
+                    self._track_centered = (s_act == "center")
+                    await self.send_json({"type": "servo_cmd", "action": s_act})
+                    spcm = await asyncio.to_thread(tts.synthesize_pcm16, s_reply, False)
+                    if spcm:
+                        await self.send_json({
+                            "type": "speech_start", "text": s_reply, "emotion": "happy", "mood": "happy",
+                            "sample_rate": config.TTS_SAMPLE_RATE,
+                            "duration_ms": int(len(spcm) / (config.TTS_SAMPLE_RATE * 2) * 1000),
+                        })
+                        await self.send_pcm_stream(spcm)
+                        await self.send_json({"type": "speech_end"})
+                    total_ms = int((time.perf_counter() - t_start) * 1000)
+                    self.add_log("assistant", s_reply, {"stt_ms": stt_ms, "total_ms": total_ms, "servo_action": s_act})
+                    asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "user", transcript))
+                    asyncio.create_task(asyncio.to_thread(memory.save_message, db, session_id, "assistant", s_reply))
                     return
 
                 # リアルタイム視覚質問 (「これ何？」「今何が見える？」「見て見て」等)
@@ -1434,6 +1577,14 @@ async def ws_meebo(websocket: WebSocket):
                             })
                         asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, u_txt, gres.reply, who))
 
+                elif mtype == "face_reg_action":
+                    act = str(data.get("action") or "").strip().lower()
+                    if act == "cancel" and hub.face_reg_active:
+                        hub.face_reg_active = False
+                        await hub.sync_camera_mode()
+                        await hub.send_json({"type": "face_reg_ui", "active": False, "face_ok": False, "text": ""})
+                        await hub.speak_text("顔登録をやめたよ！またいつでも言ってね！", emotion="normal", role="system")
+
                 elif mtype == "ping":
                     await hub.send_json({"type": "pong"})
 
@@ -1541,7 +1692,69 @@ async def ws_meebo(websocket: WebSocket):
                             asyncio.create_task(asyncio.to_thread(sheets_memory.append_turn, session_id, u_txt, gres.reply, who))
                             continue
 
-                    if res.get("should_greet") and not hub.is_busy and not receiving_audio and not hub.games.is_active():
+                    # 顔登録モード中: リアルタイム品質判定 (緑枠OK / 調整ヒント) を CoreS3 へフィードバック!
+                    if hub.face_reg_active:
+                        rq = res.get("reg_quality") or {}
+                        fok = bool(rq.get("ok"))
+                        fhint = str(rq.get("hint") or ("OK! とうろくしてね" if fok else "顔を枠にうつしてね"))
+                        now_ts = time.time()
+                        if (fok, fhint) != hub._face_reg_last_ui and (now_ts - hub._face_reg_last_ui_ts) >= 0.30:
+                            hub._face_reg_last_ui = (fok, fhint)
+                            hub._face_reg_last_ui_ts = now_ts
+                            await hub.send_json({
+                                "type": "face_reg_ui",
+                                "active": True,
+                                "face_ok": fok,
+                                "text": fhint,
+                            })
+                        continue
+
+                    # 自然な人顔追尾 (通常待機時のみ: 大きな顔の中心へスムーズに追従、8.5秒不在で正面へ復帰)
+                    now_ts = time.time()
+                    if (
+                        not hub.is_busy
+                        and not receiving_audio
+                        and not hub.games.is_active()
+                        and not hub.face_reg_active
+                        and now_ts >= hub._servo_manual_until
+                        and (now_ts - hub.last_speak_end_ts) >= 0.8
+                    ):
+                        faces_det = res.get("faces") or []
+                        if faces_det:
+                            hub._last_face_seen_ts = now_ts
+                            hub._track_centered = False
+                            if (now_ts - hub._track_last_ts) >= 0.45:
+                                best_f = max(faces_det, key=lambda f: f["box"][2] * f["box"][3])
+                                bx, by, bw, bh = best_f["box"]
+                                fw = float(res.get("frame_w") or 320)
+                                fh = float(res.get("frame_h") or 240)
+                                ex = ((bx + bw * 0.5) / fw) - 0.50
+                                ey = ((by + bh * 0.5) / fh) - 0.48
+                                dp = 0
+                                dt = 0
+                                if abs(ex) >= 0.085:
+                                    dp = max(-38, min(38, int(-ex * 105)))
+                                if abs(ey) >= 0.095:
+                                    dt = max(-28, min(28, int(-ey * 90)))
+                                if dp != 0 or dt != 0:
+                                    hub._track_last_ts = now_ts
+                                    await hub.send_json({
+                                        "type": "servo_cmd",
+                                        "action": "track",
+                                        "dp": dp,
+                                        "dt": dt,
+                                        "ms": 340,
+                                    })
+                        elif (
+                            hub._last_face_seen_ts > 0
+                            and not hub._track_centered
+                            and (now_ts - hub._last_face_seen_ts) >= 8.5
+                        ):
+                            hub._track_centered = True
+                            hub._track_last_ts = now_ts
+                            await hub.send_json({"type": "servo_cmd", "action": "center", "ms": 550})
+
+                    if res.get("should_greet") and not hub.is_busy and not receiving_audio and not hub.games.is_active() and not hub.face_reg_active:
                         greet_who = res.get("greet_name") or config.USER_NAME
                         greeting = await asyncio.to_thread(
                             llm.generate_face_greeting,
@@ -1552,15 +1765,36 @@ async def ws_meebo(websocket: WebSocket):
                         await hub.speak_text(greeting, emotion="happy", role="face_greeting")
 
                 elif pkt_type == PKT_CAMERA_REG:
-                    # CoreS3 設定パネルの「かおとうろく」ボタンから送信された静止画で登録
-                    reg = await asyncio.to_thread(hub.face_rec.register_face, payload, config.USER_NAME)
+                    # CoreS3 顔登録モードまたは設定パネルの「とうろく」ボタンから送信された静止画で品質検証＆登録
+                    in_reg_mode = hub.face_reg_active
+                    target_name = hub.face_reg_name if in_reg_mode else config.USER_NAME
+                    reg = await asyncio.to_thread(
+                        hub.face_rec.register_face,
+                        payload,
+                        target_name,
+                        strict_quality=True,
+                    )
                     await asyncio.to_thread(hub.face_rec.process_frame, payload)
                     if reg.get("ok"):
-                        msg_txt = f"{config.USER_NAME}の顔、覚えたよ！"
+                        if in_reg_mode:
+                            hub.face_reg_active = False
+                            await hub.sync_camera_mode()
+                            await hub.send_json({"type": "face_reg_ui", "active": False, "face_ok": True, "text": ""})
+                        msg_txt = f"バッチリ綺麗に撮れたよ！{target_name}の顔、覚えたよ！"
                         await hub.send_json({"type": "face_registered", "ok": True, "count": reg["count"], "message": msg_txt})
                         await hub.speak_text(msg_txt, emotion="happy", role="system")
                     else:
-                        err_txt = "顔が見つからないよ、正面を見てね！"
+                        err_txt = reg.get("error") or "顔がうまく映らなかったよ！正面を見て、もう一度「とうろく」ボタンを押してね！"
+                        retry_hint = reg.get("hint") or "もういちど正面を見て"
+                        if in_reg_mode:
+                            hub._face_reg_last_ui = (False, retry_hint)
+                            hub._face_reg_last_ui_ts = time.time()
+                            await hub.send_json({
+                                "type": "face_reg_ui",
+                                "active": True,
+                                "face_ok": False,
+                                "text": retry_hint,
+                            })
                         await hub.send_json({"type": "face_registered", "ok": False, "message": err_txt})
                         await hub.speak_text(err_txt, emotion="normal", role="system")
 
@@ -1574,6 +1808,7 @@ async def ws_meebo(websocket: WebSocket):
             hub.ws = None
             hub._cam_fast_sent = False
             hub._vision_mode_cur = "idle"
+            hub.face_reg_active = False
             vision_engine.set_game_mode("idle")
             context_info.clear_telemetry()
         await hub.cancel_speaking()

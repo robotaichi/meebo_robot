@@ -1303,6 +1303,26 @@ git checkout <タグ名>
   - v6.4 へ戻す: `git checkout release/v6.4-k151-servo-power-acchi-hand-vision-keepalive-and-cam-icon`
   - v6.3 へ戻す: `git checkout release/v6.3-live-camera-preview-pointing-boost-and-cheek-fix`
 
+### [Release v6.5] 2026-12-06 22:28 — 音声サーボ指示・自然な人顔追尾・対話型ライブ顔登録モード（品質チェック＆撮り直し対応）
+- **Git タグ**: `release/v6.5-voice-servo-motions-face-tracking-and-face-reg-mode`
+- **変更内容**:
+  - `firmware/main/servo.h`, `firmware/main/servo.c`:
+    - **K151 物理チルト極性・可動域の厳密化**: K151 公式仕様 (`angleLimit 30..870`) に合わせてチルト中心を `660`（下限 `620` 顎ストッパ保護・上限 `875`）へ最適化し、上向き＝値増加／下向き＝値減少へ完全整合。
+    - **非ブロッキング・サーボモーションエンジン (`servo_run_action` / `servo_tick`)**: 描画や音声再生を一切止めずに `上 / 下 / 左 / 右 / 正面 / あたり見渡し (5ステップ滑らかスキャン) / うなずき / 首振り` を実行。
+    - **スムーズ人顔追尾 (`servo_track_delta`)**: デッドゾーン＆ステップ制限付きで人の顔へ自然に首を向ける追尾機能を追加（ゲーム・顔登録・おやすみ・手動指示中は自動一時停止）。
+  - `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/realtime.h`, `firmware/main/realtime.c`, `firmware/main/main.c`:
+    - **対話型「顔登録モード」UI (追加内部DRAM 0B)**: 既存 64×48 PSRAM プレビューを 2倍拡大 (`128×96`) して画面中央にライブ鏡映し表示。認識品質 OK 時は枠が鮮やか緑、調整中は黄色でガイドメッセージを表示し、画面下の大きな `[とうろく]` / `[やめる]` ボタンでワンタップ操作可能。
+    - WebSocket 新規コマンド `servo_cmd` / `face_reg_ui` / `face_reg_action` を追加。
+  - `server/face_rec.py`, `server/main.py`:
+    - **音声による動き指示 (`_parse_servo_command`)**: 「上に動いて」「下を向いて」「左見て」「右向いて」「正面を向いて」「あたり見渡して」「うなずいて」「首を振って」に即時サーボ動作＋可愛い音声で応答。
+    - **自然な人顔追尾**: 通常待機時に検出した顔の中心オフセットから 0.45秒間隔でスムーズ追従し、8.5秒不在で正面へ自動復帰。
+    - **品質チェック＆自動撮り直し付き顔登録 (`_parse_face_reg_trigger` / `_evaluate_face_quality`)**: 「顔を登録したい」「〇〇の顔を覚えて」で顔登録モードへ移行し、登録ボタン押下時に顔検出信頼度・サイズ・フレーム見切れ・明るさ・ブレ（Laplacian）を厳密検査。合格なら登録完了、不十分なら原因を声と画面で案内してそのままプレビュー撮り直し可能。
+- **検証結果**:
+  - 音声サーボ指示・顔登録トリガーパーサー単体テスト全 13 件パス、ESP-IDF v5.2.3 クリーンビルド (`0x1751f0` / 空き `7.7 KB`)、CoreS3 (`/dev/ttyACM0`) フラッシュ、サーバー v6.5 再起動＆`core_s3_connected: true` 確認。
+- **ロールバック方法**:
+  - v6.5 へ戻す: `git checkout release/v6.5-voice-servo-motions-face-tracking-and-face-reg-mode`
+  - v6.4 へ戻す: `git checkout release/v6.4-k151-servo-power-acchi-hand-vision-keepalive-and-cam-icon`
+
 
 
 
