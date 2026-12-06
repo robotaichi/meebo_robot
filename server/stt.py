@@ -220,7 +220,7 @@ def _select_best_alternative(alternatives: list[dict]) -> str:
     return best_text
 
 
-def _run_google(pcm_bytes: bytes, sample_rate: int) -> tuple[str, bool]:
+def _run_google(pcm_bytes: bytes, sample_rate: int, *, timeout: float | None = None, retries: int = 2) -> tuple[str, bool]:
     """
     Google 無料音声認識 (Google Web Speech API / ja-JP) で認識する。
     戻り値: (認識テキスト, 成功フラグ)
@@ -231,40 +231,46 @@ def _run_google(pcm_bytes: bytes, sample_rate: int) -> tuple[str, bool]:
     pad_bytes = b"\x00\x00" * int(sample_rate * 0.12)
     audio_data = sr.AudioData(pad_bytes + pcm_bytes + pad_bytes, sample_rate, 2)
     rec = _get_recognizer()
+    old_timeout = rec.operation_timeout
+    if timeout is not None:
+        rec.operation_timeout = timeout
 
     last_err = None
-    for attempt in range(2):
-        try:
-            raw = rec.recognize_google(audio_data, language=STT_LANGUAGE, show_all=True)
-            if not raw or not isinstance(raw, dict):
+    try:
+        for attempt in range(max(1, retries)):
+            try:
+                raw = rec.recognize_google(audio_data, language=STT_LANGUAGE, show_all=True)
+                if not raw or not isinstance(raw, dict):
+                    with _stats_lock:
+                        _stats["google_empty"] += 1
+                    return "", True
+
+                alts = raw.get("alternative")
+                if not alts and isinstance(raw.get("result"), list) and raw["result"]:
+                    alts = raw["result"][0].get("alternative")
+                if not alts:
+                    with _stats_lock:
+                        _stats["google_empty"] += 1
+                    return "", True
+
+                chosen = _select_best_alternative(alts)
+                with _stats_lock:
+                    _stats["google_ok"] += 1
+                return chosen, True
+            except sr.UnknownValueError:
                 with _stats_lock:
                     _stats["google_empty"] += 1
                 return "", True
-
-            alts = raw.get("alternative")
-            if not alts and isinstance(raw.get("result"), list) and raw["result"]:
-                alts = raw["result"][0].get("alternative")
-            if not alts:
-                with _stats_lock:
-                    _stats["google_empty"] += 1
-                return "", True
-
-            chosen = _select_best_alternative(alts)
-            with _stats_lock:
-                _stats["google_ok"] += 1
-            return chosen, True
-        except sr.UnknownValueError:
-            with _stats_lock:
-                _stats["google_empty"] += 1
-            return "", True
-        except (sr.RequestError, TimeoutError, OSError) as e:
-            last_err = e
-            if attempt == 0:
-                time.sleep(0.15)
-                continue
-        except Exception as e:
-            last_err = e
-            break
+            except (sr.RequestError, TimeoutError, OSError) as e:
+                last_err = e
+                if attempt + 1 < retries:
+                    time.sleep(0.15)
+                    continue
+            except Exception as e:
+                last_err = e
+                break
+    finally:
+        rec.operation_timeout = old_timeout
 
     with _stats_lock:
         _stats["google_err"] += 1
@@ -419,6 +425,35 @@ def transcribe_pcm16(pcm_bytes: bytes, sample_rate: int = 16000) -> str:
     if corrected != text:
         log.info(f"STT corrected ({used_engine}): {text!r} -> {corrected!r}")
     return corrected
+
+
+def transcribe_pcm16_partial(pcm_bytes: bytes, sample_rate: int = 16000) -> str:
+    """聞き取り中の途中発話 PCM を軽量認識してリアルタイム青字表示用テキストを返す。"""
+    if STT_ENGINE == "whisper":
+        return ""
+    if len(pcm_bytes) < int(sample_rate * 2 * 0.50):  # 0.5秒未満はスキップ
+        return ""
+
+    n_samples = len(pcm_bytes) // 2
+    audio = np.frombuffer(pcm_bytes[: n_samples * 2], dtype=np.int16).astype(np.float32) / 32768.0
+    audio = audio - float(np.mean(audio))
+    rms = float(np.sqrt(np.mean(audio * audio)))
+    peak = float(np.max(np.abs(audio)))
+    if rms < 0.0004 or peak < 0.0015:
+        return ""
+
+    if peak < 0.75:
+        gain = min(0.75 / peak, 28.0)
+        audio = np.clip(audio * gain, -1.0, 1.0)
+    norm_pcm = np.clip(audio * 32767.0, -32768.0, 32767.0).astype(np.int16).tobytes()
+
+    text, ok = _run_google(norm_pcm, sample_rate, timeout=3.5, retries=1)
+    if not ok or not text:
+        return ""
+    text = _normalize_ja_spaces(text)
+    if _is_hallucination(text):
+        return ""
+    return _correct(text)
 
 
 def transcribe(wav_bytes: bytes) -> str:

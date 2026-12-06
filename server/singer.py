@@ -816,6 +816,40 @@ _WHISTLE_MELODIES = [
 
 _CHRISTMAS_SONG_KEYS = ("jingle", "silent_night", "we_wish", "we_wish_en", "rudolph", "santa_town", "awatenbou")
 _BIRTHDAY_SONG_KEYS = ("birthday", "birthday_jp")
+
+# 各曲の原曲準拠の拍子 (meter: 2/3/4) と歌唱スタイル (style: lullaby/waltz/bouncy_waltz/bouncy/march/legato/cute)
+_SONG_EXPRESSION: dict[str, tuple[int, str]] = {
+    "tulip":        (4, "cute"),
+    "twinkle":      (4, "cute"),
+    "frog":         (2, "march"),
+    "doremi":       (4, "bouncy"),
+    "butterfly":    (4, "cute"),
+    "musunde":      (4, "cute"),
+    "zousan":       (3, "waltz"),
+    "donguri":      (2, "march"),
+    "birthday":     (3, "waltz"),
+    "birthday_jp":  (3, "waltz"),
+    "jingle":       (4, "bouncy"),
+    "silent_night": (3, "lullaby"),
+    "we_wish":      (3, "bouncy_waltz"),
+    "we_wish_en":   (3, "bouncy_waltz"),
+    "rudolph":      (4, "bouncy"),
+    "santa_town":   (4, "bouncy"),
+    "awatenbou":    (4, "bouncy"),
+    "tanabata":     (4, "legato"),
+    "mary":         (4, "cute"),
+    "meebo":        (4, "bouncy"),
+}
+
+_STYLE_PARAMS: dict[str, dict[str, float]] = {
+    "lullaby":      {"vib_hz": 4.85, "vib_depth": 0.0065, "vib_delay": 0.14, "glide": 0.42, "scoop": 0.015, "reartic": 0.00, "fc_hz": 2450.0, "release_ms": 42.0},
+    "legato":       {"vib_hz": 5.00, "vib_depth": 0.0058, "vib_delay": 0.15, "glide": 0.38, "scoop": 0.014, "reartic": 0.00, "fc_hz": 2550.0, "release_ms": 36.0},
+    "waltz":        {"vib_hz": 5.10, "vib_depth": 0.0055, "vib_delay": 0.15, "glide": 0.36, "scoop": 0.014, "reartic": 0.15, "fc_hz": 2650.0, "release_ms": 34.0},
+    "bouncy_waltz": {"vib_hz": 5.30, "vib_depth": 0.0046, "vib_delay": 0.17, "glide": 0.28, "scoop": 0.012, "reartic": 0.35, "fc_hz": 2800.0, "release_ms": 26.0},
+    "cute":         {"vib_hz": 5.25, "vib_depth": 0.0045, "vib_delay": 0.17, "glide": 0.30, "scoop": 0.012, "reartic": 0.28, "fc_hz": 2750.0, "release_ms": 28.0},
+    "bouncy":       {"vib_hz": 5.45, "vib_depth": 0.0042, "vib_delay": 0.18, "glide": 0.24, "scoop": 0.011, "reartic": 0.48, "fc_hz": 2850.0, "release_ms": 24.0},
+    "march":        {"vib_hz": 5.40, "vib_depth": 0.0038, "vib_delay": 0.19, "glide": 0.20, "scoop": 0.010, "reartic": 0.55, "fc_hz": 2900.0, "release_ms": 22.0},
+}
 _last_song_key: Optional[str] = None
 _itunes_cache: dict[str, tuple[float, list[dict]]] = {}
 
@@ -1077,15 +1111,16 @@ def _is_valid_composed_song(composed: dict) -> bool:
     return True
 
 
-# VOICEVOX 0.14 トークモデルの HiFi-GAN は母音長が ~0.40s を超えると周期性が崩壊して
-# 息漏れノイズが発生する。0.34s 以下の最も自然な母音部だけを VOICEVOX で合成し、
-# 超過分の長音 (>0.42s) のみ 1周期単調 TD-PSOLA（サブサンプル精密配置＋ごく穏やかな
-# 自然ビブラート＋3.0kHz 温かみロールオフ）でキンキン感・ノイズゼロの優しい伸ばしにする！
-_MAX_CLEAN_VOWEL_SEC = 0.34
-_SUSTAIN_TRIGGER_EXTRA_SEC = 0.08
+# VOICEVOX 0.14 トークモデルの HiFi-GAN は母音長が ~0.36s を超えると周期性が低下しやすく、
+# 音程も最大 +60〜70 セントほど上ずることがある。
+# 0.30s 以下の最もクリアな母音部を VOICEVOX で合成した上で、全有声母音にフォルマント保持 TD-PSOLA
+# （正確な音程微調整＋自然なポルタメント・歌い出ししゃくり・曲調別ビブラート・滑らかな伸ばし＆息抜き）
+# を施すことで、ミーボの可愛らしい声質を 100% 保ったまま原曲に忠実な歌い回しを実現する！
+_MAX_CLEAN_VOWEL_SEC = 0.30
+_SUSTAIN_TRIGGER_EXTRA_SEC = 0.04
 
 
-def _warm_sustain_filter(sig: np.ndarray, sr: int = 24000, fc_hz: float = 2550.0) -> np.ndarray:
+def _warm_sustain_filter(sig: np.ndarray, sr: int = 24000, fc_hz: float = 2650.0) -> np.ndarray:
     """
     TD-PSOLA の規則的倍音（3〜6kHz 帯のキンキンする金属感）をゼロ位相 FFT 穏やかシェルフで
     自然に丸め、CoreS3 小型スピーカーでも耳に優しい温かい歌声にする。
@@ -1095,55 +1130,61 @@ def _warm_sustain_filter(sig: np.ndarray, sr: int = 24000, fc_hz: float = 2550.0
         return sig
     spec = np.fft.rfft(sig)
     freqs = np.fft.rfftfreq(n, 1.0 / sr)
-    # 2.55kHz 付近から緩やかに減衰する温かみシェルフ (1 / sqrt(1 + (f/fc)^3.2))
-    # 基本波〜第2/3フォルマント (〜2.3kHz) はそのまま保ち、3〜8kHz のキンキン倍音と 70Hz 未満の DC/ランブルを抑える
     lp = 1.0 / np.sqrt(1.0 + (freqs / fc_hz) ** 3.2)
     hp = 1.0 / np.sqrt(1.0 + (75.0 / np.maximum(freqs, 1.0)) ** 4.0)
     hp[0] = 0.0
     return np.fft.irfft(spec * lp * hp, n=n)
 
 
-def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, sr: int = 24000) -> np.ndarray:
+def _shape_vowel_psola(
+    vowel_pcm: np.ndarray,
+    extra_samples: int,
+    hz: float,
+    *,
+    prev_hz: float = 0.0,
+    is_phrase_start: bool = False,
+    is_phrase_end: bool = False,
+    style: str = "cute",
+    sr: int = 24000,
+) -> np.ndarray:
     """
-    温かみのある単調時間伸長 TD-PSOLA:
-    - 実波形からサブサンプル精度で真の基本周期 P_f を検出し、高エネルギー連続定常コアのみを抽出
-    - 1周期ステップ × 2*P Hann 窓 (COLA) ＋ 隣接周期モーフィングで折り返しループなしに単調伸長
-    - 長音時の金属的コムフィルタ感（キンキン音）を防ぐため、自然な微細ビブラート (±0.55%, 5.2Hz) と
-      伸ばし区間限定のゼロ位相 2.9kHz 温かみロールオフ＋緩やかな息減衰を適用する
+    フォルマント保持 TD-PSOLA 表現エンジン（音程微調整＋ポルタメント＋ビブラート＋滑らか伸ばし＋息抜き）:
+    - 実波形からサブサンプル精度で真の基本周期 P_meas を検出し、目標音程 P_target = sr/hz へ
+      やさしく 85% 補正（フォルマントはそのまま保つため、ずんだもんの可愛い声質は一切変わらない！）
+    - フレーズ先頭のさりげないしゃくり、前音からの滑らかなポルタメント、曲調別の遅延ビブラートを付与
+    - 長音は 1 周期ステップ × 2*P Hann 窓 (COLA) ＋隣接周期モーフィング＋温かみシェルフで
+      キンキン感・ノイズゼロの豊かな伸ばしと自然な息抜きフェードを実現
     """
     n = len(vowel_pcm)
-    if extra_samples <= 0 or n < 600 or hz < 100.0:
+    if n < 560 or hz < 130.0:
         return vowel_pcm
 
-    s0 = int(n * 0.18)
-    s1 = int(n * 0.78)
+    sp = _STYLE_PARAMS.get(style, _STYLE_PARAMS["cute"])
+    s0 = int(n * 0.14)
+    s1 = int(n * 0.84)
     core = vowel_pcm[s0:s1]
-    if len(core) < 400:
+    if len(core) < 360:
         return vowel_pcm
 
-    # 1. 有声母音コアから真の基本周期 P を精密検出 (摩擦音 sh/s を避けるため「周期性×音量」最大位置を採用!)
+    # 1. 有声母音コアから真の基本周期 P を精密検出 (摩擦音 sh/s を避けて「周期性×音量」最大位置を採用)
     p_hint = sr / max(120.0, min(900.0, hz))
     p_lo = max(24, int(round(p_hint * 0.72)))
     p_hi = min(len(core) // 3, int(round(p_hint * 1.35)))
     if p_hi <= p_lo:
         return vowel_pcm
 
-    ac_len = min(len(core) - p_hi - 1, int(round(p_hint * 2.5)))
+    ac_len = min(len(core) - p_hi - 1, int(round(p_hint * 2.4)))
     if ac_len < p_lo:
         return vowel_pcm
 
     max_b = max(1, len(core) - ac_len - p_hi)
-    # 候補位置を均等にサンプリングし、十分音量がある区間の中で自己相関が最も高い有声母音位置を選ぶ
-    cand_bs = list(range(0, max_b, max(48, max_b // 10)))
-    if not cand_bs:
-        cand_bs = [0]
+    cand_bs = list(range(0, max_b, max(48, max_b // 8))) or [0]
     b_rms = [float(np.sqrt(np.mean(core[b : b + ac_len] ** 2))) for b in cand_bs]
     max_b_rms = max(b_rms) + 1e-12
     if max_b_rms < 1e-6:
         return vowel_pcm
 
     best_p, best_c, best_corrs = int(round(p_hint)), -1.0, {}
-    best_b = cand_bs[0]
     for b, r in zip(cand_bs, b_rms):
         if r < 0.35 * max_b_rms:
             continue
@@ -1162,20 +1203,24 @@ def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, s
             best_c = loc_c
             best_p = loc_p
             best_corrs = loc_corrs
-            best_b = b
 
-    if best_c < 0.40:
+    if best_c < 0.42:
         return vowel_pcm
 
-    # サブサンプル周期推定 (整数周期丸めによる音程ズレ・金属感を軽減)
     P = best_p
-    p_exact = float(P)
+    p_meas = float(P)
     if (P - 1) in best_corrs and (P + 1) in best_corrs:
         denom = best_corrs[P - 1] - 2.0 * best_corrs[P] + best_corrs[P + 1]
         if abs(denom) > 1e-9:
             delta = 0.5 * (best_corrs[P - 1] - best_corrs[P + 1]) / denom
             if abs(delta) < 0.5:
-                p_exact = float(P) + delta
+                p_meas = float(P) + delta
+
+    # 目標音程へのやさしいピッチ補正 (85% 寄せ、±14% 以内にクランプして可愛らしさと自然さを両立)
+    p_target = sr / hz
+    p_ratio = p_target / max(10.0, p_meas)
+    p_ratio = max(0.86, min(1.14, p_ratio))
+    p_tuned = p_meas * (1.0 + 0.85 * (p_ratio - 1.0))
 
     # 2. 定常コア全体にわたって1周期ごとに位相ロックしたピッチマーク列を生成
     if s0 + 2 * P >= n - P:
@@ -1205,15 +1250,15 @@ def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, s
         raw_marks.append(best_m)
         raw_corrs.append(best_mc)
 
-    if len(raw_marks) < 4:
+    if len(raw_marks) < 3:
         return vowel_pcm
 
-    # 3. 摩擦音・息漏れ・語尾減衰区間のマークを除外し、最長のクリア高周期＆高エネルギー連続区間だけを採用
+    # 3. 摩擦音・息漏れを除外し、最長のクリア高周期＆高エネルギー連続区間を採用
     m_rms = [float(np.sqrt(np.mean(core[m - P // 2 : m + P // 2] ** 2))) for m in raw_marks]
     peak_rms = max(m_rms) + 1e-12
-    good = [(r >= 0.45 * peak_rms and mc >= 0.72) for r, mc in zip(m_rms, raw_corrs)]
+    good = [(r >= 0.42 * peak_rms and mc >= 0.70) for r, mc in zip(m_rms, raw_corrs)]
     if sum(good) < 3:
-        good = [r >= 0.50 * peak_rms for r in m_rms]
+        good = [r >= 0.45 * peak_rms for r in m_rms]
     best_run = (0, len(raw_marks) - 1)
     best_len = 0
     cur_s = None
@@ -1230,7 +1275,7 @@ def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, s
         best_run = (cur_s, len(good) - 1)
 
     lo_i, hi_i = best_run
-    if hi_i - lo_i >= 5:
+    if hi_i - lo_i >= 5 and extra_samples > 0:
         lo_i += 1
         hi_i -= 1
     marks = raw_marks[lo_i : hi_i + 1]
@@ -1242,30 +1287,52 @@ def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, s
     if head_end - P < 0 or tail_start + P > n:
         return vowel_pcm
 
-    # 4. 伸ばし用グレインにのみ優しい 2.55kHz 温かみロールオフをかけ、キンキン倍音を抑える
-    #    (子音や立ち上がり部には一切影響させないため発音の明瞭さは 100% 維持!)
-    warm_vowel = _warm_sustain_filter(vowel_pcm, sr=sr, fc_hz=2550.0)
+    # 4. 伸ばしがある場合のみ温かみロールオフを中間部にブレンド（短い音は原音の明るさを 100% 維持）
+    is_stretched = extra_samples > 0
+    warm_vowel = _warm_sustain_filter(vowel_pcm, sr=sr, fc_hz=sp["fc_hz"]) if is_stretched else vowel_pcm
 
-    # 5. サブサンプル周期＋ごく穏やかな自然ビブラート付き単調 TD-PSOLA 合成
+    # 5. 音程カーブ（ポルタメント・歌い出ししゃくり・曲調別ビブラート）付き TD-PSOLA 合成
     span_in = marks[-1] - marks[0]
-    target_span_out = span_in + extra_samples
+    target_span_out = max(P, span_in + max(0, extra_samples))
+    total_dur_sec = (n + max(0, extra_samples)) / sr
     win_len = 2 * P
     hann = 0.5 * (1.0 - np.cos(2.0 * np.pi * np.arange(win_len, dtype=np.float64) / win_len))
 
-    # 出力ピッチマーク位置をサブサンプル＆微細ビブラート (±0.55%, 5.2Hz) で生成し、
-    # 金属的な固定周期コムロックを自然にほぐす
+    # ポルタメント初期オフセット (前音から最大 ±1.6 半音ぶん滑らかに吸い寄せる)
+    glide_semis = 0.0
+    if prev_hz > 100.0 and abs(prev_hz - hz) > 1.5:
+        raw_semi = 12.0 * math.log2(prev_hz / hz)
+        if abs(raw_semi) <= 10.0:
+            glide_semis = max(-1.6, min(1.6, raw_semi * sp["glide"]))
+
+    use_scoop = is_phrase_start and total_dur_sec >= 0.22 and abs(glide_semis) < 0.05
+    use_vib = total_dur_sec >= 0.30
+    vib_delay = sp["vib_delay"]
+    vib_hz = sp["vib_hz"]
+    vib_depth = sp["vib_depth"]
+
     out_positions: list[float] = [0.0]
     pos_f = 0.0
-    use_vib = extra_samples > int(sr * 0.25)
-    while pos_f + p_exact * 0.5 < target_span_out:
+    while pos_f + p_tuned * 0.5 < target_span_out:
         t_sec = pos_f / sr
-        if use_vib and t_sec > 0.14:
-            # 140ms 後にふわっと入る自然な歌声ビブラート (5.2Hz, ±0.55%)
-            vib_ramp = min(1.0, (t_sec - 0.14) / 0.22)
-            vib = 1.0 + 0.0055 * vib_ramp * math.sin(2.0 * math.pi * 5.2 * t_sec)
-        else:
-            vib = 1.0
-        pos_f += p_exact * vib
+        pitch_mult = 1.0  # >1 = 低め(周期長), <1 = 高め(周期短)
+
+        # (a) 滑らかなレガート・ポルタメント (冒頭 ~32ms)
+        if abs(glide_semis) > 0.02 and t_sec < 0.075:
+            decay = math.exp(-t_sec / 0.020)
+            pitch_mult *= 2.0 ** (-(glide_semis * decay) / 12.0)
+
+        # (b) フレーズ頭の可愛いしゃくり (-22c -> 0c over ~30ms)
+        if use_scoop and t_sec < 0.065:
+            pitch_mult *= 1.0 + sp["scoop"] * math.exp(-t_sec / 0.016)
+
+        # (c) 伸ばし音の自然な遅延ビブラート
+        if use_vib and t_sec > vib_delay:
+            vib_ramp = min(1.0, (t_sec - vib_delay) / 0.20)
+            pitch_mult *= 1.0 + vib_depth * vib_ramp * math.sin(2.0 * math.pi * vib_hz * (t_sec - vib_delay))
+
+        step = max(p_meas * 0.82, min(p_meas * 1.18, p_tuned * pitch_mult))
+        pos_f += step
         out_positions.append(pos_f)
 
     actual_span_out = int(round(out_positions[-1]))
@@ -1273,7 +1340,6 @@ def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, s
     out = np.zeros(out_total, dtype=np.float64)
     win_sum = np.zeros(out_total, dtype=np.float64)
 
-    # 先頭 (head) と末尾 (tail) の原音を配置し、境界 P サンプルを Hann 半窓で滑らかブレンド
     out[:head_end] = vowel_pcm[:head_end]
     win_sum[:head_end] = 1.0
     out[head_end - P : head_end] *= hann[P:]
@@ -1293,10 +1359,13 @@ def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, s
         frac = u - idx0
         m0 = s0 + marks[idx0]
         m1 = s0 + marks[idx1]
-        # 端 (k=0, k=n_pos-1) は原音、中間は温かみフィルタ適用済み波形を滑らかにブレンド
-        warm_mix = math.sin(math.pi * (k / max(1, n_pos - 1))) ** 0.6
-        g0 = (1.0 - warm_mix) * vowel_pcm[m0 - P : m0 + P] + warm_mix * warm_vowel[m0 - P : m0 + P]
-        g1 = (1.0 - warm_mix) * vowel_pcm[m1 - P : m1 + P] + warm_mix * warm_vowel[m1 - P : m1 + P]
+        if is_stretched:
+            warm_mix = math.sin(math.pi * (k / max(1, n_pos - 1))) ** 0.65
+            g0 = (1.0 - warm_mix) * vowel_pcm[m0 - P : m0 + P] + warm_mix * warm_vowel[m0 - P : m0 + P]
+            g1 = (1.0 - warm_mix) * vowel_pcm[m1 - P : m1 + P] + warm_mix * warm_vowel[m1 - P : m1 + P]
+        else:
+            g0 = vowel_pcm[m0 - P : m0 + P]
+            g1 = vowel_pcm[m1 - P : m1 + P]
         if len(g0) == win_len and len(g1) == win_len:
             grain = ((1.0 - frac) * g0 + frac * g1) * hann
             dst = head_end + int(round(pf)) - P
@@ -1304,51 +1373,98 @@ def _stretch_vowel_psola(vowel_pcm: np.ndarray, extra_samples: int, hz: float, s
                 out[dst : dst + win_len] += grain
                 win_sum[dst : dst + win_len] += hann
 
-    # ビブラートでわずかに変化した窓和を厳密正規化 (音量うねり完全ゼロ!)
     valid = win_sum > 1e-6
     out[valid] /= win_sum[valid]
 
-    # 長い伸ばし(>0.6s)は生歌のように末尾にかけてごく穏やかに 1.0 -> 0.86 へ自然に減衰
-    if actual_span_out > int(sr * 0.35):
+    # 6. 伸ばし音の自然な息減衰 & フレーズ末尾の優しいリリース
+    if is_stretched and actual_span_out > int(sr * 0.25):
         env_e = head_end + actual_span_out
         t_norm = np.linspace(0.0, 1.0, actual_span_out)
-        env = 1.0 - 0.14 * (t_norm ** 1.6)
+        drop = 0.20 if is_phrase_end else 0.10
+        env = 1.0 - drop * (t_norm ** 1.7)
         out[head_end:env_e] *= env
-        out[env_e:] *= 0.86
+        out[env_e:] *= (1.0 - drop)
+
+    if is_phrase_end and len(out) > int(sr * 0.18):
+        rel_n = min(len(out) // 3, int(sr * (sp["release_ms"] / 1000.0)))
+        if rel_n >= 32:
+            rel = 0.5 * (1.0 + np.cos(np.pi * np.arange(rel_n, dtype=np.float64) / rel_n))
+            out[-rel_n:] *= rel
 
     return out
 
 
-def _synth_events_bar(events: list[ScoreEvent], bpm: float, client: httpx.Client, url: str) -> bytes:
+def _beat_metric_gain(beat_pos: float, meter: int, style: str) -> float:
+    """拍子 (2/4, 3/4, 4/4) と曲調に応じた原曲準拠の自然な強弱アクセント係数を返す。"""
+    b = beat_pos % float(max(2, meter))
+    if meter == 3:
+        # 3/4 ワルツ: 1拍目ふっくら強、2・3拍目やさしく軽やか
+        if b < 0.45 or b > 2.75:
+            return 1.08 if style != "lullaby" else 1.06
+        if b < 1.50:
+            return 0.94
+        return 0.90
+    if meter == 2:
+        # 2/4 マーチ: 1拍目弾むアクセント、2拍目軽やか
+        return 1.07 if (b < 0.45 or b > 1.75) else 0.92
+    # 4/4: 1拍目強・2拍目弱・3拍目中強・4拍目軽め
+    if b < 0.45 or b > 3.75:
+        return 1.06
+    if b < 1.45:
+        return 0.93
+    if b < 2.45:
+        return 1.02
+    return 0.92
+
+
+def _synth_events_bar(
+    events: list[ScoreEvent],
+    bpm: float,
+    client: httpx.Client,
+    url: str,
+    *,
+    meter: int = 4,
+    style: str = "cute",
+    bar_beat_offset: float = 0.0,
+) -> bytes:
     """
-    1小節〜1フレーズの ScoreEvent 列を、子音長＋母音長＝厳密ビート長 (60/bpm * beats) で
-    1モーラ対1音符の完全同期合成する。長い伸ばしは VOICEVOX のノイズ帯域を避けて
-    ピッチ同期 PSOLA で滑らかに延長し、休符 (R) は正確な無音サンプルを挿入する。
+    1小節〜1フレーズの ScoreEvent 列を、子音先取りリズム制御・フォルマント保持音程微調整・
+    自然なポルタメント＆ビブラート・拍子＆メロディ連動の抑揚 (強弱)・滑らかな伸ばしで
+    原曲に忠実かつミーボらしく可愛らしく歌唱合成する。
     """
     beat_sec = 60.0 / max(50.0, min(220.0, bpm))
     sr = config.TTS_SAMPLE_RATE
+    sp = _STYLE_PARAMS.get(style, _STYLE_PARAMS["cute"])
 
-    # 休符 "R" で連続歌唱セグメントに分割して合成
-    segments: list[list[ScoreEvent] | float] = []
+    # 休符 "R" で連続歌唱セグメントに分割（拍位置も厳密追跡して拍子アクセントに使う）
+    segments: list[tuple[list[ScoreEvent], float] | float] = []
     cur: list[ScoreEvent] = []
+    cur_start_beat = bar_beat_offset
+    beat_acc = bar_beat_offset
     for ev in events:
         if ev[0].upper() == "R" or ev[1].upper() == "R":
             if cur:
-                segments.append(cur)
+                segments.append((cur, cur_start_beat))
                 cur = []
             segments.append(float(ev[2]))
+            beat_acc += float(ev[2])
+            cur_start_beat = beat_acc
         else:
+            if not cur:
+                cur_start_beat = beat_acc
             cur.append(ev)
+            beat_acc += float(ev[2])
     if cur:
-        segments.append(cur)
+        segments.append((cur, cur_start_beat))
 
     pcm_chunks: list[bytes] = []
-    for seg in segments:
-        if isinstance(seg, float):
-            n_sil = max(1, int(sr * seg * beat_sec))
+    for seg_item in segments:
+        if isinstance(seg_item, float):
+            n_sil = max(1, int(sr * seg_item * beat_sec))
             pcm_chunks.append(b"\x00\x00" * n_sil)
             continue
 
+        seg, seg_start_beat = seg_item
         phrase_text = "".join(ev[0] for ev in seg)
         if not phrase_text:
             continue
@@ -1358,7 +1474,6 @@ def _synth_events_bar(events: list[ScoreEvent], bpm: float, client: httpx.Client
             params={"text": phrase_text, "speaker": config.SPEAKER_ID},
         ).json()
 
-        # VOICEVOX の全モーラをフラット展開
         moras = []
         for ap in q.get("accent_phrases", []):
             for m in ap.get("moras", []):
@@ -1366,18 +1481,27 @@ def _synth_events_bar(events: list[ScoreEvent], bpm: float, client: httpx.Client
             if ap.get("pause_mora"):
                 ap["pause_mora"]["vowel_length"] = 0.0
 
-        # 1モーラ対1音符で厳密に音程(log-F0)と長さを設定
-        # 長い伸ばし (vowel_sec > _MAX_CLEAN_VOWEL_SEC + 0.04) は VOICEVOX に 0.28s だけ合成させ、
-        # 超過分 extra_sec を後段のピッチ同期 PSOLA でノイズゼロ延長する
-        pre_sec = 0.005
-        post_sec = 0.005
-        mora_spans: list[tuple[float, float, float, float]] = []  # (v_start_sec, v_end_sec, extra_sec, hz)
-        t_cursor = pre_sec
+        n_m = len(moras)
+        if n_m == 0:
+            continue
 
+        # まず各モーラの音高・拍位置・目標長・子音長を算出
+        c_lens: list[float] = []
+        desired_vs: list[float] = []
+        hz_list: list[float] = []
+        beat_positions: list[float] = []
+        is_cl_list: list[bool] = []
+        ev_texts: list[str] = []
+
+        b_cur = seg_start_beat
         for i, m in enumerate(moras):
             ev = seg[i] if i < len(seg) else seg[-1]
             note_name = ev[1]
-            target_sec = max(0.06, float(ev[2]) * beat_sec)
+            beats_i = float(ev[2])
+            target_sec = max(0.06, beats_i * beat_sec)
+            beat_positions.append(b_cur)
+            b_cur += beats_i
+            ev_texts.append(ev[0])
 
             v = m.get("vowel", "")
             if v in ("A", "I", "U", "E", "O"):
@@ -1385,33 +1509,58 @@ def _synth_events_bar(events: list[ScoreEvent], bpm: float, client: httpx.Client
 
             if m.get("vowel") == "cl" or note_name.upper() == "CL":
                 m["pitch"] = 0.0
-                v_dur = max(0.04, target_sec)
-                m["vowel_length"] = v_dur
-                mora_spans.append((t_cursor, t_cursor + v_dur, 0.0, 0.0))
-                t_cursor += v_dur
+                c_lens.append(0.0)
+                desired_vs.append(max(0.04, target_sec))
+                hz_list.append(0.0)
+                is_cl_list.append(True)
             else:
                 hz = NOTE_HZ.get(note_name, 392.0)
                 m["pitch"] = math.log(hz)
-                c_len = m.get("consonant_length")
-                if c_len is not None and c_len > 0:
-                    c_clamped = min(float(c_len), target_sec * 0.28, 0.060)
-                    m["consonant_length"] = c_clamped
-                    desired_v = max(0.045, target_sec - c_clamped)
+                c_raw = m.get("consonant_length")
+                if c_raw is not None and c_raw > 0:
+                    c_clamped = min(float(c_raw), target_sec * 0.28, 0.058)
                 else:
                     c_clamped = 0.0
-                    desired_v = max(0.045, target_sec)
+                c_lens.append(c_clamped)
+                desired_vs.append(max(0.045, target_sec - c_clamped))
+                hz_list.append(hz)
+                is_cl_list.append(False)
 
-                if desired_v > _MAX_CLEAN_VOWEL_SEC + _SUSTAIN_TRIGGER_EXTRA_SEC:
+        # 子音先取り (Consonant Pre-Attack): 子音を直前母音の末尾から 18〜26ms だけ先取りし、
+        # 母音の頭が拍のアタマに気持ちよくジャスト着地するようにしてリズム感を格段に向上！
+        for i in range(1, n_m):
+            if not is_cl_list[i] and not is_cl_list[i - 1] and c_lens[i] >= 0.016 and desired_vs[i - 1] >= 0.16:
+                shift = min(c_lens[i] * 0.50, 0.025, desired_vs[i - 1] * 0.18)
+                desired_vs[i - 1] -= shift
+                desired_vs[i] += shift
+
+        pre_sec = 0.005
+        post_sec = 0.005
+        # 各モーラ情報: (m_start, v_start, v_end, extra_sec, hz, beat_pos, is_cl, mora_txt)
+        mora_meta: list[tuple[float, float, float, float, float, float, bool, str]] = []
+        t_cursor = pre_sec
+
+        for i, m in enumerate(moras):
+            m_start = t_cursor
+            if is_cl_list[i]:
+                v_dur = desired_vs[i]
+                m["vowel_length"] = v_dur
+                mora_meta.append((m_start, t_cursor, t_cursor + v_dur, 0.0, 0.0, beat_positions[i], True, ev_texts[i]))
+                t_cursor += v_dur
+            else:
+                if m.get("consonant_length") is not None and c_lens[i] > 0:
+                    m["consonant_length"] = c_lens[i]
+                dv = desired_vs[i]
+                if dv > _MAX_CLEAN_VOWEL_SEC + _SUSTAIN_TRIGGER_EXTRA_SEC:
                     v_synth = _MAX_CLEAN_VOWEL_SEC
-                    extra_sec = desired_v - v_synth
+                    extra_sec = dv - v_synth
                 else:
-                    v_synth = desired_v
+                    v_synth = dv
                     extra_sec = 0.0
-
                 m["vowel_length"] = v_synth
-                v_start = t_cursor + c_clamped
+                v_start = t_cursor + c_lens[i]
                 v_end = v_start + v_synth
-                mora_spans.append((v_start, v_end, extra_sec, hz))
+                mora_meta.append((m_start, v_start, v_end, extra_sec, hz_list[i], beat_positions[i], False, ev_texts[i]))
                 t_cursor = v_end
 
         total_q_sec = t_cursor + post_sec
@@ -1438,34 +1587,127 @@ def _synth_events_bar(events: list[ScoreEvent], bpm: float, client: httpx.Client
         if len(pcm) % 2 == 1:
             pcm = pcm[:-1]
 
-        if pcm:
+        if pcm and total_q_sec > 0.0:
             arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float64) / 32768.0
-            has_stretch = any(sp[2] > 0.0 for sp in mora_spans)
-            if has_stretch and total_q_sec > 0.0:
-                scale = len(arr) / (total_q_sec * sr)
-                pieces: list[np.ndarray] = []
-                prev_idx = 0
-                for v_start, v_end, extra_sec, hz in mora_spans:
-                    if extra_sec <= 0.0:
-                        continue
-                    s_idx = max(prev_idx, min(len(arr), int(round(v_start * sr * scale))))
-                    e_idx = max(s_idx, min(len(arr), int(round(v_end * sr * scale))))
-                    if s_idx > prev_idx:
-                        pieces.append(arr[prev_idx:s_idx])
-                    v_seg = arr[s_idx:e_idx]
-                    stretched = _stretch_vowel_psola(v_seg, int(round(extra_sec * sr)), hz, sr)
-                    pieces.append(stretched)
-                    prev_idx = e_idx
-                if prev_idx < len(arr):
-                    pieces.append(arr[prev_idx:])
-                arr = np.concatenate(pieces) if pieces else arr
+            scale = len(arr) / (total_q_sec * sr)
 
-            # フレーズ両端に極短 2ms コサインフェードをかけて休符境界のプチノイズを完全防止
-            edge = min(48, len(arr) // 4)
+            # 1. 各モーラの原音 RMS を計測し、フレーズ内の極端な音量ムラ (い/う/語尾落ち) を穏やかに整える
+            voiced_hzs = [mm[4] for mm in mora_meta if not mm[6] and mm[4] > 0.0]
+            min_hz = min(voiced_hzs) if voiced_hzs else 261.63
+            max_hz = max(voiced_hzs) if voiced_hzs else 523.25
+            hz_span = max(30.0, max_hz - min_hz)
+
+            raw_rms: list[float] = []
+            for m_start, v_start, v_end, _, _, _, is_cl, _ in mora_meta:
+                if is_cl:
+                    raw_rms.append(0.0)
+                    continue
+                s_i = max(0, min(len(arr), int(round(v_start * sr * scale))))
+                e_i = max(s_i, min(len(arr), int(round(v_end * sr * scale))))
+                seg_v = arr[s_i:e_i]
+                if len(seg_v) >= 64:
+                    q1, q3 = len(seg_v) // 5, (len(seg_v) * 4) // 5
+                    raw_rms.append(float(np.sqrt(np.mean(seg_v[q1:q3] ** 2))))
+                else:
+                    raw_rms.append(0.0)
+
+            pos_rms = [r for r in raw_rms if r > 0.008]
+            med_rms = float(np.median(pos_rms)) if pos_rms else 0.065
+
+            # 2. 各モーラを順に TD-PSOLA 音程微調整・伸ばし・抑揚 (強弱)・同音アーティキュレーション処理
+            pieces: list[np.ndarray] = []
+            prev_idx = 0
+            prev_hz = 0.0
+            n_meta = len(mora_meta)
+            reartic_depth = sp["reartic"]
+
+            for i, (m_start, v_start, v_end, extra_sec, hz, b_pos, is_cl, m_txt) in enumerate(mora_meta):
+                ms_i = max(prev_idx, min(len(arr), int(round(m_start * sr * scale))))
+                vs_i = max(ms_i, min(len(arr), int(round(v_start * sr * scale))))
+                ve_i = max(vs_i, min(len(arr), int(round(v_end * sr * scale))))
+
+                if ms_i > prev_idx:
+                    pieces.append(arr[prev_idx:ms_i])
+
+                c_seg = arr[ms_i:vs_i].copy()
+                v_seg = arr[vs_i:ve_i].copy()
+
+                if is_cl or hz <= 0.0:
+                    if len(c_seg) > 0:
+                        pieces.append(c_seg)
+                    if len(v_seg) > 0:
+                        pieces.append(v_seg)
+                    prev_idx = ve_i
+                    prev_hz = 0.0
+                    continue
+
+                # (a) フォルマント保持 TD-PSOLA で音程・ポルタメント・ビブラート・滑らか伸ばし＆息抜きを適用
+                shaped_v = _shape_vowel_psola(
+                    v_seg,
+                    int(round(extra_sec * sr)),
+                    hz,
+                    prev_hz=prev_hz,
+                    is_phrase_start=(i == 0),
+                    is_phrase_end=(i == n_meta - 1),
+                    style=style,
+                    sr=sr,
+                )
+
+                # (b) 音量レベリング + 原曲準拠の強弱 (拍子アクセント × メロディ高低アーチ × フレーズ抑揚)
+                r_i = raw_rms[i]
+                if r_i > 0.006:
+                    # 65% ソフト補正で小さな音 (み/い/語尾) を聞きやすく持ち上げつつ自然な生歌の抑揚は残す
+                    lvl_gain = (med_rms / r_i) ** 0.62
+                    lvl_gain = max(0.76, min(2.15, lvl_gain))
+                else:
+                    lvl_gain = 1.0
+
+                metric_g = _beat_metric_gain(b_pos, meter, style)
+                pitch_norm = (hz - min_hz) / hz_span  # 0.0 .. 1.0
+                arch_g = 0.96 + 0.09 * pitch_norm     # 高音の山で自然にふくらむ (+0..+9%)
+                if i == 0 and n_meta >= 3:
+                    arch_g *= 0.95  # 歌い出しをやさしく入る
+                elif i == n_meta - 1 and style in ("lullaby", "legato"):
+                    arch_g *= 0.93  # 子守唄・叙情曲の語尾はふんわり抜く
+
+                total_gain = max(0.70, min(2.25, lvl_gain * metric_g * arch_g))
+
+                # 子音と母音を連結して自然な音量ゲインを適用
+                mora_wave = np.concatenate([c_seg, shaped_v]) if len(c_seg) > 0 else shaped_v
+                mora_wave = mora_wave * total_gain
+
+                # (c) 軽快な曲 (bouncy / march / bouncy_waltz) の同音連打に歯切れよいミニ・アーティキュレーション
+                if (
+                    reartic_depth > 0.05
+                    and prev_hz > 0.0
+                    and abs(hz - prev_hz) < 1.5
+                    and m_txt not in ("あ", "い", "う", "え", "お", "ん", "ー")
+                    and len(mora_wave) > 480
+                ):
+                    dip_n = min(len(mora_wave) // 4, int(sr * 0.018))
+                    if dip_n >= 16:
+                        dip = (1.0 - reartic_depth) + reartic_depth * np.linspace(0.0, 1.0, dip_n)
+                        mora_wave[:dip_n] *= dip
+
+                pieces.append(mora_wave)
+                prev_idx = ve_i
+                prev_hz = hz
+
+            if prev_idx < len(arr):
+                pieces.append(arr[prev_idx:])
+            arr = np.concatenate(pieces) if pieces else arr
+
+            # フレーズ両端に 3ms コサインフェードをかけて休符境界のプチノイズを完全防止
+            edge = min(72, len(arr) // 4)
             if edge >= 8:
                 ramp = 0.5 * (1.0 - np.cos(np.pi * np.arange(edge, dtype=np.float64) / edge))
                 arr[:edge] *= ramp
                 arr[-edge:] *= ramp[::-1]
+
+            # 優しいソフトリミッター (ダイナミクスを活かしつつ音割れ・クリップを完全防止)
+            peak_a = float(np.max(np.abs(arr))) if len(arr) > 0 else 0.0
+            if peak_a > 0.88:
+                arr = np.tanh(arr / 0.92) * 0.92
 
             pcm = np.clip(arr * 32767.0, -32768, 32767).astype(np.int16).tobytes()
 
@@ -1591,11 +1833,26 @@ def sing(user_text: str, score_fn=None, user_name: str = config.USER_NAME) -> tu
 
     song = songs[song_key]
     bpm = float(song["bpm"])
+    meter, style = _SONG_EXPRESSION.get(song_key, (4, "cute"))
+    # アウフタクト (弱起) のある曲は開始拍位置を原曲楽譜通りに合わせる
+    anacrusis_beats = {
+        "birthday": 2.0,     # 3/4 の 3拍目 (「ハッピー」が弱起 → 「バースデー」が1拍目強拍!)
+        "birthday_jp": 2.0,
+        "we_wish": 2.0,      # 3/4 の 3拍目 (「お」が弱起 → 「め」が1拍目強拍!)
+        "we_wish_en": 2.0,
+        "awatenbou": 3.0,    # 4/4 の 4拍目 (「あわ」が弱起 → 「てんぼう」が1拍目強拍!)
+    }
+    beat_pos = anacrusis_beats.get(song_key, 0.0)
     client = httpx.Client(timeout=18.0)
     try:
-        pcm_parts = [_synth_events_bar(bar, bpm, client, url) for bar in song["bars"]]
+        pcm_parts = []
+        for bar in song["bars"]:
+            pcm_parts.append(
+                _synth_events_bar(bar, bpm, client, url, meter=meter, style=style, bar_beat_offset=beat_pos)
+            )
+            beat_pos += sum(float(ev[2]) for ev in bar)
     finally:
         client.close()
     full_pcm = b"".join(pcm_parts)
-    log.info(f"Sang {song['title']} (BPM={bpm}): {len(full_pcm)}B ({len(full_pcm)/48000:.2f}s) in {(time.perf_counter()-t0)*1000:.0f}ms")
+    log.info(f"Sang {song['title']} (BPM={bpm}, {meter}/4 {style}): {len(full_pcm)}B ({len(full_pcm)/48000:.2f}s) in {(time.perf_counter()-t0)*1000:.0f}ms")
     return song["display"], full_pcm

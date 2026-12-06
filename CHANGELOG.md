@@ -971,6 +971,29 @@ git checkout <タグ名>
   - v5.8 へ戻す: `git checkout release/v5.8-google-stt`
   - v5.7.1 へ戻す: `git checkout release/v5.7.1-single-food-eating`
 
+### [Release v5.9] 2026-12-06 16:07 — 考え中＆聞き取り中の連動ほっぺた・傾聴口・リアルタイム青字表示・イベントカウントダウン・歌唱表現強化
+- **Git タグ**: `release/v5.9-expressive-ui-countdown-and-singing`
+- **変更ファイル**:
+  - `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/realtime.h`, `firmware/main/realtime.c`, `firmware/main/main.c`:
+    - **考え中・聞き取り中の連動ほっぺた (`draw_anim_cheek_box`)**：目・口の動き（視線の左右移動・首かしげ・うなずき・声への反応）に付随して左右のほっぺたも 30FPS・ちらつきゼロで自然に動くよう実装（目・口・じゃんけん手カード・吹き出しと完全非干渉）
+    - **聞き取り中らしい口元 (`draw_listen_mouth_box`)**：従来の笑顔カーブをやめ、静かな間はすっきり引き締まった傾聴口、声に反応すると「ふむふむ・ほぉ〜」と小さく丸く開く傾聴表現へ刷新
+    - **聞き取り内容のリアルタイム青字表示 (`display_draw_balloon_colored`)**：聞き取り中の途中認識・確定認識テキストを鮮やかな青字 (`COLOR_LISTEN_BLUE = 0x01BF`) で吹き出し内へちらつきゼロ表示（長文は自動で最新末尾へ追従し枠からはみ出さない）
+  - `server/vad_engine.py`, `server/stt.py`, `server/main.py`:
+    - 発話中の音声バッファを非同期スナップショットで軽量 Google 部分認識 (`transcribe_pcm16_partial`) し、話している最中から `partial: true` で青字テキストを CoreS3 へライブ配信（短い発話も確定直後に青字表示）
+  - `server/context_info.py`:
+    - **正確なイベント・日付・曜日カウントダウン応答 (`_build_countdown_reply`)** を追加：「クリスマスまであと何日？」「クリスマスイブ／お正月／大晦日／バレンタイン／ひな祭り／こどもの日／七夕／ハロウィン」「12月25日まであと何日？」「今月／今年／週末／次の○曜日まであと何日？」をカレンダー計算誤差ゼロ・0ms で即答（未知カウントダウンに「今日は○月○日」と誤答しないガードも追加、LLM コンテキストにも直近イベント残日数を自動注入）
+  - `server/singer.py`:
+    - **原曲準拠の歌唱表現アップグレード（ミーボらしい可愛らしさは維持）**：
+      - 全内蔵曲へ拍子（2/4・3/4・4/4）と曲調スタイル（`lullaby`/`waltz`/`bouncy_waltz`/`bouncy`/`march`/`legato`/`cute`）およびアウフタクト（弱起）拍位置を設定
+      - フォルマント保持 TD-PSOLA (`_shape_vowel_psola`) により、ずんだもんの可愛い声質を保ったまま **音程ズレを最大 +72c → 最大 19c へ大幅改善**＋自然なポルタメント・歌い出ししゃくり・曲調別遅延ビブラート・滑らかな伸ばし＆息抜きリリースを実装
+      - 子音先取りリズム制御（母音が拍頭にジャスト着地）＋軽快な曲での同音連打アーティキュレーション＋モーラ間音量レベリング（6.7 倍ムラ → 2.5 倍の自然な強弱レンジ）＆拍子・メロディ高低アーチ連動ダイナミクスを追加
+- **検証結果**:
+  - カウントダウン＆日時 16 テスト全通過、ライブ部分認識テスト通過、実機 VOICEVOX 歌唱音程・音量バランス・6 曲フル合成テスト通過
+  - ESP-IDF v5.2.3 クリーンビルド・CoreS3 (`/dev/ttyACM0`) フラッシュ・ローカルサーバー再起動確認完了
+- **ロールバック方法**:
+  - v5.9 へ戻す: `git checkout release/v5.9-expressive-ui-countdown-and-singing`
+  - v5.8 へ戻す: `git checkout release/v5.8-google-stt`
+
 
 
 

@@ -69,7 +69,9 @@ static void robot_update_eyes(spi_device_handle_t spi, int open_pct)
 }
 
 static volatile robot_state_t g_state = ROBOT_STATE_IDLE;
-static char g_status_msg[128] = "";
+static char g_status_msg[256] = "";
+static bool g_status_is_blue = false;
+static bool g_listening_has_text = false;
 static char g_error_msg[128] = "";
 
 // 音声同期スクロール・口パク用のグローバル変数 (realtime.c と共有)
@@ -114,13 +116,15 @@ static void start_listening(spi_device_handle_t lcd_spi, const char *trigger, in
     *rec_silence_start_ms = 0;
     *rec_has_speech = (strcmp(trigger, "vad") == 0);
     g_lip_sync_active = false;
+    g_listening_has_text = false;
+    g_status_is_blue = false;
     g_state = ROBOT_STATE_RECORDING;
 
     display_set_tilt(false);
     robot_update_eyes(lcd_spi, 100);
     display_draw_rec_indicator(lcd_spi, true);
     display_draw_mouth(lcd_spi, false);
-    display_draw_balloon(lcd_spi, "きいてるよ...");
+    display_draw_balloon_colored(lcd_spi, "きいてるよ...", COLOR_BLACK);
     ESP_LOGI(TAG, "Listening started (trigger=%s, preroll=%u samples)", trigger, (unsigned)pre_n);
 }
 
@@ -139,8 +143,12 @@ static void stop_listening_and_send(spi_device_handle_t lcd_spi, int64_t now_ms,
     g_response_text[0] = '\0';
     *thinking_start_ms = now_ms;
     g_state = ROBOT_STATE_THINKING_GEMINI;
-    strncpy(g_status_msg, "考え中...", sizeof(g_status_msg) - 1);
-    display_draw_balloon(lcd_spi, g_status_msg);
+    if (!g_listening_has_text) {
+        strncpy(g_status_msg, "考え中...", sizeof(g_status_msg) - 1);
+        g_status_msg[sizeof(g_status_msg) - 1] = '\0';
+        g_status_is_blue = false;
+        display_draw_balloon_colored(lcd_spi, g_status_msg, COLOR_BLACK);
+    }
 }
 
 static void draw_current_clock(spi_device_handle_t spi)
@@ -228,7 +236,8 @@ static void robot_main_task(void *pvParameters)
     bool was_touched = false;
     uint8_t micbuf[MIC_READ_SIZE];
     int log_counter = 0;
-    static char last_status_shown[128] = "";
+    static char last_status_shown[256] = "";
+    bool last_status_is_blue = false;
     int64_t err_start_ms = 0;
     int64_t last_loop_ms = esp_timer_get_time() / 1000;
     int64_t recording_start_ms = 0;
@@ -281,23 +290,48 @@ static void robot_main_task(void *pvParameters)
         rt_event_t ev;
         while (realtime_poll_event(&ev)) {
             if (ev.type == RT_EVENT_LISTENING) {
+                const char *ltxt = ev.text[0] ? ev.text : "きいてるよ...";
+                uint16_t lcol = ev.is_blue ? COLOR_LISTEN_BLUE : COLOR_BLACK;
                 if (g_state == ROBOT_STATE_IDLE && !settings_is_open()) {
                     g_state = ROBOT_STATE_LISTENING_AUTO;
+                    g_listening_has_text = ev.is_blue;
+                    if (ev.is_blue) {
+                        strncpy(g_status_msg, ltxt, sizeof(g_status_msg) - 1);
+                        g_status_msg[sizeof(g_status_msg) - 1] = '\0';
+                        g_status_is_blue = true;
+                    } else {
+                        g_status_is_blue = false;
+                    }
                     display_set_tilt(false);
-                    robot_update_eyes(lcd_spi, 100);
                     display_draw_rec_indicator(lcd_spi, true);
-                    display_draw_mouth(lcd_spi, false);
-                    display_draw_balloon(lcd_spi, ev.text[0] ? ev.text : "きいてるよ...");
+                    display_draw_balloon_colored(lcd_spi, ltxt, lcol);
                     realtime_set_camera_enabled(false);
+                } else if ((g_state == ROBOT_STATE_LISTENING_AUTO || g_state == ROBOT_STATE_RECORDING) && !settings_is_open()) {
+                    // 聞き取り中のリアルタイム部分認識テキストを青字でちらつきゼロ更新!
+                    if (ev.is_blue && ev.text[0]) {
+                        g_listening_has_text = true;
+                        strncpy(g_status_msg, ltxt, sizeof(g_status_msg) - 1);
+                        g_status_msg[sizeof(g_status_msg) - 1] = '\0';
+                        g_status_is_blue = true;
+                        display_draw_balloon_colored(lcd_spi, ltxt, COLOR_LISTEN_BLUE);
+                    }
                 }
             } else if (ev.type == RT_EVENT_THINKING) {
                 if (g_state != ROBOT_STATE_RECORDING) {
                     display_draw_rec_indicator(lcd_spi, false);
                     g_state = ROBOT_STATE_THINKING_GEMINI;
                     thinking_start_ms = now_ms;
-                    if (ev.text[0]) {
+                    if (ev.is_blue && ev.text[0]) {
+                        // 最終認識テキスト到着 → 青字でそのまま表示!
+                        g_listening_has_text = true;
                         strncpy(g_status_msg, ev.text, sizeof(g_status_msg) - 1);
                         g_status_msg[sizeof(g_status_msg) - 1] = '\0';
+                        g_status_is_blue = true;
+                    } else if (ev.text[0] && !g_listening_has_text) {
+                        // まだ部分認識テキストが出ていない場合のみ「考え中...」を表示
+                        strncpy(g_status_msg, ev.text, sizeof(g_status_msg) - 1);
+                        g_status_msg[sizeof(g_status_msg) - 1] = '\0';
+                        g_status_is_blue = false;
                     }
                 }
             } else if (ev.type == RT_EVENT_SPEECH_START) {
@@ -651,6 +685,11 @@ static void robot_main_task(void *pvParameters)
 
             if (g_state != ROBOT_STATE_THINKING_GEMINI && g_state != ROBOT_STATE_THINKING_VOICEVOX) {
                 last_status_shown[0] = '\0';
+                last_status_is_blue = false;
+            }
+            if (g_state == ROBOT_STATE_IDLE || g_state == ROBOT_STATE_THINKING_VOICEVOX || g_state == ROBOT_STATE_ERROR) {
+                g_listening_has_text = false;
+                g_status_is_blue = false;
             }
             if (g_state != ROBOT_STATE_ERROR) {
                 err_start_ms = 0;
@@ -658,13 +697,15 @@ static void robot_main_task(void *pvParameters)
 
             // ── 状態別アニメーション ──
             if (g_state == ROBOT_STATE_THINKING_GEMINI) {
-                // 吹き出しはテキスト変化時のみ 1 回描画 (400ms再描画によるちらつきを完全解消)
-                if (strcmp(last_status_shown, g_status_msg) != 0) {
+                // 吹き出しはテキストまたは色変化時のみ 1 回描画 (ちらつきゼロ＋青字認識内容維持)
+                if (strcmp(last_status_shown, g_status_msg) != 0 || last_status_is_blue != g_status_is_blue) {
                     strncpy(last_status_shown, g_status_msg, sizeof(last_status_shown) - 1);
                     last_status_shown[sizeof(last_status_shown) - 1] = '\0';
-                    display_draw_balloon(lcd_spi, g_status_msg);
+                    last_status_is_blue = g_status_is_blue;
+                    display_draw_balloon_colored(lcd_spi, g_status_msg,
+                                                 g_status_is_blue ? COLOR_LISTEN_BLUE : COLOR_BLACK);
                 }
-                // 上目づかいのジト目(半目) + 「うーん…」波口 (ちらつきゼロ一括転送)
+                // 上目づかいのジト目(半目) + 連動ほっぺた + 「うーん…」波口 (ちらつきゼロ一括転送)
                 display_draw_thinking(lcd_spi, now_ms);
 
                 // サーバー応答タイムアウト保護 (15秒) -> サーバーエラーとして内蔵音声でお知らせ

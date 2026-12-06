@@ -66,6 +66,12 @@ class RealtimeSpeechDetector:
         self.last_prob = 0.0
         self.last_rms = 0.0
 
+    def get_current_speech_pcm(self) -> bytes:
+        """聞き取り中の現在までの発話 PCM スナップショットを返す（ライブ部分認識用）。"""
+        if not self._speaking or not self._speech_buf:
+            return b""
+        return bytes(self._speech_buf)
+
     def _highpass_250hz(self, x: np.ndarray) -> np.ndarray:
         """2段カスケード ハイパスフィルタ (~220Hz) で洗濯機・電子レンジの 50/60/100/120/150Hz うなりを強力除去。"""
         alpha = 0.918

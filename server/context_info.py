@@ -7,12 +7,13 @@ context_info.py — ミーボのリアルタイム状況・メタ情報（日時
 - LLM のシステムプロンプトに注入するリアルタイム情報ブロックを生成
 """
 
+import calendar
 import logging
 import os
 import re
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -424,26 +425,220 @@ class ContextManager:
             )
         return f"いまの{place}は{cur}で、{temp_s}だよ！"
 
+    # ── カウントダウン・残り日数計算 (0ms・カレンダー計算誤りゼロ) ──
+
+    # (表示名, 月, 日, 検出キーワード群, 当日メッセージ) — 長い語を先に判定
+    _ANNUAL_EVENTS: tuple[tuple[str, int, int, tuple[str, ...], str], ...] = (
+        ("クリスマスイブ", 12, 24, ("クリスマスイブ", "くりすますいぶ", "イブ"), "すてきなイブをすごしてね！"),
+        ("クリスマス", 12, 25, ("クリスマス", "くりすます", "サンタの日", "xmas"), "メリークリスマス！"),
+        ("大晦日", 12, 31, ("大晦日", "おおみそか", "年末"), "今年もおつかれさま！"),
+        ("お正月", 1, 1, ("お正月", "正月", "しょうがつ", "元日", "がんじつ", "元旦", "がんたん", "新年", "来年"), "あけましておめでとう！"),
+        ("バレンタインデー", 2, 14, ("バレンタインデー", "バレンタイン", "ばれんたいん"), "ハッピーバレンタイン！"),
+        ("ホワイトデー", 3, 14, ("ホワイトデー", "ほわいとでー"), "すてきなホワイトデーを！"),
+        ("ひな祭り", 3, 3, ("ひな祭り", "ひなまつり", "雛祭り"), "たのしいひな祭りだね！"),
+        ("エイプリルフール", 4, 1, ("エイプリルフール", "えいぷりるふーる"), "楽しいうそならいいかもね！"),
+        ("こどもの日", 5, 5, ("こどもの日", "子供の日", "子どもの日", "端午の節句"), "こいのぼりが元気だね！"),
+        ("七夕", 7, 7, ("七夕", "たなばた"), "お願いごとは決まった？"),
+        ("ハロウィン", 10, 31, ("ハロウィン", "ハロウィーン", "はろうぃん"), "トリックオアトリート！"),
+        ("七五三", 11, 15, ("七五三", "しちごさん"), "おめでとうの日だね！"),
+        ("節分", 2, 3, ("節分", "せつぶん"), "鬼は外、福は内だね！"),
+        ("建国記念の日", 2, 11, ("建国記念の日", "建国記念日"), "祝日だね！"),
+        ("昭和の日", 4, 29, ("昭和の日",), "ゴールデンウィークだね！"),
+        ("憲法記念日", 5, 3, ("憲法記念日",), "祝日だね！"),
+        ("みどりの日", 5, 4, ("みどりの日",), "自然がいっぱいの日だね！"),
+        ("山の日", 8, 11, ("山の日",), "山の日だね！"),
+        ("文化の日", 11, 3, ("文化の日",), "文化の日だね！"),
+        ("勤労感謝の日", 11, 23, ("勤労感謝の日",), "いつもおつかれさま！"),
+    )
+
+    _RE_EXPLICIT_DATE = re.compile(
+        r"(?:([0-9０-９]{4})年)?([0-9０-９一二三四五六七八九十]{1,3})月([0-9０-９一二三四五六七八九十]{1,3})日"
+    )
+    _WDAY_MAP = {
+        "月": 0, "火": 1, "水": 2, "木": 3, "金": 4, "土": 5, "日": 6,
+    }
+
+    @staticmethod
+    def _parse_ja_int(s: str) -> Optional[int]:
+        if not s:
+            return None
+        trans = str.maketrans("０１２３４５６７８９", "0123456789")
+        s = s.translate(trans)
+        if s.isdigit():
+            return int(s)
+        kmap = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+        if "十" in s:
+            parts = s.split("十", 1)
+            tens = kmap.get(parts[0], 1) if parts[0] else 1
+            ones = kmap.get(parts[1], 0) if parts[1] else 0
+            return tens * 10 + ones
+        return kmap.get(s)
+
+    @staticmethod
+    def _next_annual_date(today: date, month: int, day: int, name: str = "") -> date:
+        yr = today.year
+        # 節分は 2025/2029 年など 4 年周期の閏年翌年のみ 2 月 2 日
+        if name == "節分" and yr in (2025, 2029, 2033):
+            day = 2
+        cand = date(yr, month, day)
+        if cand < today:
+            yr += 1
+            if name == "節分" and yr in (2025, 2029, 2033):
+                day = 2
+            elif name == "節分":
+                day = 3
+            cand = date(yr, month, day)
+        return cand
+
+    def _format_countdown(self, label: str, target: date, today: date, ask_weeks: bool, today_extra: str = "") -> str:
+        days = (target - today).days
+        wd = WEEKDAYS_JA[target.weekday()]
+        md_s = f"{target.month}月{target.day}日"
+        dt_s = wd if md_s in label else f"{md_s}・{wd}"
+        if days == 0:
+            extra = f"{today_extra}" if today_extra else "今日だよ！"
+            return f"なんと今日（{dt_s}）が{label}だよ！{extra}"
+        if days == 1:
+            return f"{label}（{dt_s}）まで、あと1日！いよいよ明日だね、わくわくするよ！"
+        if ask_weeks:
+            w, r = divmod(days, 7)
+            if w > 0 and r > 0:
+                return f"{label}（{dt_s}）まで、あと約{w}週間と{r}日（ちょうど{days}日）だよ！"
+            if w > 0:
+                return f"{label}（{dt_s}）まで、ちょうどあと{w}週間（{days}日）だよ！"
+        return f"{label}（{dt_s}）まで、あと{days}日だよ！楽しみだね！"
+
+    def _build_countdown_reply(self, t: str, now: datetime) -> Optional[str]:
+        """
+        「クリスマスまであと何日？」「お正月まであと何週間？」「12月31日まであと何日？」
+        「今月あと何日？」「週末まであと何日？」等の日数カウントダウンを正確に回答する。
+        """
+        is_cd = any(
+            k in t
+            for k in (
+                "あと何日", "あとなんにち", "残り何日", "のこり何日", "のこりなんにち",
+                "何日後", "なんにちご", "何日ある", "何日残", "あと何週間", "あとなんしゅうかん",
+                "まであと", "まで何日", "までなんにち", "まで何週間", "までどれくらい",
+            )
+        )
+        if not is_cd:
+            return None
+
+        today = now.date()
+        ask_weeks = any(k in t for k in ("何週間", "なんしゅうかん"))
+
+        # 1. 明示的な日付指定 (例: 「12月25日まであと何日」「2027年1月1日まであと何日」)
+        m = self._RE_EXPLICIT_DATE.search(t)
+        if m:
+            yr_s, mo_s, dy_s = m.group(1), m.group(2), m.group(3)
+            mo = self._parse_ja_int(mo_s)
+            dy = self._parse_ja_int(dy_s)
+            if mo and dy and 1 <= mo <= 12 and 1 <= dy <= 31:
+                try:
+                    if yr_s:
+                        yr = int(yr_s.translate(str.maketrans("０１２３４５６７８９", "0123456789")))
+                        target = date(yr, mo, dy)
+                    else:
+                        yr = today.year
+                        if mo == 2 and dy == 29 and not calendar.isleap(yr):
+                            while not calendar.isleap(yr):
+                                yr += 1
+                        target = date(yr, mo, dy)
+                        if target < today:
+                            yr += 1
+                            if mo == 2 and dy == 29:
+                                while not calendar.isleap(yr):
+                                    yr += 1
+                            target = date(yr, mo, dy)
+                    days = (target - today).days
+                    if days < 0:
+                        return f"{target.year}年{mo}月{dy}日は{-days}日前だったよ！"
+                    lbl = f"{target.year}年{mo}月{dy}日" if yr_s else f"{mo}月{dy}日"
+                    return self._format_countdown(lbl, target, today, ask_weeks)
+                except ValueError:
+                    pass
+
+        # 2. 定番の年間イベント・祝日 (クリスマス・お正月・バレンタイン・七夕・ハロウィン等)
+        t_low = t.lower()
+        for name, mo, dy, kws, today_extra in self._ANNUAL_EVENTS:
+            if any(kw in t or kw in t_low for kw in kws):
+                target = self._next_annual_date(today, mo, dy, name)
+                return self._format_countdown(name, target, today, ask_weeks, today_extra)
+
+        # 3. 今月 / 月末の残り日数
+        if any(k in t for k in ("今月", "こんげつ", "月末", "げつまつ")):
+            last_day = calendar.monthrange(today.year, today.month)[1]
+            rem = last_day - today.day
+            if rem == 0:
+                return f"今日（{today.month}月{today.day}日）が今月の最終日だよ！"
+            return f"今月（{today.month}月は{last_day}日まで）は、今日をのぞいてあと{rem}日だよ！"
+
+        # 4. 今年の残り日数
+        if any(k in t for k in ("今年", "ことし")):
+            dec31 = date(today.year, 12, 31)
+            rem = (dec31 - today).days
+            if rem == 0:
+                return "なんと今日が今年の最終日、大晦日だよ！今年もおつかれさま！"
+            return f"{today.year}年は、今日をのぞいてあと{rem}日だよ！（来年まではあと{rem + 1}日！）"
+
+        # 5. 週末（土曜日）までの残り日数
+        if any(k in t for k in ("週末", "しゅうまつ", "休みまで")):
+            wd = today.weekday()
+            if wd in (5, 6):
+                return f"やったね、今日は{WEEKDAYS_JA[wd]}でもう週末だよ！"
+            rem = 5 - wd
+            sat = today + timedelta(days=rem)
+            if rem == 1:
+                return f"週末（{sat.month}月{sat.day}日・土曜日）まであと1日！もう明日だね！"
+            return f"週末（{sat.month}月{sat.day}日・土曜日）まで、あと{rem}日だよ！"
+
+        # 6. 特定の曜日までの残り日数 (例: 「次の日曜日まであと何日？」)
+        mw = re.search(r"([月火水木金土日])曜", t)
+        if mw:
+            twd = self._WDAY_MAP[mw.group(1)]
+            diff = (twd - today.weekday()) % 7
+            wname = WEEKDAYS_JA[twd]
+            if diff == 0:
+                nxt = today + timedelta(days=7)
+                return f"今日が{wname}だよ！次の{wname}（{nxt.month}月{nxt.day}日）まではあと7日だよ！"
+            target = today + timedelta(days=diff)
+            return self._format_countdown(f"次の{wname}", target, today, ask_weeks)
+
+        return None
+
     # ── 確定日時・曜日応答 (0ms・カレンダー計算誤りゼロ) ──
 
     def build_direct_datetime_reply(self, user_text: str) -> Optional[str]:
         """
-        「明日の曜日は？」「今日何日？」「今何時？」等の直接的な日時・曜日質問を
-        LLM の曜日計算ミスを完全に防いで 0ms で正確に回答する。
+        「クリスマスまであと何日？」「明日の曜日は？」「今日何日？」「今何時？」等の
+        日時・曜日・カウントダウン質問を LLM の計算ミスを完全に防いで 0ms で正確に回答する。
         """
         t = (user_text or "").strip().replace(" ", "").replace("　", "")
         if not t:
             return None
-        # 誕生日・記念日・天気・タイマー等の他話題は除外
-        if any(k in t for k in ("誕生日", "記念日", "天気", "気温", "雨", "タイマー", "アラーム", "覚えて", "リマイン")):
+        # 天気・タイマー・メモ等の他話題は除外
+        if any(k in t for k in ("天気", "気温", "雨", "タイマー", "アラーム", "覚えて", "リマイン")):
             return None
 
         now = datetime.now(JST)
 
-        # 現在時刻質問
+        # 1. イベント・日付カウントダウン質問を最優先で正確回答（誕生日・記念日は個人日付なので除外）
+        if not any(k in t for k in ("誕生日", "記念日")):
+            cd_reply = self._build_countdown_reply(t, now)
+            if cd_reply:
+                return cd_reply
+
+        if any(k in t for k in ("誕生日", "記念日")):
+            return None
+
+        # 2. 現在時刻質問
         if any(k in t for k in ("今何時", "いま何時", "今なんじ", "いまなんじ", "現在時刻", "今の時間", "いまの時間", "何時ですか", "何時？", "何時?")):
             if not any(k in t for k in ("アラーム", "起き", "寝", "開店", "閉店", "から", "まで")):
                 return f"いまは{now.hour}時{now.minute}分だよ！"
+
+        # 「〜まであと何日」「〜から何日」などの未知カウントダウンに「今日は○月○日」と誤答しないよう保護
+        if any(k in t for k in ("あと", "まで", "残り", "のこり", "何日後", "何日前")):
+            return None
 
         is_wday_q = any(k in t for k in ("何曜日", "なんようび", "曜日"))
         is_date_q = any(k in t for k in ("何日", "なんにち", "日付", "ひづけ"))
@@ -474,6 +669,15 @@ class ContextManager:
         yest = now - timedelta(days=1)
         tom  = now + timedelta(days=1)
         dat  = now + timedelta(days=2)
+        today = now.date()
+        upcoming = []
+        for ev_name, mo, dy in (("クリスマス", 12, 25), ("お正月", 1, 1), ("バレンタイン", 2, 14), ("七夕", 7, 7), ("ハロウィン", 10, 31)):
+            td = self._next_annual_date(today, mo, dy, ev_name)
+            diff = (td - today).days
+            upcoming.append((diff, f"{ev_name}({mo}/{dy})まであと{diff}日"))
+        upcoming.sort(key=lambda x: x[0])
+        upcoming_str = " / ".join(s for _, s in upcoming[:3])
+
         lines = [
             f"- 現在日時: {_format_datetime_ja(now)}",
             (
@@ -483,6 +687,7 @@ class ContextManager:
                 f"明日={tom.month}月{tom.day}日({WEEKDAYS_JA[tom.weekday()]}) / "
                 f"明後日={dat.month}月{dat.day}日({WEEKDAYS_JA[dat.weekday()]})"
             ),
+            f"- 直近の季節イベントまでの日数（厳守）: {upcoming_str}",
         ]
 
         # デバイステレメトリ

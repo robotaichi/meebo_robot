@@ -23,6 +23,7 @@ typedef struct {
     rt_event_type_t type;
     char text[512];
     bool happy;
+    bool is_blue;            // 聞き取り内容・音声認識テキストを青字表示するフラグ
     int  mood;               // display_mood_t (0=normal,1=happy,2=sad,3=angry,4=whistle)
     int  scene;              // display_scene_t (0=none..8=celebrate)
     int  duration_ms;        // シーン持続時間 (ms)

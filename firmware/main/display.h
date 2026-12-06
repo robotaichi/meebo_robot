@@ -12,8 +12,9 @@
 #define COLOR_GOLD     0xFEA0   // 拍手時の背景 (既存デモと同一)
 #define COLOR_LIME     0x07E0
 #define COLOR_GRAY     0x7BEF
-#define COLOR_DIMGRAY  0x6B4D   // DIM_GRAY (吹き出し枠)
-#define COLOR_BLUE     0x001F   // 青 (音声認識テキスト用)
+#define COLOR_DIMGRAY     0x6B4D   // DIM_GRAY (吹き出し枠)
+#define COLOR_BLUE        0x001F   // 青 (音声認識テキスト用)
+#define COLOR_LISTEN_BLUE 0x01BF   // 聞き取り中の認識内容表示用（白背景でくっきり読みやすい鮮やかな青）
 
 // LCD に全画面塗りつぶし
 void display_clear(spi_device_handle_t spi, uint16_t color);
@@ -63,6 +64,8 @@ void display_draw_string(spi_device_handle_t spi, int x, int y, const char *str,
 // m5stack-chan LLM スタイル: 画面下部の角丸矩形 + 口元へのしっぽ
 // text: 表示するメッセージ。NULL の場合は吹き出し領域をクリアして消去。
 void display_draw_balloon(spi_device_handle_t spi, const char *text);
+// 色指定・長文自動末尾追従（ちらつきゼロ）の吹き出し描画（聞き取り内容の青字表示など）
+void display_draw_balloon_colored(spi_device_handle_t spi, const char *text, uint16_t text_color);
 
 // ── リアルタイム日時・曜日表示 (画面左上 x=4..87, y=2..32 — 録音赤丸の左・目/アイコン非干渉) ──
 void display_draw_clock(spi_device_handle_t spi, int month, int day, int wday, int hour, int min, bool valid);

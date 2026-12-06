@@ -283,6 +283,14 @@ class MeeboHub:
                     await self.send_json({"type": "status", "state": "idle", "text": ""})
                     return
 
+                # 認識できた内容を即座に青字で吹き出しへ表示（短い発話でも聞き取り結果が見える！）
+                await self.send_json({
+                    "type": "status",
+                    "state": "thinking",
+                    "text": transcript,
+                    "is_transcript": True,
+                })
+
                 # 聞き間違い・言い間違い・言いよどみの自動補完＆修正 (ON時)
                 if self.auto_repair_stt:
                     recent_hint = memory.get_recent(db, session_id, n=4)
@@ -292,6 +300,12 @@ class MeeboHub:
                     if repaired and repaired != transcript:
                         log.info(f"Transcript repaired: {transcript!r} -> {repaired!r}")
                         transcript = repaired
+                        await self.send_json({
+                            "type": "status",
+                            "state": "thinking",
+                            "text": transcript,
+                            "is_transcript": True,
+                        })
 
                 self.add_log("user", transcript, {"stt_ms": stt_ms, "speaker": active_user})
 
@@ -1099,6 +1113,50 @@ async def ws_meebo(websocket: WebSocket):
     frame_limiter = WsFrameLimiter()
     audio_buf = bytearray()
     receiving_audio = False
+    partial_task: asyncio.Task | None = None
+
+    def stop_partial_stt():
+        nonlocal partial_task
+        if partial_task and not partial_task.done():
+            partial_task.cancel()
+        partial_task = None
+
+    def start_partial_stt(get_pcm_fn):
+        nonlocal partial_task
+        stop_partial_stt()
+
+        async def _loop():
+            last_len = 0
+            last_sent = ""
+            try:
+                await asyncio.sleep(0.45)
+                while True:
+                    pcm_snap = get_pcm_fn()
+                    if not pcm_snap:
+                        break
+                    # 0.60秒以上話され、前回から0.35秒以上の新規音声が増えたときのみ部分認識を実行
+                    if len(pcm_snap) >= 19200 and (len(pcm_snap) - last_len) >= 11200:
+                        last_len = len(pcm_snap)
+                        partial = await asyncio.to_thread(stt.transcribe_pcm16_partial, pcm_snap, 16000)
+                        # 非同期完了時点で既にキャンセル・発話終了していれば送信しない
+                        if not get_pcm_fn():
+                            break
+                        if partial and partial != last_sent:
+                            last_sent = partial
+                            log.info(f"WS STT partial: {partial!r}")
+                            await hub.send_json({
+                                "type": "status",
+                                "state": "listening",
+                                "text": partial,
+                                "partial": True,
+                            })
+                    await asyncio.sleep(0.30)
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                log.debug(f"Partial STT loop ended: {e}")
+
+        partial_task = asyncio.create_task(_loop())
 
     try:
         welcome_msg = {
@@ -1140,9 +1198,11 @@ async def ws_meebo(websocket: WebSocket):
                     audio_buf.clear()
                     receiving_audio = True
                     await hub.cancel_speaking()
+                    start_partial_stt(lambda: bytes(audio_buf) if receiving_audio else b"")
 
                 elif mtype == "speech_end":
                     receiving_audio = False
+                    stop_partial_stt()
                     pcm = bytes(audio_buf)
                     audio_buf.clear()
                     log.info(f"WS speech_end: {len(pcm)} bytes ({len(pcm)/32000:.2f}s)")
@@ -1153,6 +1213,7 @@ async def ws_meebo(websocket: WebSocket):
 
                 elif mtype == "barge_in":
                     receiving_audio = False
+                    stop_partial_stt()
                     audio_buf.clear()
                     await hub.cancel_speaking()
                     await hub.send_json({"type": "status", "state": "idle", "text": ""})
@@ -1248,9 +1309,12 @@ async def ws_meebo(websocket: WebSocket):
                     for ev_name, ev_pcm in vad_events:
                         if ev_name == "speech_start":
                             await hub.send_json({"type": "status", "state": "listening", "text": "きいてるよ..."})
+                            start_partial_stt(hub.vad.get_current_speech_pcm)
                         elif ev_name == "speech_cancel":
+                            stop_partial_stt()
                             await hub.send_json({"type": "status", "state": "idle", "text": ""})
                         elif ev_name == "speech_end" and ev_pcm:
+                            stop_partial_stt()
                             await hub.handle_user_audio(ev_pcm, db, session_id)
                             break
 
@@ -1285,6 +1349,7 @@ async def ws_meebo(websocket: WebSocket):
     except Exception as e:
         log.warning(f"CoreS3 WebSocket error: {e}")
     finally:
+        stop_partial_stt()
         if hub.ws is websocket:
             hub.ws = None
             context_info.clear_telemetry()

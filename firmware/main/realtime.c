@@ -285,10 +285,30 @@ static void push_event_ex(rt_event_type_t type, const char *text, bool happy, in
     memset(&ev, 0, sizeof(ev));
     ev.type = type;
     ev.happy = happy;
+    ev.is_blue = false;
     ev.mood = mood;
     ev.scene = scene;
     ev.duration_ms = duration_ms;
     ev.audio_duration_ms = audio_duration_ms;
+    if (text) {
+        strncpy(ev.text, text, sizeof(ev.text) - 1);
+    }
+    if (xQueueSend(s_ev_queue, &ev, 0) != pdTRUE) {
+        rt_event_t dummy;
+        xQueueReceive(s_ev_queue, &dummy, 0);
+        xQueueSend(s_ev_queue, &ev, 0);
+    }
+}
+
+static void push_event_status(rt_event_type_t type, const char *text, bool is_blue)
+{
+    if (!s_ev_queue) return;
+    rt_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.is_blue = is_blue;
+    ev.mood = -1;
+    ev.scene = -1;
     if (text) {
         strncpy(ev.text, text, sizeof(ev.text) - 1);
     }
@@ -374,12 +394,15 @@ static void handle_server_json(const char *json_str)
     } else if (strcmp(t, "status") == 0) {
         cJSON *st = cJSON_GetObjectItem(root, "state");
         cJSON *tx = cJSON_GetObjectItem(root, "text");
+        cJSON *pt = cJSON_GetObjectItem(root, "partial");
+        cJSON *tr = cJSON_GetObjectItem(root, "is_transcript");
         const char *st_s = (st && cJSON_IsString(st)) ? st->valuestring : "";
         const char *tx_s = (tx && cJSON_IsString(tx)) ? tx->valuestring : "";
+        bool is_blue = ((pt && cJSON_IsTrue(pt)) || (tr && cJSON_IsTrue(tr)));
         if (strcmp(st_s, "listening") == 0) {
-            push_event(RT_EVENT_LISTENING, tx_s[0] ? tx_s : "きいてるよ...", false);
+            push_event_status(RT_EVENT_LISTENING, tx_s[0] ? tx_s : "きいてるよ...", is_blue);
         } else if (strcmp(st_s, "thinking") == 0) {
-            push_event(RT_EVENT_THINKING, tx_s, false);
+            push_event_status(RT_EVENT_THINKING, tx_s, is_blue);
         } else if (strcmp(st_s, "idle") == 0) {
             push_event(RT_EVENT_IDLE, "", false);
         }
