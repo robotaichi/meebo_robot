@@ -62,6 +62,9 @@ void realtime_barge_in(void);
 // カメラ顔認識の送信許可フラグ (IDLE かつ設定パネル閉時のみ true)
 void realtime_set_camera_enabled(bool enabled);
 
+// カメラ実使用ステータス (0=未使用[非表示], 1=通常顔認識中[緑LED], 2=高速ゲーム/視覚スナップ中[赤LIVE LED])
+int  realtime_get_camera_status(void);
+
 // 設定パネル等から即時顔登録をリクエスト
 void realtime_request_face_register(void);
 

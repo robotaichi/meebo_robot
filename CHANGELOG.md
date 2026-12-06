@@ -1240,6 +1240,22 @@ git checkout <タグ名>
   - v6.1 へ戻す: `git checkout release/v6.1-scs0009-servo-acchi-head-turn`
   - v6.0 へ戻す: `git checkout release/v6.0-realtime-vision-camera-games-and-vlm`
 
+### [Release v6.2] 2026-12-06 — カメラ使用中限定ステータスアイコン（上部バープライバシー＆稼働表示）
+- **Git タグ**: `release/v6.2-camera-active-status-icon`
+- **背景・ユーザー要望**:
+  - 「カメラを使ってるときだけカメラアイコンステータスを表示するようにしてください。」
+- **主な変更内容**:
+  - `firmware/main/realtime.h`, `firmware/main/realtime.c`:
+    - `realtime_get_camera_status()` を実装し、実際に `camera_capture_jpeg` / `camera_capture_jpeg_ex` でカメラ撮影・送信を行っている間だけ稼働ステータスを返すようハードウェア連動（`0=未使用・非表示`, `1=通常顔認識中[緑LED]`, `2=高速ゲーム認識/視覚スナップ/顔登録中[赤LIVE LED]`）。
+    - おやすみモード・発話中・録音中・思考中・設定パネル開時・未接続時・クラウドWSS時は自動消灯して非表示。
+  - `firmware/main/display.h`, `firmware/main/display.c`, `firmware/main/main.c`:
+    - 画面上部ステータスバーのサーバーアイコン左隣（`x=196..219, y=0..21`、`24×22` キャンバス・追加 DRAM 0B）に `display_draw_camera_icon()` を追加（タイマーバッジ幅も `80px` へ整え、タイマー・時計・シーン背景すべてと完全非干渉）。
+- **検証結果**:
+  - ESP-IDF v5.2.3 クリーンビルド（警告・エラー 0 件）、CoreS3 (`/dev/ttyACM0`) フラッシュ、サーバー接続 (`core_s3_connected: true`) 確認。
+- **ロールバック方法**:
+  - v6.2 へ戻す: `git checkout release/v6.2-camera-active-status-icon`
+  - v6.1 へ戻す: `git checkout release/v6.1-scs0009-servo-acchi-head-turn`
+
 
 
 

@@ -77,6 +77,10 @@ void display_draw_clock(spi_device_handle_t spi, int month, int day, int wday, i
 // mode: 0=非表示クリア, 1=タイマー(シアン), 2=ストップウォッチ(ライム)
 void display_draw_timer_badge(spi_device_handle_t spi, int mode, const char *text);
 
+// ── カメラ稼働ステータスアイコン描画（サーバーアイコンの左隣 x=196..219, y=0..21）──
+// status: 0=未使用(非表示クリア), 1=顔認識中(シアン本体＋緑LED), 2=高速ゲーム/視覚スナップ中(シアン本体＋赤LIVE LED)
+void display_draw_camera_icon(spi_device_handle_t spi, int status);
+
 // ── サーバー接続ステータスアイコン描画（WiFiアイコンの左隣）──
 // mode: 0=未接続(赤×), 1=自宅LAN接続中(緑), 2=クラウド/外出先WSS接続中(シアン), 3=サーバーエラー(赤!)
 void display_draw_server_icon(spi_device_handle_t spi, int mode);

@@ -454,6 +454,7 @@ static int64_t s_acchi_look_start_ms   = 0;
 static int     s_acchi_look_dir_cur    = 0;
 static int     s_game_ui_mode          = 0;
 static bool    s_mood_active           = false;
+static int     s_cam_icon_status       = 0;
 
 void display_draw_face_full(spi_device_handle_t spi, int eye_open_pct)
 {
@@ -466,6 +467,7 @@ void display_draw_face_full(spi_device_handle_t spi, int eye_open_pct)
     s_web_search_active = false;
     s_acchi_look_active = false;
     s_acchi_look_dir_cur = 0;
+    s_cam_icon_status = 0;
     display_fill_rect_internal(spi, 0, 0, LCD_WIDTH, LCD_HEIGHT, COLOR_BLACK);
     draw_cheeks(spi);
     display_draw_eyes(spi, eye_open_pct);
@@ -1488,10 +1490,10 @@ void display_draw_clock(spi_device_handle_t spi, int month, int day, int wday, i
 
 void display_draw_timer_badge(spi_device_handle_t spi, int mode, const char *text)
 {
-    // 100x19 キャンバス (x=114..213, y=2..20 — 録音赤丸 x=92..109 と サーバーアイコン x>=222 の間の空き領域)
+    // 80x19 キャンバス (x=114..193, y=2..20 — 録音赤丸 x=92..109 と カメラアイコン x=196..219 の間の空き領域)
     // mode: 0=非表示, 1=タイマー(シアン＋目覚まし時計アイコン), 2=ストップウォッチ(ライム＋ストップウォッチアイコン),
     //       3=アラーム/お知らせ予約(ゴールド＋目覚まし時計アイコン)
-    const int cw = 100, ch = 19;
+    const int cw = 80, ch = 19;
     lcd_lock();
     memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
 
@@ -1570,6 +1572,43 @@ void display_draw_timer_badge(spi_device_handle_t spi, int mode, const char *tex
     }
 
     spi_blit(spi, 114, 2, cw, ch, s_think_eye_canvas);
+    lcd_unlock();
+}
+
+static void display_draw_camera_icon_internal(spi_device_handle_t spi, int status)
+{
+    // 24x22 キャンバス (x=196..219, y=0..21 — サーバーアイコン x=222..245 のすぐ左隣!)
+    // status: 0=未使用(完全非表示), 1=顔認識中(シアン＋緑LED), 2=高速ゲーム/視覚スナップ(白枠＋シアンレンズ＋赤LIVE LED)
+    const int cw = 24, ch = 22;
+    s_cam_icon_status = status;
+    memset(s_think_eye_canvas, 0, (size_t)(cw * ch) * 2);
+
+    if (status > 0) {
+        uint16_t c_body = to_be565(status == 2 ? COLOR_WHITE : 0xAD55);
+        uint16_t c_fill = to_be565(status == 2 ? 0x0250 : 0x18E3);
+        uint16_t c_lens = to_be565(0x07FF); // 明るいシアンレンズ
+        uint16_t c_led  = to_be565(status == 2 ? 0xF800 : COLOR_LIME); // 高速/撮影=赤LIVE, 顔認識=緑
+        uint16_t c_wht  = to_be565(COLOR_WHITE);
+
+        // カメラ上部のファインダー突起
+        canvas_rect(s_think_eye_canvas, cw, ch, 8, 4, 8, 2, c_body);
+        // カメラ本体 (x=2..21, y=6..18)
+        canvas_rect(s_think_eye_canvas, cw, ch, 2, 6, 20, 13, c_body);
+        canvas_rect(s_think_eye_canvas, cw, ch, 4, 8, 16, 9, c_fill);
+        // レンズ (中央) + ハイライト
+        canvas_circle(s_think_eye_canvas, cw, ch, 12, 12, 4, c_lens);
+        canvas_circle(s_think_eye_canvas, cw, ch, 12, 12, 2, c_fill);
+        canvas_px(s_think_eye_canvas, cw, ch, 11, 11, c_wht);
+        // 稼働中インジケータ LED (本体右上)
+        canvas_rect(s_think_eye_canvas, cw, ch, 17, 8, 2, 2, c_led);
+    }
+    spi_blit(spi, 196, 0, cw, ch, s_think_eye_canvas);
+}
+
+void display_draw_camera_icon(spi_device_handle_t spi, int status)
+{
+    lcd_lock();
+    display_draw_camera_icon_internal(spi, status);
     lcd_unlock();
 }
 
@@ -3645,6 +3684,9 @@ void display_draw_scene(spi_device_handle_t spi, display_scene_t scene, int64_t 
         render_sky_strip(scene, sy, 14, now_ms);
         spi_blit(spi, 0, sy, 218, 14, s_think_eye_canvas);
     }
+    if (s_cam_icon_status > 0) {
+        display_draw_camera_icon_internal(spi, s_cam_icon_status);
+    }
 
     // 左右マージン (常に吹き出しの上 y=56..167 のみ、ミーボの手アイコン表示中は右マージン保護!)
     render_side_margin(spi, scene, true, now_ms, draw_bottom);
@@ -3798,6 +3840,9 @@ void display_clear_scene(spi_device_handle_t spi)
         display_draw_mouth(spi, false);
     }
     display_draw_clock_internal(spi);
+    if (s_cam_icon_status > 0) {
+        display_draw_camera_icon_internal(spi, s_cam_icon_status);
+    }
     lcd_unlock();
 }
 

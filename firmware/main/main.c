@@ -403,6 +403,7 @@ static void robot_main_task(void *pvParameters)
     int   last_mouth_open = -1;
     int   smooth_mouth = 0;
     int   last_srv_mode = -1;
+    int   last_cam_status = 0;
     bool  srv_ever_connected = false;
     bool  srv_was_connected  = false;
     int64_t srv_disc_since_ms = 0;
@@ -845,6 +846,13 @@ static void robot_main_task(void *pvParameters)
                 display_draw_server_icon(lcd_spi, cur_srv_mode);
             }
 
+            // カメラ使用中ステータスアイコン (サーバーアイコンの左隣: 実際にカメラ撮影している間だけ表示!)
+            int cur_cam_status = is_sleeping ? 0 : realtime_get_camera_status();
+            if (cur_cam_status != last_cam_status) {
+                last_cam_status = cur_cam_status;
+                display_draw_camera_icon(lcd_spi, cur_cam_status);
+            }
+
             // サーバー接続完了・切断・再接続完了のオフライン内蔵音声＆吹き出し通知
             bool cur_srv_conn = realtime_is_connected();
             if (cur_srv_conn) {
@@ -909,6 +917,7 @@ static void robot_main_task(void *pvParameters)
                     draw_current_clock(lcd_spi);
                     display_draw_server_icon(lcd_spi, 0);
                     last_srv_mode = 0;
+                    last_cam_status = 0;
                     display_draw_wifi_icon(lcd_spi, wifi_is_connected() ? 2 : 0, 0);
                     display_draw_battery_icon(lcd_spi, last_bat_pct, last_bat_chg, last_bat_vbus, last_bat_pres);
 
@@ -1487,6 +1496,7 @@ static void robot_main_task(void *pvParameters)
         bool touched = s_filt_touched;
 
         if (settings_is_open()) {
+            last_cam_status = 0;
             settings_handle_touch(lcd_spi, tx, ty, touched, was_touched);
             was_touched = touched;
             vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
