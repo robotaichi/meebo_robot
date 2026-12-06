@@ -1123,6 +1123,28 @@ git checkout <タグ名>
   - v5.14 へ戻す: `git checkout release/v5.14-singing-notes-websearch-anim-and-ikimono-fix`
   - v5.13.2 へ戻す: `git checkout release/v5.13.2-disconnect-balloon-fix`
 
+### [Release v5.15] 2026-12-06 20:44 — ニュース詳細キャスター原稿モード・いきものがかり2曲の実音源採譜修正・ジングルベル冒頭の固まり解消
+- **Git タグ**: `release/v5.15-news-anchor-mode-accurate-ikimono-and-smooth-start`
+- **変更ファイル**:
+  - `server/web_search.py`, `server/llm.py`, `server/main.py`:
+    - **ニュース詳細・キャスター原稿モード (`mode="news_detail"`)** を追加：
+      - 「ニュースを詳細に」「詳しく教えて」「まとめて読んで」、およびニュース直後の「もっと詳しく」追質問を自動判定し、上位トピックの深掘りスニペットまで並列取得
+      - 「インターネットで詳しく調べてみるね！」＋専用アニメーション表示後、アナウンサー原稿のように「ミーボニュースの時間だよ！」から分かりやすく順序立てて 3〜5 文（最大約 240 文字）で要約しつつ、棒読みにせずミーボらしい可愛さを残して読み上げ
+  - `server/singer.py`:
+    - **いきものがかり2曲（「ありがとう」「気まぐれロマンティック」）を実音源ボーカル YIN 解析＋オルゴール／カバー二重照合で実測採譜へ全面修正**：
+      - 「気まぐれロマンティック」（原曲 D major / BPM 164）: 「ダーリンダーリン（`A4→D5→C#5→D5→A4`）」から「心の扉を壊してよ」「大切なことは目を見て言って」「あなたとならばこの街を抜け出せる」「今すぐ連れ出して（`Gm` の `Bb4`）」まで実測一致
+      - 「ありがとう」（原曲 C major / BPM 102）: 「つながれた右手は 誰よりも優しく ほらこの声を受け止めてる 眩しい朝に苦笑いしてさ あなたが窓を開ける」を実測採譜で再現
+  - `server/main.py`, `firmware/main/realtime.c`:
+    - **ジングルベル冒頭「はしれそりよ」の固まり解消**: `send_pcm_stream()` の初期バーストを `72KB / 4ms`（250フレーム/秒の過負荷）から `16KB / 6ms → 14ms` へ最適化し、CoreS3 の LAN プリバッファも `8KB → 4KB`（85ms）へ短縮して曲頭から滑らかに再生・スクロール開始するよう改善
+- **検証結果**:
+  - ニュース詳細モード判定 6/6 件＆実検索＋キャスター原稿生成（「ミーボニュースの時間だよ！」〜141文字）テスト通過
+  - いきものがかり2曲＆ジングルベルの拍数厳密一致・VOICEVOX 合成テスト通過
+  - ESP-IDF v5.2.3 クリーンビルド・CoreS3 (`/dev/ttyACM0`) フラッシュ・サーバー再起動・`core_s3_connected: true` 確認
+- **ロールバック方法**:
+  - v5.15 へ戻す: `git checkout release/v5.15-news-anchor-mode-accurate-ikimono-and-smooth-start`
+  - v5.14 へ戻す: `git checkout release/v5.14-singing-notes-websearch-anim-and-ikimono-fix`
+
+
 
 
 

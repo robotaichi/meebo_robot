@@ -36,6 +36,8 @@ _client_lock = threading.Lock()
 _http_client: Optional[httpx.Client] = None
 _cache_lock = threading.Lock()
 _cache: dict[tuple[str, str], tuple[float, str]] = {}
+_last_news_headlines: list[str] = []
+_last_news_ts: float = 0.0
 
 _HEADERS = {
     "User-Agent": (
@@ -80,6 +82,12 @@ _NEWS_KEYWORDS = (
     "トレンド", "話題の出来事", "最近あった", "世の中", "何が起きて",
 )
 
+_DETAIL_KEYWORDS = (
+    "詳細", "しょうさい", "詳しく", "くわしく", "じっくり", "しっかり",
+    "まとめて", "原稿", "アナウンサー", "キャスター", "読み上げ", "ニュース番組",
+    "長めに", "もっと教えて", "もっと詳しく", "どういうこと", "内容を教えて",
+)
+
 _LATEST_INFO_KEYWORDS = (
     "映画", "公開日", "公開中", "公開予定", "上映", "ロードショー", "劇場版",
     "新作", "最新作", "最新情報", "最新", "発売", "発売日", "新曲", "新アルバム",
@@ -101,14 +109,28 @@ _KNOWLEDGE_PATTERNS = (
 )
 
 
-def should_search(user_text: str) -> Optional[str]:
+def _recent_had_news(recent_history: list | None) -> bool:
+    if (time.time() - _last_news_ts) <= 180.0 and _last_news_headlines:
+        if not recent_history:
+            return True
+        tail = " ".join(str(m.get("content", "")) for m in recent_history[-4:])
+        if any(k in tail for k in ("ニュース", "利上げ", "速報", "報道", "発表", "出没", "事件", "記事", "調べ")):
+            return True
+    if not recent_history:
+        return False
+    tail_u = " ".join(str(m.get("content", "")) for m in recent_history[-3:])
+    return any(k in tail_u for k in ("ニュース", "速報", "最新ニュース", "今日のニュース"))
+
+
+def should_search(user_text: str, recent_history: list | None = None) -> Optional[str]:
     """
     発話がネット検索を必要とするか判定する。
     戻り値:
-      - "news": 最新ニュース検索
-      - "web":  最新情報・映画公開・発売・一般Web検索
-      - "wiki": 人物・用語・作品などの知識検索 (+ Bing Web 併用)
-      - None:   通常の雑談・ローカル情報（検索不要）
+      - "news_detail": アナウンサー原稿風のニュース詳細要約検索
+      - "news":        最新ニュース検索
+      - "web":         最新情報・映画公開・発売・一般Web検索
+      - "wiki":        人物・用語・作品などの知識検索 (+ Bing Web 併用)
+      - None:          通常の雑談・ローカル情報（検索不要）
     """
     raw = (user_text or "").strip()
     if not raw:
@@ -117,10 +139,15 @@ def should_search(user_text: str) -> Optional[str]:
     low = compact.lower()
 
     explicit = any(k in low for k in _EXPLICIT_SEARCH_KEYWORDS)
+    wants_detail = any(k in compact for k in _DETAIL_KEYWORDS)
 
-    # ニュース系は最優先
+    # ニュース系は最優先（詳細指定があればキャスター原稿モード）
     if any(k in low for k in _NEWS_KEYWORDS):
-        return "news"
+        return "news_detail" if wants_detail else "news"
+
+    # 直前がニュース話題で「もっと詳しく」「詳細に教えて」等の追質問が来た場合
+    if wants_detail and _recent_had_news(recent_history):
+        return "news_detail"
 
     if not explicit:
         # 短すぎる相槌・挨拶・ローカル本体操作は検索しない
@@ -179,7 +206,7 @@ def _build_search_query(user_text: str, mode: str) -> str:
     q = re.sub(r"^(?:ねえ|なあ|ちょっと|あの|えっと|ミーボ|みーぼ)[、,\s　]*", "", q)
     # 末尾の依頼・疑問フレーズ除去
     q = re.sub(
-        r"(?:を)?(?:ネットで|ウェブで|webで|ちょっと)?(?:調べてみて|調べて|しらべてみて|しらべて|検索して|ググって|教えて(?:ください|くれ|ね|よ)?|知ってる|しってる|かな|ですか|でしょうか|なの|ってなに|って何|ってだれ|って誰|とは)[？?！!。]*$",
+        r"(?:を)?(?:ネットで|ウェブで|webで|ちょっと)?(?:調べてみて|調べて|しらべてみて|しらべて|検索して|ググって|読み上げて|読んで|要約して|話して|伝えて|聞かせて|教えて(?:ください|くれ|ね|よ)?|知ってる|しってる|かな|ですか|でしょうか|なの|ってなに|って何|ってだれ|って誰|とは)[？?！!。]*$",
         "",
         q,
         flags=re.IGNORECASE,
@@ -188,14 +215,22 @@ def _build_search_query(user_text: str, mode: str) -> str:
     q = re.sub(r"[？?！!。、,「」『』]", " ", q)
     q = re.sub(r"\s+", " ", q).strip()
 
-    if mode == "news":
-        # 汎用「今日の最新ニュース教えて」等なら空文字扱いにして Yahoo! + Google トップニュース取得
+    if mode in ("news", "news_detail"):
+        # 汎用「今日の最新ニュースを詳細に教えて」等なら空文字扱いにしてトップニュース＋深掘り取得
         core = re.sub(
-            r"(?:(?:今日|きょう|最新|いま|今|最近|話題|トップ|国内|日本)(?:の)?)*(?:ニュース|にゅーす|速報|トレンド|出来事)",
+            r"(?:(?:今日|きょう|最新|いま|今|最近|話題|トップ|国内|日本|それ|その|さっき|今の)(?:の)?)*"
+            r"(?:ニュース|にゅーす|速報|トレンド|出来事|記事)?(?:を|について|の)?",
             "",
             q,
+            count=1,
         ).strip()
-        core = re.sub(r"^(?:の|について)+|(?:の|について)+$", "", core).strip()
+        core = re.sub(
+            r"(?:詳細|しょうさい|詳しく|くわしく|じっくり|しっかり|まとめて|原稿|アナウンサー|キャスター|読み上げ|ニュース番組|長め|もっと|みたい)(?:に|で|して|って|みたいに|ふうに|風に)?",
+            "",
+            core,
+        ).strip()
+        core = re.sub(r"(?:ニュース|にゅーす|速報|トレンド|出来事|記事)", "", core).strip()
+        core = re.sub(r"^(?:の|を|について|それ|その)+|(?:の|を|について|って)+$", "", core).strip()
         return core
 
     # 先頭の「今話題の」「最近人気の」などの曖昧修飾語を整理して検索精度アップ
@@ -310,6 +345,9 @@ def _fetch_wikipedia_ja(query: str) -> list[dict]:
 def _format_results(query: str, mode: str, items: list[dict], max_items: int = 5) -> str:
     if not items:
         return ""
+    is_detail = (mode == "news_detail")
+    max_line_len = 220 if is_detail else 155
+    max_total = 1050 if is_detail else 640
     seen: set[str] = set()
     lines: list[str] = []
     total_chars = 0
@@ -325,28 +363,57 @@ def _format_results(query: str, mode: str, items: list[dict], max_items: int = 5
             line = f"- {date_tag}{title}: {snippet}"
         else:
             line = f"- {date_tag}{title}"
-        if len(line) > 155:
-            line = line[:154] + "…"
+        if len(line) > max_line_len:
+            line = line[: max_line_len - 1] + "…"
         lines.append(line)
         total_chars += len(line)
-        if len(lines) >= max_items or total_chars >= 640:
+        if len(lines) >= max_items or total_chars >= max_total:
             break
 
     if not lines:
         return ""
     label = f"検索キーワード「{query}」" if query else "今日の国内最新ニュース"
+    if is_detail:
+        return (
+            f"# 最新のネット検索結果【ニュース詳細・キャスター原稿モード】（{label}・以下の正確な事実をニュース番組のアナウンサー原稿のように分かりやすく構成し、ミーボらしく可愛く読み上げること）\n"
+            + "\n".join(lines)
+        )
     return (
         f"# 最新のネット検索結果（{label}・必ずこの検索結果の事実を優先して答えること）\n"
         + "\n".join(lines)
     )
 
 
-def search_for_context(user_text: str) -> str:
+def _fetch_bing_web_deep(query: str, limit: int = 3) -> list[dict]:
+    """ニュース詳細モード用: より長いスニペット (最大190文字) を取得する。"""
+    if not query:
+        return []
+    items = []
+    try:
+        r = _get_client().get(
+            "https://www.bing.com/search",
+            params={"q": query, "format": "rss", "setlang": "ja", "cc": "JP"},
+        )
+        if r.status_code != 200 or "<item>" not in r.text:
+            return []
+        root = ET.fromstring(r.text)
+        for it in root.findall(".//item")[:limit]:
+            title = _clean_html(it.findtext("title") or "")
+            desc = _clean_html(it.findtext("description") or "")
+            if title or desc:
+                items.append({"source": "Web詳細", "date": "", "title": title, "snippet": desc[:190]})
+    except Exception as e:
+        log.debug(f"Bing Web deep RSS failed ({query!r}): {e}")
+    return items
+
+
+def search_for_context(user_text: str, recent_history: list | None = None) -> str:
     """
     発話に応じて必要なネット検索を並列実行し、LLM プロンプト注入用の文字列を返す。
     検索不要または結果なしの場合は空文字列を返す。
     """
-    mode = should_search(user_text)
+    global _last_news_headlines, _last_news_ts
+    mode = should_search(user_text, recent_history)
     if not mode:
         return ""
 
@@ -366,6 +433,11 @@ def search_for_context(user_text: str) -> str:
             tasks = [(_fetch_yahoo_news_top, (4,)), (_fetch_google_news, ("", 4))]
         else:
             tasks = [(_fetch_google_news, (query, 4)), (_fetch_bing_web, (f"{query} ニュース", 3))]
+    elif mode == "news_detail":
+        if not query:
+            tasks = [(_fetch_yahoo_news_top, (4,)), (_fetch_google_news, ("", 4))]
+        else:
+            tasks = [(_fetch_google_news, (query, 4)), (_fetch_bing_web_deep, (f"{query} ニュース 詳細", 4))]
     elif mode == "wiki":
         tasks = [(_fetch_wikipedia_ja, (query,)), (_fetch_bing_web, (query, 3))]
     else:
@@ -392,7 +464,36 @@ def search_for_context(user_text: str) -> str:
             if k < len(lst):
                 merged.append(lst[k])
 
-    formatted = _format_results(query, mode, merged, max_items=5)
+    # ニュース系は直近見出しを記憶（「もっと詳しく」追質問やトップニュース深掘り用）
+    if mode in ("news", "news_detail") and merged:
+        _last_news_headlines = [it["title"] for it in merged[:4] if it.get("title")]
+        _last_news_ts = now
+
+    # news_detail で汎用トップニュースの場合は、上位2トピックの詳細スニペットを並列で追加取得！
+    if mode == "news_detail" and not query and merged:
+        top_queries = []
+        for it in merged:
+            t = re.sub(r"\s*[-|｜]\s*[^-|｜]{2,20}$", "", it.get("title") or "").strip()
+            if t and t not in top_queries:
+                top_queries.append(t[:32])
+            if len(top_queries) >= 2:
+                break
+        if top_queries:
+            detail_items: list[dict] = []
+            try:
+                with ThreadPoolExecutor(max_workers=len(top_queries)) as pool:
+                    futs = [pool.submit(_fetch_bing_web_deep, tq, 2) for tq in top_queries]
+                    for fut in as_completed(futs, timeout=2.2):
+                        try:
+                            detail_items.extend(fut.result() or [])
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            # 詳細スニペット付きを先頭寄りに混ぜてキャスター原稿の情報量を大幅アップ
+            merged = detail_items[:4] + merged
+
+    formatted = _format_results(query, mode, merged, max_items=6 if mode == "news_detail" else 5)
     ms = int((time.perf_counter() - t0) * 1000)
     log.info(f"Web search ({mode}: {query!r}) -> {len(merged)} raw items in {ms}ms")
 

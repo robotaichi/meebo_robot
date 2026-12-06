@@ -88,13 +88,14 @@ class MeeboHub:
 
     async def send_pcm_stream(self, pcm: bytes):
         """PCM を小チャンクに分割して WebSocket でストリーミング配信する。
-        先頭 72KB (1.5秒分) は即再生のため高速バーストし、その後は 12ms/chunk (~85KB/s) で
-        ペーシングすることで、長時間の歌やセリフでも CoreS3 リングバッファ溢れ (終盤早口化) を完全に防ぐ。
+        先頭 16KB (0.33秒分) のみ 6ms/chunk で素早くプリバッファを満たし、その後は 14ms/chunk (~73KB/s) で
+        穏やかにペーシングすることで、曲頭（「はしれそりよ」等）のTCP/PSRAM/LCD競合による固まりを防止しつつ
+        長時間の歌でもリングバッファ溢れ・途切れゼロを両立する。
         """
         if not self.ws or not pcm:
             return
         bps = config.TTS_SAMPLE_RATE * 2
-        burst_limit = int(bps * 1.5)  # 72KB @ 24kHz
+        burst_limit = 16384  # 16KB (~0.33s @ 24kHz) — CoreS3 LAN prebuf(4KB)を即満たしつつ過負荷ゼロ
         log.info(f"Streaming {len(pcm)}B PCM ({len(pcm)/bps:.2f}s @ {config.TTS_SAMPLE_RATE}Hz) in {PCM_STREAM_CHUNK}B chunks")
         for offset in range(0, len(pcm), PCM_STREAM_CHUNK):
             chunk = pcm[offset : offset + PCM_STREAM_CHUNK]
@@ -102,7 +103,7 @@ class MeeboHub:
                 if not self.ws:
                     return
                 await self.ws.send_bytes(bytes([PKT_AUDIO_DOWN]) + chunk)
-            await asyncio.sleep(0.004 if offset < burst_limit else 0.012)
+            await asyncio.sleep(0.006 if offset < burst_limit else 0.014)
 
     async def cancel_speaking(self):
         if self.speaking_task and not self.speaking_task.done():
@@ -660,32 +661,42 @@ class MeeboHub:
 
                 # 知らない情報・映画公開情報・最新ニュースなどは「インターネットで調べてみるね！」と一言伝えて
                 # 専用アニメーションを表示しつつ、裏で並列ネット検索を実行してコンテキストに注入する
-                if web_search.should_search(transcript):
-                    search_task = asyncio.create_task(asyncio.to_thread(web_search.search_for_context, transcript))
-                    cue_text = "インターネットで調べてみるね！"
+                ws_mode = web_search.should_search(transcript, recent)
+                if ws_mode:
+                    search_task = asyncio.create_task(
+                        asyncio.to_thread(web_search.search_for_context, transcript, recent)
+                    )
+                    cue_text = (
+                        "インターネットで詳しく調べてみるね！"
+                        if ws_mode == "news_detail"
+                        else "インターネットで調べてみるね！"
+                    )
                     cue_pcm = await asyncio.to_thread(tts.synthesize_pcm16, cue_text, True)
                     cue_t0 = time.perf_counter()
                     cue_dur_s = (len(cue_pcm) / (config.TTS_SAMPLE_RATE * 2)) if cue_pcm else 0.0
                     await self.send_json({
                         "type": "web_search",
-                        "text": "ネットでしらべてるよ...",
+                        "text": "ニュースを調査中..." if ws_mode == "news_detail" else "ネットでしらべてるよ...",
                         "sample_rate": config.TTS_SAMPLE_RATE,
                     })
                     if cue_pcm:
                         await self.send_pcm_stream(cue_pcm)
                         await self.send_json({"type": "web_search_audio_end"})
                     try:
-                        web_ctx = await asyncio.wait_for(search_task, timeout=3.8)
+                        web_ctx = await asyncio.wait_for(
+                            search_task,
+                            timeout=5.2 if ws_mode == "news_detail" else 3.8,
+                        )
                         if web_ctx:
                             live_ctx = live_ctx + "\n\n" + web_ctx
                     except asyncio.TimeoutError:
-                        log.warning("Web search timed out (>3.8s), proceeding with local context")
+                        log.warning("Web search timed out, proceeding with local context")
                     except Exception as e:
                         log.warning(f"Web search failed: {e}")
                     # キャッシュヒット等で検索が超高速完了しても「調べてみるね！」が途中で切れないよう保護
                     rem_cue = (cue_dur_s + 0.12) - (time.perf_counter() - cue_t0)
                     if rem_cue > 0.05:
-                        await asyncio.sleep(min(rem_cue, 2.0))
+                        await asyncio.sleep(min(rem_cue, 2.2))
 
                 # LLM ストリーミング + 文ごとの即 TTS 合成パイプライン
                 t_llm = time.perf_counter()
