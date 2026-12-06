@@ -6,6 +6,7 @@
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <math.h>
 #include <string.h>
 
 static const char *TAG = "servo";
@@ -47,6 +48,13 @@ static const servo_step_t *s_seq = NULL;
 static int     s_seq_len = 0;
 static int     s_seq_idx = 0;
 static int64_t s_seq_next_ms = 0;
+
+// 連続・低速パン/チルト見渡しスイープ状態 (断続ゼロの滑らか正弦曲線)
+static bool    s_sweep_active = false;
+static int64_t s_sweep_start_ms = 0;
+static int64_t s_sweep_last_ms = 0;
+#define SERVO_SWEEP_DURATION_MS  5600
+#define SERVO_SWEEP_STEP_MS      70
 
 static uint8_t scs_checksum(const uint8_t *pkt, size_t len)
 {
@@ -109,27 +117,6 @@ static bool scs_read_word(uint8_t id, uint8_t reg, uint16_t *out_val)
         if (rx[i] == 0xFF && rx[i + 1] == 0xFF && rx[i + 2] == id && rx[i + 3] == 0x04) {
             if (scs_checksum(&rx[i], 8) == rx[i + 7]) {
                 *out_val = (uint16_t)(((uint16_t)rx[i + 5] << 8) | rx[i + 6]);
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-static bool scs_read_byte(uint8_t id, uint8_t reg, uint8_t *out_val)
-{
-    uint8_t pkt[8] = { 0xFF, 0xFF, id, 0x04, SCS_INST_READ, reg, 0x01, 0x00 };
-    pkt[7] = scs_checksum(pkt, sizeof(pkt));
-    scs_send_packet(pkt, sizeof(pkt));
-
-    uint8_t rx[32];
-    int n = uart_read_bytes(SERVO_UART_PORT, rx, sizeof(rx), pdMS_TO_TICKS(12));
-    if (n < 7) return false;
-    int start = (n >= 8 && memcmp(rx, pkt, 8) == 0) ? 8 : 0;
-    for (int i = start; i <= n - 7; i++) {
-        if (rx[i] == 0xFF && rx[i + 1] == 0xFF && rx[i + 2] == id && rx[i + 3] == 0x03) {
-            if (scs_checksum(&rx[i], 7) == rx[i + 6]) {
-                *out_val = rx[i + 5];
                 return true;
             }
         }
@@ -328,6 +315,7 @@ void servo_center(uint16_t time_ms)
     if (!s_uart_ready) return;
     s_seq = NULL;
     s_seq_len = 0;
+    s_sweep_active = false;
     servo_move_abs_clamped(s_pan_center, s_tilt_center, time_ms);
     ESP_LOGI(TAG, "Servo -> CENTER (%u, %u) in %ums", (unsigned)s_pan_center, (unsigned)s_tilt_center, (unsigned)time_ms);
 }
@@ -337,6 +325,7 @@ void servo_look_dir(int dir, int role)
     if (!s_uart_ready) return;
     s_seq = NULL;
     s_seq_len = 0;
+    s_sweep_active = false;
     if (dir < 1 || dir > 4) {
         servo_center(320);
         return;
@@ -366,14 +355,8 @@ void servo_run_action(servo_action_t act)
     if (!s_uart_ready || s_sleep_posed) return;
     s_seq = NULL;
     s_seq_len = 0;
+    s_sweep_active = false;
 
-    static const servo_step_t k_look_around[] = {
-        { +195,  +20, 520, 680 }, // 左を見る
-        { +110, +105, 480, 620 }, // 左上を見上げる
-        { -195,  +20, 720, 680 }, // 右へぐるっと見渡す
-        { -110, +105, 480, 620 }, // 右上を見上げる
-        {    0,    0, 520, 200 }, // 正面へ戻る
-    };
     static const servo_step_t k_nod[] = {
         { 0, -38, 190, 220 },
         { 0, +42, 190, 220 },
@@ -408,9 +391,12 @@ void servo_run_action(servo_action_t act)
             ESP_LOGI(TAG, "Servo action RIGHT -> pan=%u tilt=%u", (unsigned)s_cur_pan, (unsigned)s_cur_tilt);
             return;
         case SERVO_ACT_LOOK_AROUND:
-            s_seq = k_look_around;
-            s_seq_len = (int)(sizeof(k_look_around) / sizeof(k_look_around[0]));
-            break;
+            // 途切れゼロでゆっくり左→正面→右→正面へ連続スイープ (5.6秒)
+            s_sweep_active = true;
+            s_sweep_start_ms = 0;
+            s_sweep_last_ms = 0;
+            ESP_LOGI(TAG, "Servo action LOOK_AROUND (continuous smooth sweep %dms)", SERVO_SWEEP_DURATION_MS);
+            return;
         case SERVO_ACT_NOD:
             s_seq = k_nod;
             s_seq_len = (int)(sizeof(k_nod) / sizeof(k_nod[0]));
@@ -429,7 +415,7 @@ void servo_run_action(servo_action_t act)
 
 void servo_track_delta(int dp, int dt, uint16_t time_ms)
 {
-    if (!s_uart_ready || s_sleep_posed || s_seq != NULL) return;
+    if (!s_uart_ready || s_sleep_posed || s_seq != NULL || s_sweep_active) return;
     if (dp > -4 && dp < 4 && dt > -4 && dt < 4) return;
 #if SERVO_PAN_INVERT
     dp = -dp;
@@ -458,6 +444,32 @@ void servo_track_delta(int dp, int dt, uint16_t time_ms)
 
 void servo_tick(int64_t now_ms)
 {
+    if (s_sweep_active) {
+        if (s_sweep_start_ms == 0) {
+            s_sweep_start_ms = now_ms;
+            s_sweep_last_ms = 0;
+        }
+        int64_t elapsed = now_ms - s_sweep_start_ms;
+        if (elapsed >= SERVO_SWEEP_DURATION_MS) {
+            s_sweep_active = false;
+            servo_move_offset(0, 0, 260);
+            return;
+        }
+        if (s_sweep_last_ms == 0 || (now_ms - s_sweep_last_ms) >= SERVO_SWEEP_STEP_MS) {
+            s_sweep_last_ms = now_ms;
+            float u = (float)elapsed / (float)SERVO_SWEEP_DURATION_MS;
+            // 3次イージング位相: 始点・折り返し・終点がすべて速度ゼロで連続接続 (途切れ感ゼロ!)
+            float ease = u * u * (3.0f - 2.0f * u);
+            float phi  = 2.0f * (float)M_PI * ease;
+            int d_pan  = (int)lroundf(215.0f * sinf(phi));
+            // 左右を見渡しながら少しだけ興味津々に上方向へ視線を泳がせる連続チルト曲線
+            int d_tilt = (int)lroundf(42.0f * sinf((float)M_PI * u) + 28.0f * (0.5f - 0.5f * cosf(2.0f * phi)));
+            // 移動時間 120ms > 更新間隔 70ms でオーバーラップさせ、常に止まらず滑らかに連続移動
+            servo_move_offset(d_pan, d_tilt, 120);
+        }
+        return;
+    }
+
     if (!s_seq || s_seq_idx >= s_seq_len) {
         s_seq = NULL;
         return;
@@ -478,6 +490,7 @@ void servo_set_sleep_pose(bool sleeping)
     s_sleep_posed = sleeping;
     s_seq = NULL;
     s_seq_len = 0;
+    s_sweep_active = false;
     if (sleeping) {
         servo_move_offset(0, -40, 500);
         vTaskDelay(pdMS_TO_TICKS(520));

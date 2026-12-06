@@ -1363,6 +1363,20 @@ git checkout <タグ名>
   - v6.5.3 へ戻す: `git checkout release/v6.5.3-servo-auto-return-and-pose-lock`
   - v6.5.2 へ戻す: `git checkout release/v6.5.2-scs0009-us-ack-delay-verified`
 
+### [Release v6.5.4] 2026-12-06 23:01 — 「あたりを見渡す」の超滑らか連続パノラマスイープ化
+- **Git タグ**: `release/v6.5.4-smooth-continuous-look-around-sweep`
+- **変更内容**:
+  - `firmware/main/servo.c`:
+    - 従来の 5ステップ断続移動を廃止し、3次イージング正弦曲線 (`5.6秒`、70ms 間隔で `120ms` オーバーラップ補間送信) により、始点→左端→正面通過→右端→正面復帰まで一度も停止せずゆっくり連続的に見渡すパノラマスイープへ刷新。
+    - 左右スキャンと同期してチルト軸も興味津々にわずかに上下へ波打つ自然な視線動きを追加。
+    - 未使用の診断関数 `scs_read_byte` を整理して警告ゼロ化。
+  - `server/main.py`: `look_around` 中の顔追尾一時停止ホールドを `7.0秒` に延長してスイープ途中の干渉を防止。
+- **検証結果**:
+  - ESP-IDF v5.2.3 警告ゼロビルド (`0x1755e0`)、CoreS3 (`/dev/ttyACM0`) フラッシュ、サーバー v6.5.4 再起動＆`core_s3_connected: true` 確認。
+- **ロールバック方法**:
+  - v6.5.4 へ戻す: `git checkout release/v6.5.4-smooth-continuous-look-around-sweep`
+  - v6.5.3 へ戻す: `git checkout release/v6.5.3-servo-auto-return-and-pose-lock`
+
 
 
 

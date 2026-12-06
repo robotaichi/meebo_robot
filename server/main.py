@@ -657,8 +657,9 @@ class MeeboHub:
                     if s_act == "lock_current":
                         self._servo_manual_until = time.time() + 1.0
                     else:
-                        self._servo_manual_until = time.time() + (s_auto_ret + 2.0 if s_auto_ret > 0 else 6.0)
-                        self._track_centered = (s_act == "center")
+                        hold_sec = 7.0 if s_act == "look_around" else (s_auto_ret + 2.0 if s_auto_ret > 0 else 5.0)
+                        self._servo_manual_until = time.time() + hold_sec
+                        self._track_centered = (s_act in ("center", "look_around", "nod", "shake"))
                         await self.send_json({"type": "servo_cmd", "action": s_act})
                     if s_auto_ret > 0 and not s_lock:
                         self.schedule_servo_auto_return(s_auto_ret)
