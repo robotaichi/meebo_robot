@@ -394,6 +394,7 @@ static void robot_main_task(void *pvParameters)
     bool  srv_ever_connected = false;
     bool  srv_was_connected  = false;
     int64_t srv_disc_since_ms = 0;
+    bool  offline_chime_active = false;
     int64_t last_clock_min = -2;
     int64_t last_bat_poll_ms = 0;
     int64_t last_pwr_poll_ms = 0;
@@ -428,6 +429,44 @@ static void robot_main_task(void *pvParameters)
                 settings_close(lcd_spi);
             }
             system_voice_play_shutdown(lcd_spi);
+        }
+
+        // ── 設定パネルからの手動再接続要求 (1=サーバー/未接続時Wi-Fiも, 2=Wi-Fi強制再接続) ──
+        int reconn_req = settings_consume_reconnect_request();
+        if (reconn_req != 0) {
+            if (settings_is_open()) {
+                settings_close(lcd_spi);
+            }
+            realtime_abort_playback();
+            g_state = ROBOT_STATE_IDLE;
+            g_lip_sync_active = false;
+            g_happy_emotion = false;
+            g_mood = DISPLAY_MOOD_NORMAL;
+            g_mood_until_ms = 0;
+            g_scene = DISPLAY_SCENE_NONE;
+            g_scene_until_ms = 0;
+            g_response_text[0] = '\0';
+            speech_scroll_pos = 0.0f;
+            last_speech_scroll_px = -1;
+            offline_chime_active = false;
+            blue_caption_reset();
+            srv_was_connected = false;
+            srv_disc_since_ms = 0;
+            if (reconn_req == 2 || !wifi_is_connected()) {
+                display_draw_wifi_icon(lcd_spi, 1, 0);
+                display_draw_server_icon(lcd_spi, 0);
+                last_srv_mode = 0;
+                wifi_reconnect_force(1);
+                realtime_force_reconnect();
+                system_voice_play_wifi(lcd_spi, SYS_VOICE_WIFI_RECONNECTING, "Wi-Fi再接続中...");
+            } else {
+                display_draw_server_icon(lcd_spi, 0);
+                last_srv_mode = 0;
+                realtime_force_reconnect();
+                system_voice_play_wifi(lcd_spi, SYS_VOICE_SRV_CONNECTING, "サーバー接続中...");
+            }
+            vTaskDelay(pdMS_TO_TICKS(350));
+            display_draw_balloon(lcd_spi, NULL);
         }
 
         // ── マイク読み出し + 音量計算 ──
@@ -717,6 +756,7 @@ static void robot_main_task(void *pvParameters)
                     speech_scroll_pos = 0.0f;
                     last_speech_scroll_px = -1;
                     g_speaking_start_ms = now_ms;
+                    offline_chime_active = true;
                     g_state = ROBOT_STATE_THINKING_VOICEVOX;
                     realtime_play_chime(due.is_hourly);
                 }
@@ -766,7 +806,56 @@ static void robot_main_task(void *pvParameters)
                     }
                 }
             } else {
-                if (srv_was_connected) {
+                // 歌唱・発話・聞き取り・考え中などサーバー依存タスク実行中に切断されたら即中止してノーマル顔(待機)へ戻す!
+                if (!offline_chime_active && g_state != ROBOT_STATE_IDLE && g_state != ROBOT_STATE_ERROR) {
+                    ESP_LOGW(TAG, "Server disconnected during task (state=%d) -> resetting to normal IDLE face", (int)g_state);
+                    realtime_abort_playback();
+                    g_state = ROBOT_STATE_IDLE;
+                    g_lip_sync_active = false;
+                    g_happy_emotion = false;
+                    g_pending_sleep = false;
+                    g_mood = DISPLAY_MOOD_NORMAL;
+                    g_mood_until_ms = 0;
+                    g_scene = DISPLAY_SCENE_NONE;
+                    g_scene_until_ms = 0;
+                    g_janken_ui_active = false;
+                    g_response_text[0] = '\0';
+                    g_status_msg[0] = '\0';
+                    g_status_is_blue = false;
+                    last_status_shown[0] = '\0';
+                    last_status_is_blue = false;
+                    speech_scroll_pos = 0.0f;
+                    last_speech_scroll_px = -1;
+                    balloon_cleared = false;
+                    g_speaking_start_ms = 0;
+                    smooth_mouth = 0;
+                    last_mouth_open = -1;
+                    blinking = false;
+                    last_blink_ms = now_ms;
+                    blue_caption_reset();
+                    display_clear_thinking(lcd_spi);
+                    display_clear_listening(lcd_spi);
+                    display_clear_scene(lcd_spi);
+                    display_clear_janken_ui(lcd_spi);
+                    display_clear_janken_meebo_hand(lcd_spi);
+                    display_draw_rec_indicator(lcd_spi, false);
+                    display_draw_face_full(lcd_spi, 100);
+                    draw_current_clock(lcd_spi);
+                    display_draw_server_icon(lcd_spi, 0);
+                    last_srv_mode = 0;
+                    display_draw_wifi_icon(lcd_spi, wifi_is_connected() ? 2 : 0, 0);
+                    display_draw_battery_icon(lcd_spi, last_bat_pct, last_bat_chg, last_bat_vbus, last_bat_pres);
+
+                    if (srv_was_connected) {
+                        srv_was_connected = false;
+                        srv_disc_since_ms = 0;
+                        if (wifi_is_connected() && !is_sleeping) {
+                            system_voice_play_wifi(lcd_spi, SYS_VOICE_SRV_DISCONNECTED, "サーバー切断");
+                            vTaskDelay(pdMS_TO_TICKS(450));
+                            display_draw_balloon(lcd_spi, NULL);
+                        }
+                    }
+                } else if (srv_was_connected) {
                     if (srv_disc_since_ms == 0) {
                         srv_disc_since_ms = now_ms;
                     } else if ((now_ms - srv_disc_since_ms) >= 1500) {
@@ -1017,6 +1106,7 @@ static void robot_main_task(void *pvParameters)
                         display_draw_mouth(lcd_spi, false);
                     }
                     g_state = ROBOT_STATE_IDLE;
+                    offline_chime_active = false;
                     if (g_pending_sleep) {
                         g_pending_sleep = false;
                         settings_set_sleep(true);

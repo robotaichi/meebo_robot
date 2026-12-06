@@ -509,7 +509,13 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
         case WEBSOCKET_EVENT_DISCONNECTED:
             ESP_LOGW(TAG, "WebSocket disconnected (mode=%s)", s_using_remote ? "REMOTE" : "LAN");
             s_ws_connected = false;
+            if (s_stream_active && !s_stream_eos) {
+                s_stream_abort = true;
+            }
             s_stream_eos = true;
+            ring_clear(&s_up_ring);
+            ring_clear(&s_stream_up_ring);
+            s_up_speech_end_pending = false;
             break;
 
         case WEBSOCKET_EVENT_DATA:
@@ -560,7 +566,13 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
             ESP_LOGW(TAG, "WebSocket error event (mode=%s)", s_using_remote ? "REMOTE" : "LAN");
             if (!s_ws || !esp_websocket_client_is_connected(s_ws)) {
                 s_ws_connected = false;
+                if (s_stream_active && !s_stream_eos) {
+                    s_stream_abort = true;
+                }
                 s_stream_eos = true;
+                ring_clear(&s_up_ring);
+                ring_clear(&s_stream_up_ring);
+                s_up_speech_end_pending = false;
             }
             break;
 
@@ -1053,6 +1065,22 @@ void realtime_set_force_remote(bool force)
         s_reconnect_req = true;
         ESP_LOGI(TAG, "Force remote WSS toggled -> %d", force);
     }
+}
+
+void realtime_force_reconnect(void)
+{
+    s_reconnect_req = true;
+    ESP_LOGI(TAG, "Manual server reconnect requested");
+}
+
+void realtime_abort_playback(void)
+{
+    s_stream_abort = true;
+    s_stream_eos = true;
+    ring_clear(&s_spk_ring);
+    ring_clear(&s_up_ring);
+    ring_clear(&s_stream_up_ring);
+    s_up_speech_end_pending = false;
 }
 
 void realtime_speech_start(const char *trigger, const int16_t *preroll, size_t preroll_samples)

@@ -1062,6 +1062,30 @@ git checkout <タグ名>
   - v5.12 へ戻す: `git checkout release/v5.12-instant-stt-7songs-websearch-jingle-fix`
   - v5.11 へ戻す: `git checkout release/v5.11-smooth-blue-scroll-and-jingle-fix`
 
+### [Release v5.13] 2026-12-06 19:32 — 「ミーボ→二部」誤認識修正・設定画面2タブ角丸カード刷新＆手動再接続・ジングルベル伸ばし調整・サーバー切断時の待機顔即時復帰
+- **Git タグ**: `release/v5.13-refined-settings-reconnect-and-disconnect-reset`
+- **変更ファイル**:
+  - `server/stt_corrections.json`:
+    - 「ミーボ」が「二部 / 2部 / にぶ / ニボ / ミーボー / みーぼ」等へ誤認識される問題を修正（「第二部」「二部構成」「二部リーグ」「12部」など通常語は誤置換しない文脈ガード正規表現付き、部分認識の青字表示にも即時反映）
+  - `firmware/main/settings.h`, `firmware/main/settings.c`, `firmware/main/realtime.h`, `firmware/main/realtime.c`, `firmware/main/main.c`:
+    - **CoreS3 設定画面をモダンな2タブ角丸カード UI へ全面洗練**（追加 DRAM 消費 0 バイト）：
+      - 上部ヘッダーに大型ピルタブ「きほん」「つうしん」（接続状態ドット付き）と押しやすい「とじる」ボタンを配置（未接続時は自動で「つうしん」タブを開く親切設計）
+      - **「きほん」タブ**: 音量カード（押しやすい `- / +` ボタン＋太めの角丸スライダー）、自動会話カード＆おやすみカード（カード全体タップ対応＋iOS風角丸ピルトグルスイッチ）
+      - **「つうしん」タブ**: Wi-Fi SSID・サーバー接続のライブステータスカード（Wi-Fi行タップでWi-Fi強制再接続も可）＋大型 2×2 カード（**「今すぐ再接続」** / 「自動:LAN・外出:WSS」切替 / 「顔を登録」 / 「電源OFF」）
+    - **手動再接続機能 (`realtime_force_reconnect` / `settings_consume_reconnect_request`)**: 設定画面から 1 タップでサーバー再接続（Wi-Fi 未接続時や Wi-Fi 行タップ時は Wi-Fi も再接続）＋音声案内を実行
+    - **サーバー切断時の即時タスク中断＆ノーマル顔復帰 (`realtime_abort_playback` + `main.c`)**:
+      - 歌唱・発話・聞き取り・考え中などサーバー依存タスク中にサーバーが切断されたら、再生ストリームと吹き出しスクロール・演出・表情・じゃんけんUIを即座に中止・クリアし、通常の待機顔（`ROBOT_STATE_IDLE`）へ安全に復帰するよう修正（オフラインアラームのチャイムは保護）
+  - `server/singer.py`:
+    - **「ジングルベル」の伸ばし過多を改善**（BPM 164 / 全 128.0 拍維持）：Aメロ各フレーズ末尾（3.25拍→1.80拍）、サビ「すずがなる」（3.40拍→1.90拍）、「ジングルベル」（1.25拍→0.85拍）、「まう」（2.0/1.55→1.35/1.15拍）、「ひびきながら」（3.50拍→2.00拍）を軽快で自然な長さへ引き締め
+- **検証結果**:
+  - STT 補正 12/12 件（「二部」系すべて「ミーボ」化、「第二部」「二部構成」「12部」等の保護）パス
+  - ジングルベル BPM 164・全 128.0 拍厳密一致・VOICEVOX 合成（46.70秒・RMS 0.039・peak 0.438）確認
+  - ESP-IDF v5.2.3 クリーンビルド（空き 38.9KB）・CoreS3 (`/dev/ttyACM0`) フラッシュ・サーバー再起動・`core_s3_connected: true` 確認
+- **ロールバック方法**:
+  - v5.13 へ戻す: `git checkout release/v5.13-refined-settings-reconnect-and-disconnect-reset`
+  - v5.12 へ戻す: `git checkout release/v5.12-instant-stt-7songs-websearch-jingle-fix`
+
+
 
 
 

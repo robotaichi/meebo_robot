@@ -45,6 +45,12 @@ bool realtime_has_remote_url(void);
 void realtime_set_force_remote(bool force);
 bool realtime_get_force_remote(void);
 
+// 手動サーバー再接続を即時リクエスト
+void realtime_force_reconnect(void);
+
+// サーバー切断・タスク中断時に再生中ストリームと上り送信バッファを即時停止
+void realtime_abort_playback(void);
+
 // 上り発話制御
 void realtime_speech_start(const char *trigger, const int16_t *preroll, size_t preroll_samples);
 void realtime_feed_pcm(const int16_t *samples, size_t count);
